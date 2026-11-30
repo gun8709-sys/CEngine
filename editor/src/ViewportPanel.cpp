@@ -275,7 +275,19 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
             const Vec3 d = Normalize(n1 - n0);
             Vec3 at = n0 + d * 8.0f;
             if (d.y < -1e-3f) at = n0 + d * (-n0.y / d.y);
-            ctx.PlaceAsset(dropGuid, at);
+            const AssetManager::Entry* de = AssetManager::Find(dropGuid);
+            if (de && de->type == AssetType::Material) {
+                // 머티리얼은 마우스 아래 오브젝트에 지정 (UE 처럼)
+                if (GameObject* target = Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y)) {
+                    ctx.BeginChange();
+                    if (auto* mr = target->GetComponent<MeshRenderer>()) mr->material.guid = dropGuid;
+                    else if (auto* md = target->GetComponent<ModelRenderer>()) md->materialOverride.guid = dropGuid;
+                    ctx.Select(target);
+                    ctx.MarkDirty();
+                }
+            } else {
+                ctx.PlaceAsset(dropGuid, at);
+            }
         }
     }
     ImDrawList* dl = ImGui::GetWindowDrawList();

@@ -14,6 +14,7 @@ CE_IMPLEMENT_CLASS(MeshRenderer, "메시 렌더러")
 {
     type.EnumProperty(&MeshRenderer::shape, "shape", "도형",
                       { { 0, "Cube", "정육면체" }, { 1, "Sphere", "구" }, { 2, "Plane", "평면" }, { 3, "Cylinder", "원기둥" } });
+    type.Property(&MeshRenderer::material, "material", "머티리얼").Accepts(AssetType::Material).Tooltip("지정하면 아래 색·재질 값 대신 머티리얼 사용");
     type.Property(&MeshRenderer::color, "color", "색상");
     type.Property(&MeshRenderer::metallic, "metallic", "금속성").Range(0.0f, 1.0f).Speed(0.01f).Category("재질");
     type.Property(&MeshRenderer::roughness, "roughness", "거칠기").Range(0.02f, 1.0f).Speed(0.01f).Category("재질");

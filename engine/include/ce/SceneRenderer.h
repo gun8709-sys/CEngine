@@ -14,6 +14,9 @@ class GpuContext;
 class World;
 class MeshAsset;
 class ModelRenderer;
+class TextureAsset;
+class MaterialAsset;
+struct AssetRef;
 
 struct RenderOptions
 {
@@ -68,11 +71,22 @@ private:
     SDL_GPUGraphicsPipeline* CreatePipeline(const char* vs, const char* fs, uint32_t vsUniforms, uint32_t fsSamplers, uint32_t fsUniforms,
                                             const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim, SDL_GPUTextureFormat colorFormat,
                                             bool hasColor, bool depthTest, bool depthWrite, int blend /*0 없음 1 알파 2 더하기*/,
-                                            bool depthBias = false);
+                                            bool depthBias = false, bool hasDepthTarget = true);
     void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
     GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
     void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
     bool EnsureHdrTarget(uint32_t width, uint32_t height);
+    void RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold);
+    SDL_GPUTexture* GetTexture(const AssetRef& ref, SDL_GPUTexture* fallback);
+    SDL_GPUTexture* CreateSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+    // 머티리얼 → 유니폼 + 텍스처 4장 (베이스·노멀·ORM·발광). mat 이 없으면 단색 값 사용
+    struct MaterialBinding
+    {
+        float           uniforms[16];
+        SDL_GPUTexture* textures[4];
+    };
+    MaterialBinding ResolveMaterial(const MaterialAsset* mat, const Color& color, float metallic, float roughness, const Color& emissive,
+                                    float emissiveIntensity);
 
     GpuContext*              m_gpu = nullptr;
     SDL_GPUTextureFormat     m_outputFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -91,6 +105,8 @@ private:
     SDL_GPUGraphicsPipeline* m_overlayLinePipeline = nullptr;
     SDL_GPUGraphicsPipeline* m_particleAlpha = nullptr;    // HDR
     SDL_GPUGraphicsPipeline* m_particleAdd = nullptr;
+    SDL_GPUGraphicsPipeline* m_bloomDown = nullptr;     // 블룸 (HDR, 깊이 없음)
+    SDL_GPUGraphicsPipeline* m_bloomUp = nullptr;
 
     // 정적 버퍼
     SDL_GPUBuffer*           m_meshBuffer = nullptr;
@@ -110,6 +126,8 @@ private:
 
     // 렌더 타깃·샘플러
     SDL_GPUTexture*          m_hdr = nullptr;
+    std::vector<SDL_GPUTexture*> m_bloom;             // 1/2, 1/4 ... 해상도 단계별 텍스처
+    std::vector<std::pair<uint32_t, uint32_t>> m_bloomSize;
     uint32_t                 m_hdrW = 0, m_hdrH = 0;
     SDL_GPUTexture*          m_shadowMap = nullptr;
     uint32_t                 m_shadowSize = 2048;
@@ -117,6 +135,16 @@ private:
     SDL_GPUSampler*          m_shadowSampler = nullptr;
 
     std::unordered_map<const MeshAsset*, GpuMesh> m_meshes; // 애셋별 GPU 버퍼 캐시
+    struct GpuTexture
+    {
+        std::weak_ptr<TextureAsset> source;
+        SDL_GPUTexture*             texture = nullptr;
+        uint32_t                    revision = 0;
+    };
+    std::unordered_map<const TextureAsset*, GpuTexture> m_textures;
+    SDL_GPUTexture*          m_white = nullptr;      // 맵이 없을 때 (베이스·ORM·발광)
+    SDL_GPUTexture*          m_flatNormal = nullptr;
+    SDL_GPUSampler*          m_linearRepeat = nullptr; // 머티리얼 텍스처 (밉맵·이방성)
     RenderStats              m_stats;
 };
 

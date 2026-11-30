@@ -32,6 +32,8 @@ public:
     float shadowSoftness = 1.5f;
     // 포스트 프로세스
     float exposure = 1.0f;
+    float bloomIntensity = 0.3f;
+    float bloomThreshold = 1.0f; // 이 밝기(선형 HDR)를 넘는 부분만 번진다
     // 게임
     float killZ = -50.0f; // 이 높이 아래로 떨어진 플레이어는 시작 위치로 (UE KillZ)
 };

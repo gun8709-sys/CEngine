@@ -78,6 +78,8 @@ void RegisterEngineTypes()
     SoundAsset::StaticType();
     EffectAsset::StaticType();
     EnsembleAsset::StaticType();
+    TextureAsset::StaticType();
+    MaterialAsset::StaticType();
     // 애셋 컴포넌트
     ModelRenderer::StaticType();
     Animator::StaticType();

@@ -14,6 +14,7 @@ CE_IMPLEMENT_CLASS(ModelRenderer, "모델 렌더러")
 {
     type.Property(&ModelRenderer::mesh, "mesh", "메시").Accepts(AssetType::Mesh);
     type.Property(&ModelRenderer::tint, "tint", "색 곱하기");
+    type.Property(&ModelRenderer::materialOverride, "materialOverride", "머티리얼 덮어쓰기").Accepts(AssetType::Material);
     type.Property(&ModelRenderer::metallic, "metallic", "금속성").Range(0.0f, 1.0f).Speed(0.01f).Category("재질");
     type.Property(&ModelRenderer::roughness, "roughness", "거칠기").Range(0.02f, 1.0f).Speed(0.01f).Category("재질");
     type.Property(&ModelRenderer::showBones, "showBones", "뼈 표시(에디터)");

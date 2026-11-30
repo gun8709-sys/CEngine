@@ -11,6 +11,7 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | ImGuizmo | 5b473bc (2026-11-24) | 뷰포트 이동/회전/스케일 기즈모 | MIT | 에디터만 |
 | nlohmann/json | 3.11.3 | 씬·애셋 직렬화 | MIT | 정적 (헤더) |
 | ufbx | 0.23.1 | FBX 가져오기 (메시·스켈레톤·애니메이션) | MIT 또는 Public Domain (선택) | 에디터만 |
+| stb_image | 6b5799b (2026) | 이미지 디코딩 (PNG·JPG·TGA·BMP) — 텍스처 가져오기 | MIT 또는 Public Domain (선택) | 에디터만 |
 | DirectXShaderCompiler (dxc) | tools/dxc | 빌드 시 HLSL → DXIL/SPIR-V | LLVM Release License (NCSA) + MIT, dxil.dll 은 MS 재배포 허용 | 빌드 도구 (게임에 미포함) |
 
 새 의존성을 추가할 때는 이 표에 먼저 기록한다.

@@ -1,5 +1,6 @@
 #pragma once
 #include "ce/Camera.h"
+#include "ce/AssetRef.h"
 #include "ce/GameObject.h"
 
 // 엔진 기본 컴포넌트 모음. 새 컴포넌트를 만들 때 이 파일의 패턴(CE_CLASS + CE_IMPLEMENT_CLASS)을 따른다.
@@ -21,6 +22,7 @@ public:
     float     roughness = 0.55f;
     Color     emissive{ 0, 0, 0, 1 };
     float     emissiveIntensity = 0.0f;
+    AssetRef  material;   // 머티리얼 애셋 (지정하면 위 색·재질 값 대신 사용)
 
     // 로컬 공간 경계 상자 (선택·피킹용)
     void LocalBounds(Vec3& mn, Vec3& mx) const;

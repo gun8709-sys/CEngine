@@ -13,6 +13,8 @@ enum class AssetType : int
     Sound,     // .sound    — 원본 오디오 파일 + 볼륨 등 설정
     Effect,    // .effect   — 파티클 이미터 정의
     Ensemble,  // .ensemble — 트랙·태스크 타임라인 연출
+    Texture,   // .texture  — RGBA8 픽셀 (PNG·JPG·TGA 가져오기)
+    Material,  // .material — PBR 재질 (색·맵·금속성·거칠기·발광)
     Count
 };
 

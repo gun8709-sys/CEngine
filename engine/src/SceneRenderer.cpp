@@ -16,14 +16,9 @@ namespace ce {
 
 namespace {
 
-struct MeshVertex { float x, y, z; float nx, ny, nz; };
+struct MeshVertex { float x, y, z; float nx, ny, nz; float u, v; };
 
-void PushTri(std::vector<MeshVertex>& v, const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& na, const Vec3& nb, const Vec3& nc)
-{
-    v.push_back({ a.x, a.y, a.z, na.x, na.y, na.z });
-    v.push_back({ b.x, b.y, b.z, nb.x, nb.y, nb.z });
-    v.push_back({ c.x, c.y, c.z, nc.x, nc.y, nc.z });
-}
+void PushV(std::vector<MeshVertex>& v, const Vec3& p, const Vec3& n, float u, float t) { v.push_back({ p.x, p.y, p.z, n.x, n.y, n.z, u, t }); }
 
 void BuildCube(std::vector<MeshVertex>& v)
 {
@@ -39,8 +34,8 @@ void BuildCube(std::vector<MeshVertex>& v)
                 c[k][a] = uv[k][0] * 0.5f;
                 c[k][b] = uv[k][1] * 0.5f;
             }
-            PushTri(v, c[0], c[1], c[2], n, n, n);
-            PushTri(v, c[0], c[2], c[3], n, n, n);
+            const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+            for (int k : idx) PushV(v, c[k], n, (uv[k][0] + 1) * 0.5f, 1.0f - (uv[k][1] + 1) * 0.5f);
         }
 }
 
@@ -51,11 +46,17 @@ void BuildSphere(std::vector<MeshVertex>& v)
         const float th = kPi * ring / kRings, ph = 2.0f * kPi * seg / kSeg;
         return Vec3{ std::sin(th) * std::cos(ph), std::cos(th), std::sin(th) * std::sin(ph) };
     };
+    auto U = [](int seg) { return static_cast<float>(seg) / kSeg; };
+    auto T = [](int ring) { return static_cast<float>(ring) / kRings; };
     for (int r = 0; r < kRings; ++r)
         for (int s = 0; s < kSeg; ++s) {
             const Vec3 a = P(r, s), b = P(r + 1, s), c = P(r + 1, s + 1), d = P(r, s + 1);
-            PushTri(v, a * 0.5f, b * 0.5f, c * 0.5f, a, b, c);
-            PushTri(v, a * 0.5f, c * 0.5f, d * 0.5f, a, c, d);
+            PushV(v, a * 0.5f, a, U(s), T(r));
+            PushV(v, b * 0.5f, b, U(s), T(r + 1));
+            PushV(v, c * 0.5f, c, U(s + 1), T(r + 1));
+            PushV(v, a * 0.5f, a, U(s), T(r));
+            PushV(v, c * 0.5f, c, U(s + 1), T(r + 1));
+            PushV(v, d * 0.5f, d, U(s + 1), T(r));
         }
 }
 
@@ -63,8 +64,12 @@ void BuildPlane(std::vector<MeshVertex>& v)
 {
     const Vec3 n{ 0, 1, 0 };
     const Vec3 a{ -0.5f, 0, -0.5f }, b{ 0.5f, 0, -0.5f }, c{ 0.5f, 0, 0.5f }, d{ -0.5f, 0, 0.5f };
-    PushTri(v, a, c, b, n, n, n);
-    PushTri(v, a, d, c, n, n, n);
+    PushV(v, a, n, 0, 0);
+    PushV(v, c, n, 1, 1);
+    PushV(v, b, n, 1, 0);
+    PushV(v, a, n, 0, 0);
+    PushV(v, d, n, 0, 1);
+    PushV(v, c, n, 1, 1);
 }
 
 void BuildCylinder(std::vector<MeshVertex>& v)
@@ -73,13 +78,22 @@ void BuildCylinder(std::vector<MeshVertex>& v)
     const Vec3 up{ 0, 1, 0 }, down{ 0, -1, 0 };
     for (int s = 0; s < kSeg; ++s) {
         const float a0 = 2.0f * kPi * s / kSeg, a1 = 2.0f * kPi * (s + 1) / kSeg;
+        const float u0 = static_cast<float>(s) / kSeg, u1 = static_cast<float>(s + 1) / kSeg;
         const Vec3 n0{ std::cos(a0), 0, std::sin(a0) }, n1{ std::cos(a1), 0, std::sin(a1) };
         const Vec3 b0 = n0 * 0.5f + Vec3{ 0, -0.5f, 0 }, b1 = n1 * 0.5f + Vec3{ 0, -0.5f, 0 };
         const Vec3 t0 = n0 * 0.5f + Vec3{ 0, 0.5f, 0 }, t1 = n1 * 0.5f + Vec3{ 0, 0.5f, 0 };
-        PushTri(v, b0, t0, t1, n0, n0, n1);
-        PushTri(v, b0, t1, b1, n0, n1, n1);
-        PushTri(v, Vec3{ 0, 0.5f, 0 }, t1, t0, up, up, up);
-        PushTri(v, Vec3{ 0, -0.5f, 0 }, b0, b1, down, down, down);
+        PushV(v, b0, n0, u0, 1);
+        PushV(v, t0, n0, u0, 0);
+        PushV(v, t1, n1, u1, 0);
+        PushV(v, b0, n0, u0, 1);
+        PushV(v, t1, n1, u1, 0);
+        PushV(v, b1, n1, u1, 1);
+        PushV(v, Vec3{ 0, 0.5f, 0 }, up, 0.5f, 0.5f);
+        PushV(v, t1, up, n1.x * 0.5f + 0.5f, n1.z * 0.5f + 0.5f);
+        PushV(v, t0, up, n0.x * 0.5f + 0.5f, n0.z * 0.5f + 0.5f);
+        PushV(v, Vec3{ 0, -0.5f, 0 }, down, 0.5f, 0.5f);
+        PushV(v, b0, down, n0.x * 0.5f + 0.5f, n0.z * 0.5f + 0.5f);
+        PushV(v, b1, down, n1.x * 0.5f + 0.5f, n1.z * 0.5f + 0.5f);
     }
 }
 
@@ -179,7 +193,7 @@ SDL_GPUTexture* CreateTarget(SDL_GPUDevice* d, SDL_GPUTextureFormat fmt, SDL_GPU
 SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const char* fsName, uint32_t vsUniforms, uint32_t fsSamplers,
                                                        uint32_t fsUniforms, const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim,
                                                        SDL_GPUTextureFormat colorFormat, bool hasColor, bool depthTest, bool depthWrite,
-                                                       int blend, bool depthBias)
+                                                       int blend, bool depthBias, bool hasDepthTarget)
 {
     SDL_GPUShader* vs = m_gpu->LoadShader({ vsName, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, vsUniforms });
     SDL_GPUShader* fs = m_gpu->LoadShader({ fsName, SDL_GPU_SHADERSTAGE_FRAGMENT, fsSamplers, 0, 0, fsUniforms });
@@ -216,7 +230,7 @@ SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const
     pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
     pi.target_info.color_target_descriptions = hasColor ? &ct : nullptr;
     pi.target_info.num_color_targets = hasColor ? 1 : 0;
-    pi.target_info.has_depth_stencil_target = true;
+    pi.target_info.has_depth_stencil_target = hasDepthTarget;
     pi.target_info.depth_stencil_format = hasColor ? m_depthFormat : m_shadowFormat;
     SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(m_gpu->Device(), &pi);
     SDL_ReleaseGPUShader(m_gpu->Device(), vs);
@@ -245,8 +259,9 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
 
     // 정점 입력 배치
     SDL_GPUVertexBufferDescription meshVb{ 0, sizeof(MeshVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
-    SDL_GPUVertexAttribute meshAttrs[2] = { { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 }, { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 12 } };
-    const SDL_GPUVertexInputState meshInput{ &meshVb, 1, meshAttrs, 2 };
+    SDL_GPUVertexAttribute meshAttrs[3] = { { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 }, { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 12 },
+                                            { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 24 } };
+    const SDL_GPUVertexInputState meshInput{ &meshVb, 1, meshAttrs, 3 };
 
     SDL_GPUVertexBufferDescription skinVb{ 0, sizeof(SkinnedVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
     SDL_GPUVertexAttribute skinAttrs[5] = {
@@ -270,18 +285,20 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     const SDL_GPUVertexInputState noInput{};
 
     const auto TRI = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-    m_meshPipeline = CreatePipeline("mesh.vert", "mesh.frag", 1, 1, 2, meshInput, TRI, m_hdrFormat, true, true, true, 0);
-    m_skinnedPipeline = CreatePipeline("skinned.vert", "mesh.frag", 2, 1, 2, skinInput, TRI, m_hdrFormat, true, true, true, 0);
+    m_meshPipeline = CreatePipeline("mesh.vert", "mesh.frag", 1, 5, 2, meshInput, TRI, m_hdrFormat, true, true, true, 0);
+    m_skinnedPipeline = CreatePipeline("skinned.vert", "mesh.frag", 2, 5, 2, skinInput, TRI, m_hdrFormat, true, true, true, 0);
     m_shadowMesh = CreatePipeline("mesh.vert", "shadow.frag", 1, 0, 0, meshInput, TRI, m_hdrFormat, false, true, true, 0, true);
     m_shadowSkinned = CreatePipeline("skinned.vert", "shadow.frag", 2, 0, 0, skinInput, TRI, m_hdrFormat, false, true, true, 0, true);
     m_skyPipeline = CreatePipeline("fullscreen.vert", "sky.frag", 0, 0, 1, noInput, TRI, m_hdrFormat, true, false, false, 0);
     m_particleAlpha = CreatePipeline("particle.vert", "particle.frag", 1, 0, 0, partInput, TRI, m_hdrFormat, true, true, false, 1);
     m_particleAdd = CreatePipeline("particle.vert", "particle.frag", 1, 0, 0, partInput, TRI, m_hdrFormat, true, true, false, 2);
-    m_tonemapPipeline = CreatePipeline("fullscreen.vert", "tonemap.frag", 0, 1, 1, noInput, TRI, m_outputFormat, true, false, false, 0);
+    m_tonemapPipeline = CreatePipeline("fullscreen.vert", "tonemap.frag", 0, 2, 1, noInput, TRI, m_outputFormat, true, false, false, 0);
+    m_bloomDown = CreatePipeline("fullscreen.vert", "bloom_down.frag", 0, 1, 1, noInput, TRI, m_hdrFormat, true, false, false, 0, false, false);
+    m_bloomUp = CreatePipeline("fullscreen.vert", "bloom_up.frag", 0, 1, 1, noInput, TRI, m_hdrFormat, true, false, false, 2, false, false);
     m_linePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, SDL_GPU_PRIMITIVETYPE_LINELIST, m_outputFormat, true, true, false, 1);
     m_overlayLinePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, SDL_GPU_PRIMITIVETYPE_LINELIST, m_outputFormat, true, false, false, 1);
     if (!m_meshPipeline || !m_skinnedPipeline || !m_shadowMesh || !m_shadowSkinned || !m_skyPipeline || !m_particleAlpha || !m_particleAdd ||
-        !m_tonemapPipeline || !m_linePipeline || !m_overlayLinePipeline)
+        !m_tonemapPipeline || !m_linePipeline || !m_overlayLinePipeline || !m_bloomDown || !m_bloomUp)
         return false;
 
     // 샘플러
@@ -293,6 +310,16 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     si.enable_compare = true;
     si.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL; // 기준 깊이 <= 섀도맵 깊이 → 빛 받음
     m_shadowSampler = SDL_CreateGPUSampler(d, &si);
+    SDL_GPUSamplerCreateInfo ri{};
+    ri.min_filter = ri.mag_filter = SDL_GPU_FILTER_LINEAR;
+    ri.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    ri.address_mode_u = ri.address_mode_v = ri.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    ri.max_lod = 1000.0f;
+    ri.enable_anisotropy = true;
+    ri.max_anisotropy = 8.0f;
+    m_linearRepeat = SDL_CreateGPUSampler(d, &ri);
+    m_white = CreateSolidTexture(255, 255, 255, 255);
+    m_flatNormal = CreateSolidTexture(128, 128, 255, 255);
     m_shadowMap = CreateTarget(d, m_shadowFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, m_shadowSize,
                                m_shadowSize, true, {});
     if (!m_linearClamp || !m_shadowSampler || !m_shadowMap) return false;
@@ -322,11 +349,14 @@ void SceneRenderer::Shutdown()
     for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer })
         if (*t) SDL_ReleaseGPUTransferBuffer(d, *t), *t = nullptr;
     for (SDL_GPUGraphicsPipeline** p : { &m_meshPipeline, &m_skinnedPipeline, &m_shadowMesh, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
-                                         &m_linePipeline, &m_overlayLinePipeline, &m_particleAlpha, &m_particleAdd })
+                                         &m_linePipeline, &m_overlayLinePipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp })
         if (*p) SDL_ReleaseGPUGraphicsPipeline(d, *p), *p = nullptr;
-    for (SDL_GPUTexture** t : { &m_hdr, &m_shadowMap })
+    for (auto& [k, gt] : m_textures)
+        if (gt.texture) SDL_ReleaseGPUTexture(d, gt.texture);
+    m_textures.clear();
+    for (SDL_GPUTexture** t : { &m_hdr, &m_shadowMap, &m_white, &m_flatNormal })
         if (*t) SDL_ReleaseGPUTexture(d, *t), *t = nullptr;
-    for (SDL_GPUSampler** s : { &m_linearClamp, &m_shadowSampler })
+    for (SDL_GPUSampler** s : { &m_linearClamp, &m_shadowSampler, &m_linearRepeat })
         if (*s) SDL_ReleaseGPUSampler(d, *s), *s = nullptr;
     for (auto& [k, gm] : m_meshes) {
         if (gm.vb) SDL_ReleaseGPUBuffer(d, gm.vb);
@@ -334,6 +364,9 @@ void SceneRenderer::Shutdown()
     }
     m_meshes.clear();
     m_lineCapacity = m_particleCapacity = 0;
+    for (SDL_GPUTexture* t : m_bloom) SDL_ReleaseGPUTexture(d, t);
+    m_bloom.clear();
+    m_bloomSize.clear();
     m_hdrW = m_hdrH = 0;
 }
 
@@ -345,12 +378,52 @@ SDL_GPUTexture* SceneRenderer::CreateDepthTexture(uint32_t width, uint32_t heigh
 bool SceneRenderer::EnsureHdrTarget(uint32_t width, uint32_t height)
 {
     if (m_hdr && m_hdrW == width && m_hdrH == height) return true;
-    if (m_hdr) SDL_ReleaseGPUTexture(m_gpu->Device(), m_hdr);
-    m_hdr = CreateTarget(m_gpu->Device(), m_hdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height, false,
-                         { 0, 0, 0, 0 });
+    SDL_GPUDevice* d = m_gpu->Device();
+    if (m_hdr) SDL_ReleaseGPUTexture(d, m_hdr);
+    for (SDL_GPUTexture* t : m_bloom) SDL_ReleaseGPUTexture(d, t);
+    m_bloom.clear();
+    m_bloomSize.clear();
+    m_hdr = CreateTarget(d, m_hdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height, false, { 0, 0, 0, 0 });
+    // 블룸 단계: 1/2 부터 최대 6단계 (짧은 변이 8px 아래로 내려가면 중단)
+    uint32_t w = width / 2, h = height / 2;
+    for (int i = 0; i < 6 && w >= 8 && h >= 8; ++i, w /= 2, h /= 2) {
+        SDL_GPUTexture* t = CreateTarget(d, m_hdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, w, h, false, { 0, 0, 0, 1 });
+        if (!t) break;
+        m_bloom.push_back(t);
+        m_bloomSize.emplace_back(w, h);
+    }
     m_hdrW = width;
     m_hdrH = height;
     return m_hdr != nullptr;
+}
+
+void SceneRenderer::RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold)
+{
+    if (m_bloom.empty()) return;
+    auto pass = [&](SDL_GPUTexture* target, SDL_GPULoadOp load, SDL_GPUGraphicsPipeline* pipe, SDL_GPUTexture* src, float tx, float ty, float z, float w) {
+        SDL_GPUColorTargetInfo ct{};
+        ct.texture = target;
+        ct.clear_color = { 0, 0, 0, 1 };
+        ct.load_op = load;
+        ct.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(rp, pipe);
+        SDL_GPUTextureSamplerBinding b{ src, m_linearClamp };
+        SDL_BindGPUFragmentSamplers(rp, 0, &b, 1);
+        const float p[4] = { tx, ty, z, w };
+        SDL_PushGPUFragmentUniformData(cmd, 0, p, sizeof(p));
+        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(rp);
+        ++m_stats.drawCalls;
+    };
+    // 다운샘플: HDR → 1/2 (임계값) → 1/4 → ...
+    pass(m_bloom[0], SDL_GPU_LOADOP_DONT_CARE, m_bloomDown, m_hdr, 1.0f / m_hdrW, 1.0f / m_hdrH, threshold, 1.0f);
+    for (size_t i = 1; i < m_bloom.size(); ++i)
+        pass(m_bloom[i], SDL_GPU_LOADOP_DONT_CARE, m_bloomDown, m_bloom[i - 1], 1.0f / m_bloomSize[i - 1].first, 1.0f / m_bloomSize[i - 1].second,
+             threshold, 0.0f);
+    // 업샘플: 작은 단계부터 한 단계 큰 텍스처에 더한다
+    for (size_t i = m_bloom.size() - 1; i > 0; --i)
+        pass(m_bloom[i - 1], SDL_GPU_LOADOP_LOAD, m_bloomUp, m_bloom[i], 1.0f / m_bloomSize[i].first, 1.0f / m_bloomSize[i].second, 1.0f, 0.0f);
 }
 
 // ─── 동적 버퍼 업로드 ───────────────────────────────────────────────────────
@@ -502,6 +575,32 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     if (points.size() > kMaxPointLights) points.resize(kMaxPointLights);
     m_stats.pointLights = static_cast<uint32_t>(points.size());
 
+    // 머티리얼·텍스처 준비 (텍스처 업로드는 렌더 패스 밖에서)
+    std::vector<MaterialBinding> primMats;
+    primMats.reserve(prims.size());
+    for (const PrimDraw& p : prims) {
+        auto mat = AssetManager::Get<MaterialAsset>(p.mr->material);
+        primMats.push_back(ResolveMaterial(mat.get(), p.mr->color, p.mr->metallic, p.mr->roughness, p.mr->emissive, p.mr->emissiveIntensity));
+    }
+    std::vector<std::vector<MaterialBinding>> modelMats(models.size());
+    for (size_t mi = 0; mi < models.size(); ++mi) {
+        auto mesh = models[mi].gm->source.lock();
+        if (!mesh) continue;
+        const ModelRenderer* mr = models[mi].mr;
+        auto over = AssetManager::Get<MaterialAsset>(mr->materialOverride);
+        for (const SubMesh& sm : mesh->submeshes) {
+            auto mat = over ? over : AssetManager::Get<MaterialAsset>(AssetRef{ sm.material });
+            const Color c{ sm.color.r * mr->tint.r, sm.color.g * mr->tint.g, sm.color.b * mr->tint.b, sm.color.a * mr->tint.a };
+            MaterialBinding mb = ResolveMaterial(mat.get(), c, mr->metallic, mr->roughness, { 0, 0, 0, 1 }, 0.0f);
+            if (mat) { // 머티리얼 색에도 틴트 곱하기
+                mb.uniforms[0] *= mr->tint.r;
+                mb.uniforms[1] *= mr->tint.g;
+                mb.uniforms[2] *= mr->tint.b;
+            }
+            modelMats[mi].push_back(mb);
+        }
+    }
+
     const Mat4 viewProj = camera.ViewProjMatrix(aspect);
     const Vec3 lightDir = sun ? sun->Direction() : Normalize(Vec3{ -0.4f, -1.0f, -0.3f });
     const bool shadowsOn = sun && ws.shadows;
@@ -593,7 +692,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     {
         SDL_GPUColorTargetInfo ct{};
         ct.texture = m_hdr;
-        ct.clear_color = options.useWorldBackground ? SDL_FColor{ 0, 0, 0, 1 } : options.clearColor;
+        ct.clear_color = options.useWorldBackground ? SDL_FColor{ 0, 0, 0, 0 } : options.clearColor; // 하늘이 모든 픽셀을 덮는다 (생성 시 클리어 값과 같게)
         ct.load_op = SDL_GPU_LOADOP_CLEAR;
         ct.store_op = SDL_GPU_STOREOP_STORE;
         SDL_GPUDepthStencilTargetInfo dt{};
@@ -622,22 +721,27 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         }
 
         // 기본 도형
-        MaterialUniforms mat{};
+        auto bindMaterial = [&](SDL_GPURenderPass* rp, const MaterialBinding& mb) {
+            SDL_GPUTextureSamplerBinding tb[5] = { shadowBinding,
+                                                   { mb.textures[0], m_linearRepeat },
+                                                   { mb.textures[1], m_linearRepeat },
+                                                   { mb.textures[2], m_linearRepeat },
+                                                   { mb.textures[3], m_linearRepeat } };
+            SDL_BindGPUFragmentSamplers(rp, 0, tb, 5);
+            SDL_PushGPUFragmentUniformData(cmd, 0, mb.uniforms, sizeof(mb.uniforms));
+        };
         SDL_BindGPUGraphicsPipeline(pass, m_meshPipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0, &shadowBinding, 1);
         SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
         SDL_GPUBufferBinding meshVb{ m_meshBuffer, 0 };
         SDL_BindGPUVertexBuffers(pass, 0, &meshVb, 1);
-        for (const PrimDraw& p : prims) {
+        for (size_t pi = 0; pi < prims.size(); ++pi) {
+            const PrimDraw& p = prims[pi];
             ObjectUniforms ou;
             std::memcpy(ou.mvp, (viewProj * p.model).m, sizeof(ou.mvp));
             std::memcpy(ou.model, p.model.m, sizeof(ou.model));
             std::memcpy(ou.normal, NormalMatrix(p.model).m, sizeof(ou.normal));
-            LinearColor(p.mr->color, 1.0f, mat.baseColor);
-            Set4(mat.params, p.mr->metallic, p.mr->roughness, 0, 0);
-            LinearColor(p.mr->emissive, p.mr->emissiveIntensity, mat.emissive);
             SDL_PushGPUVertexUniformData(cmd, 0, &ou, sizeof(ou));
-            SDL_PushGPUFragmentUniformData(cmd, 0, &mat, sizeof(mat));
+            bindMaterial(pass, primMats[pi]);
             const MeshRange& r = m_shapes[static_cast<int>(p.mr->shape)];
             SDL_DrawGPUPrimitives(pass, r.count, 1, r.first, 0);
             ++m_stats.drawCalls;
@@ -646,10 +750,10 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
 
         // FBX 모델 (스키닝, 정적 메시는 뼈 0 = 단위 행렬)
         SDL_BindGPUGraphicsPipeline(pass, m_skinnedPipeline);
-        SDL_BindGPUFragmentSamplers(pass, 0, &shadowBinding, 1);
         SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
         static Mat4 s_bones[kMaxBones];
-        for (ModelDraw& md : models) {
+        for (size_t mi = 0; mi < models.size(); ++mi) {
+            ModelDraw& md = models[mi];
             auto mesh = md.gm->source.lock();
             if (!mesh) continue;
             SDL_GPUBufferBinding vb{ md.gm->vb, 0 };
@@ -665,12 +769,9 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             s_bones[0] = Mat4::Identity();
             if (mesh->IsSkinned() && !skin.empty()) std::memcpy(s_bones, skin.data(), std::min<size_t>(skin.size(), kMaxBones) * sizeof(Mat4));
             SDL_PushGPUVertexUniformData(cmd, 1, s_bones, kMaxBones * sizeof(Mat4));
-            for (const SubMesh& sm : mesh->submeshes) {
-                const Color c{ sm.color.r * md.mr->tint.r, sm.color.g * md.mr->tint.g, sm.color.b * md.mr->tint.b, sm.color.a * md.mr->tint.a };
-                LinearColor(c, 1.0f, mat.baseColor);
-                Set4(mat.params, md.mr->metallic, md.mr->roughness, 0, 0);
-                Set4(mat.emissive, 0, 0, 0, 0);
-                SDL_PushGPUFragmentUniformData(cmd, 0, &mat, sizeof(mat));
+            for (size_t si = 0; si < mesh->submeshes.size() && si < modelMats[mi].size(); ++si) {
+                const SubMesh& sm = mesh->submeshes[si];
+                bindMaterial(pass, modelMats[mi][si]);
                 SDL_DrawGPUIndexedPrimitives(pass, sm.indexCount, 1, sm.indexStart, 0, 0);
                 ++m_stats.drawCalls;
                 m_stats.triangles += sm.indexCount / 3;
@@ -696,6 +797,10 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         SDL_EndGPURenderPass(pass);
     }
 
+    // ── 2.5) 블룸 ──
+    const bool bloomOn = ws.bloomIntensity > 0.0f && !m_bloom.empty();
+    if (bloomOn) RenderBloom(cmd, ws.bloomThreshold);
+
     // ── 3) 톤매핑 → 출력, 4) 격자·보조선 ──
     {
         SDL_GPUColorTargetInfo ct{};
@@ -710,9 +815,9 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
         SDL_BindGPUGraphicsPipeline(pass, m_tonemapPipeline);
-        SDL_GPUTextureSamplerBinding hdrBinding{ m_hdr, m_linearClamp };
-        SDL_BindGPUFragmentSamplers(pass, 0, &hdrBinding, 1);
-        const float post[4] = { ws.exposure, 0, 0, 0 };
+        SDL_GPUTextureSamplerBinding post2[2] = { { m_hdr, m_linearClamp }, { bloomOn ? m_bloom[0] : m_white, m_linearClamp } };
+        SDL_BindGPUFragmentSamplers(pass, 0, post2, 2);
+        const float post[4] = { ws.exposure, bloomOn ? ws.bloomIntensity : 0.0f, 0, 0 };
         SDL_PushGPUFragmentUniformData(cmd, 0, post, sizeof(post));
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         ++m_stats.drawCalls;
@@ -740,6 +845,114 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         }
         SDL_EndGPURenderPass(pass);
     }
+}
+
+} // namespace ce
+
+// ─── 텍스처·머티리얼 ────────────────────────────────────────────────────────
+
+namespace ce {
+
+SDL_GPUTexture* SceneRenderer::CreateSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ti.width = ti.height = 1;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    SDL_GPUTexture* t = SDL_CreateGPUTexture(m_gpu->Device(), &ti);
+    const uint8_t px[4] = { r, g, b, a };
+    SDL_GPUTransferBufferCreateInfo tbi{ SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 4, 0 };
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(m_gpu->Device(), &tbi);
+    std::memcpy(SDL_MapGPUTransferBuffer(m_gpu->Device(), tb, false), px, 4);
+    SDL_UnmapGPUTransferBuffer(m_gpu->Device(), tb);
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(m_gpu->Device());
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src{ tb, 0, 1, 1 };
+    SDL_GPUTextureRegion dst{};
+    dst.texture = t;
+    dst.w = dst.h = dst.d = 1;
+    SDL_UploadToGPUTexture(cp, &src, &dst, false);
+    SDL_EndGPUCopyPass(cp);
+    SDL_SubmitGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(m_gpu->Device(), tb);
+    return t;
+}
+
+SDL_GPUTexture* SceneRenderer::GetTexture(const AssetRef& ref, SDL_GPUTexture* fallback)
+{
+    auto tex = AssetManager::Get<TextureAsset>(ref);
+    if (!tex || !tex->width || !tex->height || tex->pixels.size() < static_cast<size_t>(tex->width) * tex->height * 4) return fallback;
+    auto it = m_textures.find(tex.get());
+    if (it != m_textures.end()) {
+        if (!it->second.source.expired() && it->second.revision == tex->revision) return it->second.texture;
+        SDL_ReleaseGPUTexture(m_gpu->Device(), it->second.texture);
+        m_textures.erase(it);
+    }
+    SDL_GPUDevice* d = m_gpu->Device();
+    uint32_t levels = 1;
+    if (tex->generateMips)
+        for (uint32_t s = std::max(tex->width, tex->height); s > 1; s >>= 1) ++levels;
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = tex->srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (levels > 1 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0);
+    ti.width = tex->width;
+    ti.height = tex->height;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = levels;
+    SDL_GPUTexture* t = SDL_CreateGPUTexture(d, &ti);
+    if (!t) return fallback;
+    const Uint32 bytes = tex->width * tex->height * 4;
+    SDL_GPUTransferBufferCreateInfo tbi{ SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes, 0 };
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(d, &tbi);
+    std::memcpy(SDL_MapGPUTransferBuffer(d, tb, false), tex->pixels.data(), bytes);
+    SDL_UnmapGPUTransferBuffer(d, tb);
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(d);
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src{ tb, 0, tex->width, tex->height };
+    SDL_GPUTextureRegion dst{};
+    dst.texture = t;
+    dst.w = tex->width;
+    dst.h = tex->height;
+    dst.d = 1;
+    SDL_UploadToGPUTexture(cp, &src, &dst, false);
+    SDL_EndGPUCopyPass(cp);
+    if (levels > 1) SDL_GenerateMipmapsForGPUTexture(cmd, t);
+    SDL_SubmitGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(d, tb);
+    m_textures[tex.get()] = { tex, t, tex->revision };
+    return t;
+}
+
+SceneRenderer::MaterialBinding SceneRenderer::ResolveMaterial(const MaterialAsset* mat, const Color& color, float metallic, float roughness,
+                                                              const Color& emissive, float emissiveIntensity)
+{
+    MaterialBinding mb{};
+    float* u = mb.uniforms; // baseColor[4] params[4] emissive[4] uv[4] — mesh.frag.hlsl 의 Material 순서
+    mb.textures[0] = mb.textures[2] = mb.textures[3] = m_white;
+    mb.textures[1] = m_flatNormal;
+    if (!mat) {
+        LinearColor(color, 1.0f, u + 0);
+        Set4(u + 4, metallic, roughness, 1.0f, 0.0f);
+        LinearColor(emissive, emissiveIntensity, u + 8);
+        Set4(u + 12, 1, 1, 0, 0);
+        return mb;
+    }
+    LinearColor(mat->baseColor, 1.0f, u + 0);
+    Set4(u + 4, mat->metallic, mat->roughness, mat->normalStrength, mat->unlit ? 1.0f : 0.0f);
+    LinearColor(mat->emissive, mat->emissiveIntensity, u + 8);
+    mb.textures[0] = GetTexture(mat->baseColorMap, m_white);
+    mb.textures[1] = GetTexture(mat->normalMap, m_flatNormal);
+    mb.textures[2] = GetTexture(mat->ormMap, m_white);
+    mb.textures[3] = GetTexture(mat->emissiveMap, m_white);
+    // 발광 맵만 있고 색이 검정이면 맵 색 그대로 빛나도록
+    if (mat->emissiveMap.IsSet() && mat->emissive.r + mat->emissive.g + mat->emissive.b <= 0.0f)
+        Set4(u + 8, mat->emissiveIntensity, mat->emissiveIntensity, mat->emissiveIntensity, 1);
+    Set4(u + 12, mat->tiling.x, mat->tiling.y, mat->normalGreenDown ? 1.0f : 0.0f, mb.textures[1] != m_flatNormal ? 1.0f : 0.0f);
+    return mb;
 }
 
 } // namespace ce

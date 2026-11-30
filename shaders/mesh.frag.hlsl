@@ -5,12 +5,21 @@
 // SDL_GPU 바인딩(HLSL): 픽셀 셰이더 텍스처·샘플러 = t#/s#, space2 / uniform = b#, space3
 Texture2D<float>       ShadowMap     : register(t0, space2);
 SamplerComparisonState ShadowSampler : register(s0, space2);
+Texture2D<float4>      BaseColorMap  : register(t1, space2); // sRGB 텍스처 → 하드웨어가 선형으로
+SamplerState           BaseColorSamp : register(s1, space2);
+Texture2D<float4>      NormalMap     : register(t2, space2);
+SamplerState           NormalSamp    : register(s2, space2);
+Texture2D<float4>      OrmMap        : register(t3, space2); // R 차폐, G 거칠기, B 금속성
+SamplerState           OrmSamp       : register(s3, space2);
+Texture2D<float4>      EmissiveMap   : register(t4, space2);
+SamplerState           EmissiveSamp  : register(s4, space2);
 
 cbuffer Material : register(b0, space3)
 {
     float4 uBaseColor; // 선형 RGB, a = 불투명도
-    float4 uParams;    // x 금속성, y 거칠기, w 1 이면 조명 없음
+    float4 uParams;    // x 금속성, y 거칠기, z 노멀 세기, w 1 이면 조명 없음
     float4 uEmissive;  // 선형 RGB * 세기
+    float4 uUv;        // xy UV 반복, z 1 이면 DirectX 노멀맵(초록 아래), w 1 이면 노멀맵 있음
 };
 
 cbuffer Frame : register(b1, space3)
@@ -89,6 +98,23 @@ float ShadowFactor(float3 worldPos, float3 n)
     return sum / 12.0;
 }
 
+// 탄젠트 없이 화면 미분으로 TBN 을 만들어 노멀맵 적용 (Schüler 2013 "Followup: Normal Mapping Without Precomputed Tangents")
+float3 PerturbNormal(float3 n, float3 p, float2 uv, float3 mapSample)
+{
+    float3 m = mapSample * 2.0 - 1.0;
+    if (uUv.z > 0.5) m.y = -m.y;
+    m.xy *= uParams.z;
+    float3 dp1 = ddx(p), dp2 = ddy(p);
+    float2 duv1 = ddx(uv), duv2 = ddy(uv);
+    float3 dp2perp = cross(dp2, n);
+    float3 dp1perp = cross(n, dp1);
+    float3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    // 이 엔진의 UV 는 아래로 갈수록 v 증가 (DirectX) → 비탄젠트 부호를 뒤집어 OpenGL 식 노멀맵 기준으로 맞춘다
+    return normalize(t * invmax * m.x - b * invmax * m.y + n * m.z);
+}
+
 float3 Shade(float3 albedo, float metallic, float roughness, float3 n, float3 v, float3 l, float3 radiance)
 {
     float NoL = saturate(dot(n, l));
@@ -107,16 +133,22 @@ float3 Shade(float3 albedo, float metallic, float roughness, float3 n, float3 v,
 
 float4 main(PSIn i) : SV_Target0
 {
-    float3 albedo = uBaseColor.rgb;
-    if (uParams.w > 0.5) return float4(albedo + uEmissive.rgb, uBaseColor.a);
+    float2 uv = i.uv * uUv.xy;
+    float4 baseTex = BaseColorMap.Sample(BaseColorSamp, uv);
+    float3 albedo = uBaseColor.rgb * baseTex.rgb;
+    float alpha = uBaseColor.a * baseTex.a;
+    float3 emissive = uEmissive.rgb * EmissiveMap.Sample(EmissiveSamp, uv).rgb;
+    if (uParams.w > 0.5) return float4(albedo + emissive, alpha);
 
     float3 n = normalize(i.normal);
     float3 toEye = uEye.xyz - i.worldPos;
     float dist = length(toEye);
     float3 v = toEye / max(dist, 1e-4);
     if (dot(n, v) < 0.0) n = -n; // 양면 (평면 뒷면 등)
-    float metallic = saturate(uParams.x);
-    float roughness = clamp(uParams.y, 0.03, 1.0);
+    if (uUv.w > 0.5) n = PerturbNormal(n, i.worldPos, uv, NormalMap.Sample(NormalSamp, uv).xyz);
+    float3 orm = OrmMap.Sample(OrmSamp, uv).rgb;
+    float metallic = saturate(uParams.x * orm.b);
+    float roughness = clamp(uParams.y * orm.g, 0.03, 1.0);
 
     // 직접광: 방향광 (세기 1 = 예전 램버트 밝기가 되도록 PI 를 곱한다)
     float3 color = Shade(albedo, metallic, roughness, n, v, -uLightDir.xyz, uLightColor.rgb * PI) * ShadowFactor(i.worldPos, n);
@@ -141,12 +173,12 @@ float4 main(PSIn i) : SV_Target0
     float2 ab = EnvBRDFApprox(roughness, NoV);
     float3 specAmb = env * (f0 * ab.x + ab.y);
     float3 diffAmb = irradiance * albedo * (1.0 - metallic);
-    float ao = lerp(0.75, 1.0, saturate(n.y * 0.5 + 0.5)); // 아래를 향한 면은 조금 어둡게
+    float ao = lerp(0.75, 1.0, saturate(n.y * 0.5 + 0.5)) * orm.r; // 아래를 향한 면은 조금 어둡게 + AO 맵
     color += (diffAmb + specAmb) * ao;
-    color += uEmissive.rgb;
+    color += emissive;
 
     // 거리 안개
     float fog = 1.0 - exp(-uFog.a * dist);
     color = lerp(color, uFog.rgb, saturate(fog));
-    return float4(color, uBaseColor.a);
+    return float4(color, alpha);
 }

@@ -1,4 +1,5 @@
 #include "FbxImporter.h"
+#include "TextureImporter.h"
 #include "ce/Asset.h"
 #include "ce/Log.h"
 
@@ -199,6 +200,46 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         std::unordered_map<VertexKey, uint32_t, VertexHash> dedupe;
         std::map<std::string, std::vector<uint32_t>> byMaterial; // 재질 이름 → 인덱스
         std::map<std::string, Color> materialColor;
+        // FBX 재질 → 머티리얼 애셋 (베이스 컬러·노멀·발광 텍스처는 FBX 옆 파일에서 가져온다)
+        std::map<std::string, std::string> materialGuid; // 재질 이름 → 머티리얼 GUID
+        {
+            const std::string fbxDir = fbxPath.substr(0, fbxPath.find_last_of("/\\") == std::string::npos ? 0 : fbxPath.find_last_of("/\\"));
+            auto textureFor = [&](const ufbx_texture* t, int srgb) -> std::string {
+                if (!t) return "";
+                std::string file = t->filename.length ? t->filename.data : "";
+                if (file.empty() || !SDL_GetPathInfo(file.c_str(), nullptr)) {
+                    const std::string rel = t->relative_filename.length ? t->relative_filename.data : "";
+                    if (!rel.empty()) file = fbxDir + "/" + rel;
+                }
+                if (file.empty() || !SDL_GetPathInfo(file.c_str(), nullptr)) {
+                    res.messages.push_back(std::string("텍스처 파일을 찾지 못함: ") + (t->relative_filename.length ? t->relative_filename.data : "?"));
+                    return "";
+                }
+                auto tex = ImportTexture(file, relDir + "/Textures", srgb);
+                return tex ? tex->guid : "";
+            };
+            for (size_t mi = 0; mi < scene->materials.count; ++mi) {
+                const ufbx_material* um = scene->materials.data[mi];
+                const std::string mname = um->name.data;
+                auto mat = std::make_shared<MaterialAsset>();
+                const ufbx_material_map& bc = um->pbr.base_color.has_value ? um->pbr.base_color : um->fbx.diffuse_color;
+                mat->baseColor = { static_cast<float>(bc.value_vec4.x), static_cast<float>(bc.value_vec4.y), static_cast<float>(bc.value_vec4.z), 1.0f };
+                if (um->pbr.roughness.has_value) mat->roughness = std::clamp(static_cast<float>(um->pbr.roughness.value_real), 0.02f, 1.0f);
+                if (um->pbr.metalness.has_value) mat->metallic = std::clamp(static_cast<float>(um->pbr.metalness.value_real), 0.0f, 1.0f);
+                mat->baseColorMap.guid = textureFor(um->pbr.base_color.texture ? um->pbr.base_color.texture : um->fbx.diffuse_color.texture, 1);
+                if (mat->baseColorMap.IsSet()) mat->baseColor = { 1, 1, 1, 1 };
+                mat->normalMap.guid = textureFor(um->pbr.normal_map.texture ? um->pbr.normal_map.texture : um->fbx.normal_map.texture, 0);
+                mat->emissiveMap.guid = textureFor(um->pbr.emission_color.texture, 1);
+                if (um->pbr.emission_factor.has_value && um->pbr.emission_color.has_value) {
+                    const float f = static_cast<float>(um->pbr.emission_factor.value_real);
+                    mat->emissive = { static_cast<float>(um->pbr.emission_color.value_vec4.x), static_cast<float>(um->pbr.emission_color.value_vec4.y),
+                                      static_cast<float>(um->pbr.emission_color.value_vec4.z), 1 };
+                    mat->emissiveIntensity = (mat->emissive.r + mat->emissive.g + mat->emissive.b) > 0.0f ? f : 0.0f;
+                }
+                if (SaveAsset(mat, relDir + "/Materials", SafeName(stem + "_" + mname))) materialGuid[mname] = mat->guid;
+            }
+            if (!materialGuid.empty()) res.messages.push_back("머티리얼 " + std::to_string(materialGuid.size()) + "개");
+        }
         std::vector<uint32_t> tri(64);
         Vec3 bmin{ 1e30f, 1e30f, 1e30f }, bmax{ -1e30f, -1e30f, -1e30f };
 
@@ -318,6 +359,7 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             sm.indexStart = static_cast<uint32_t>(mesh->indices.size());
             sm.indexCount = static_cast<uint32_t>(idx.size());
             sm.color = materialColor[name];
+            if (auto mg = materialGuid.find(name); mg != materialGuid.end()) sm.material = mg->second;
             mesh->indices.insert(mesh->indices.end(), idx.begin(), idx.end());
             mesh->submeshes.push_back(sm);
         }

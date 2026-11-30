@@ -258,6 +258,8 @@ CE_IMPLEMENT_CLASS(WorldSettings, "월드 설정")
     type.Property(&WorldSettings::shadowBias, "shadowBias", "깊이 바이어스").Range(0.0f, 0.02f).Speed(0.0001f).Category("그림자");
     type.Property(&WorldSettings::shadowSoftness, "shadowSoftness", "부드러움").Range(0.0f, 5.0f).Speed(0.01f).Category("그림자");
     type.Property(&WorldSettings::exposure, "exposure", "노출").Range(0.01f, 16.0f).Speed(0.01f).Category("포스트 프로세스");
+    type.Property(&WorldSettings::bloomIntensity, "bloomIntensity", "블룸 세기").Range(0.0f, 5.0f).Speed(0.01f).Category("포스트 프로세스");
+    type.Property(&WorldSettings::bloomThreshold, "bloomThreshold", "블룸 임계값").Range(0.0f, 20.0f).Speed(0.01f).Category("포스트 프로세스");
     type.Property(&WorldSettings::killZ, "killZ", "KillZ").Speed(0.5f).Tooltip("플레이어가 이 높이 아래로 떨어지면 시작 위치로").Category("게임");
 }
 

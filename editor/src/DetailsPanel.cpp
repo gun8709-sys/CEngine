@@ -480,6 +480,22 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         }
         break;
     }
+    case AssetType::Texture: {
+        auto tex = std::static_pointer_cast<TextureAsset>(asset);
+        ImGui::Text("%u x %u  ·  %s", tex->width, tex->height, tex->srgb ? "색 (sRGB)" : "데이터 (선형)");
+        if (DrawReflectedProperties(ctx, *tex, true)) {
+            ++tex->revision; // 렌더러가 GPU 텍스처를 다시 만든다
+            g_dirtyAssets.insert(guid);
+        }
+        break;
+    }
+    case AssetType::Material: {
+        auto mat = std::static_pointer_cast<MaterialAsset>(asset);
+        // 같은 애셋 객체를 쓰는 모든 오브젝트에 즉시 반영된다
+        if (DrawReflectedProperties(ctx, *mat, true)) g_dirtyAssets.insert(guid);
+        ImGui::TextDisabled("뷰포트의 오브젝트에 끌어다 놓으면 머티리얼이 지정됩니다");
+        break;
+    }
     default: break;
     }
 

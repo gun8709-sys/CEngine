@@ -11,6 +11,7 @@ struct VSIn
 {
     float3 pos    : TEXCOORD0;
     float3 normal : TEXCOORD1;
+    float2 uv     : TEXCOORD2;
 };
 
 struct VSOut
@@ -27,6 +28,6 @@ VSOut main(VSIn i)
     o.pos = mul(uMVP, float4(i.pos, 1.0));
     o.worldPos = mul(uModel, float4(i.pos, 1.0)).xyz;
     o.normal = mul(uNormal, float4(i.normal, 0.0)).xyz;
-    o.uv = float2(0, 0);
+    o.uv = i.uv;
     return o;
 }

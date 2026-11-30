@@ -40,6 +40,16 @@ add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
 target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 set_target_properties(ufbx PROPERTIES FOLDER ThirdParty)
 
+# --- stb_image (이미지 디코딩 PNG·JPG·TGA, 에디터 텍스처 가져오기. MIT / Public Domain) ---
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG        6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    GIT_SHALLOW    FALSE)
+FetchContent_GetProperties(stb)
+if(NOT stb_POPULATED)
+    FetchContent_Populate(stb)
+endif()
+
 # --- Dear ImGui (docking 브랜치, 에디터 UI) ---
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -89,7 +99,9 @@ set(CE_ENGINE_SHADERS
     ${CMAKE_SOURCE_DIR}/shaders/shadow.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/fullscreen.vert.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/sky.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/tonemap.frag.hlsl)
+    ${CMAKE_SOURCE_DIR}/shaders/tonemap.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/bloom_down.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/bloom_up.frag.hlsl)
 
 ce_add_shaders(${CE_ENGINE_SHADERS})
 

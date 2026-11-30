@@ -1,6 +1,7 @@
 #include "AssetWidgets.h"
 #include "EditorContext.h"
 #include "FbxImporter.h"
+#include "TextureImporter.h"
 #include "Panels.h"
 #include "ce/Ensemble.h"
 #include "ce/Log.h"
@@ -73,14 +74,15 @@ void ImportWav(const std::string& src)
 
 void ShowImportDialog(SDL_Window* parent)
 {
-    static const SDL_DialogFileFilter filters[] = { { "가져올 수 있는 파일 (*.fbx;*.wav)", "fbx;wav" }, { "FBX (*.fbx)", "fbx" }, { "WAV (*.wav)", "wav" } };
+    static const SDL_DialogFileFilter filters[] = { { "가져올 수 있는 파일 (*.fbx;*.wav;*.png;*.jpg;*.tga)", "fbx;wav;png;jpg;jpeg;tga;bmp" },
+                                                    { "FBX (*.fbx)", "fbx" }, { "WAV (*.wav)", "wav" }, { "이미지 (*.png;*.jpg;*.tga)", "png;jpg;jpeg;tga;bmp" } };
     SDL_ShowOpenFileDialog(
         [](void*, const char* const* files, int) {
             if (!files) return;
             std::lock_guard<std::mutex> lock(g_b.dialogMutex);
             for (const char* const* f = files; *f; ++f) g_b.pendingFiles.push_back(*f);
         },
-        nullptr, parent, filters, 3, nullptr, true);
+        nullptr, parent, filters, 4, nullptr, true);
 }
 
 void DrawFolderTree(const std::set<std::string>& folders)
@@ -172,6 +174,7 @@ void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool
         const std::string ext = Ext(f);
         if (ext == ".fbx") g_b.fbxQueue.push_back(f);
         else if (ext == ".wav") ImportWav(f);
+        else if (IsImageFile(f)) ImportTexture(f, g_b.folder);
         else CE_LOG_WARN("가져올 수 없는 파일: %s", f.c_str());
     }
     if (!g_b.fbxQueue.empty()) {
@@ -207,6 +210,9 @@ void DrawContentBrowserPanel(bool* open, EditorContext& ctx, SDL_Window* window)
     ImGui::SameLine();
     if (ImGui::Button("+ 새로 만들기")) ImGui::OpenPopup("##new");
     if (ImGui::BeginPopup("##new")) {
+        if (ImGui::MenuItem("머티리얼")) {
+            if (auto m = AssetManager::Create<MaterialAsset>(g_b.folder, "NewMaterial")) ctx.SelectAsset(m->guid);
+        }
         if (ImGui::MenuItem("이펙트")) {
             if (auto fx = AssetManager::Create<EffectAsset>(g_b.folder, "NewEffect")) ctx.SelectAsset(fx->guid);
         }

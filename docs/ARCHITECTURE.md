@@ -87,3 +87,14 @@ ParticleSystem, AudioSource, EnsemblePlayer.
 ## 테스트 애셋
 `tools/blender/make_test_character.py` (Blender 로 직접 생성: Bot / BotHeavy / Bot_Dance FBX),
 `tools/test/make_test_sound.ps1` (효과음 합성) — 외부 저작물 없음.
+
+## 렌더링 (3차)
+패스: 그림자(방향광 2048 섀도맵, 텍셀 스냅, 슬로프 바이어스) → HDR(RGBA16F) [절차적 하늘 → PBR 메시·스키닝 모델 → 파티클]
+→ 블룸(13탭 다운샘플 6단계 + 텐트 업샘플) → 톤매핑(ACES 근사·노출·감마) → 격자·보조선.
+
+- PBR: GGX / 높이 상관 스미스 / 슐릭, 에너지 보존 확산, 반구 주변광 + 환경 BRDF 근사(Karis), 12탭 포아송 PCF, 점광원 8개, 지수 안개
+- 머티리얼 애셋(.material): 베이스 컬러(+맵, sRGB), 금속성·거칠기(+ORM 맵: R 차폐 G 거칠기 B 금속), 노멀맵(탄젠트 없이 화면 미분 TBN —
+  Schüler 2013), 발광(+맵), UV 반복, 언릿. 텍스처 애셋(.texture)은 PNG·JPG·TGA 를 stb_image 로 가져와 GPU 밉맵 생성
+- FBX 가져오기 시 재질·텍스처를 머티리얼/텍스처 애셋으로 자동 생성. 뷰포트에 머티리얼을 끌어다 놓으면 대상에 지정
+- 월드 설정: 하늘 3색·주변광·태양 크기·안개·그림자(거리·바이어스·부드러움)·노출·블룸(세기·임계값)
+- 렌더 통계: `SceneRenderer::Stats()` (드로콜·삼각형·그림자 캐스터·파티클·점광원)

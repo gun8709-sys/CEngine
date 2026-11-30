@@ -51,6 +51,7 @@ struct SubMesh
     uint32_t    indexStart = 0;
     uint32_t    indexCount = 0;
     Color       color{ 0.8f, 0.8f, 0.8f, 1 }; // 재질 기본색
+    std::string material;               // 머티리얼 애셋 GUID (비어 있으면 color 사용)
 };
 
 class MeshAsset : public Asset
@@ -171,6 +172,46 @@ public:
     Color         colorEnd{ 1.0f, 0.15f, 0.05f, 0.0f };
     ParticleBlend blend = ParticleBlend::Additive;
     bool          worldSpace = true;   // false 면 소유 오브젝트를 따라 움직임
+};
+
+// ─── 텍스처 (RGBA8, GPU 업로드 시 밉맵 생성) ───────────────────────────────────
+
+class TextureAsset : public Asset
+{
+    CE_CLASS(TextureAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::Texture; }
+    void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
+    bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
+
+    bool srgb = true;          // 색 데이터(베이스 컬러·발광). 노멀/ORM 맵은 false
+    bool generateMips = true;
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> pixels; // width*height*4
+    uint32_t revision = 0;       // 내용이 바뀌면 증가 (렌더러 캐시 갱신)
+};
+
+// ─── 머티리얼 (메탈릭·러프니스 PBR) ──────────────────────────────────────────
+
+class MaterialAsset : public Asset
+{
+    CE_CLASS(MaterialAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::Material; }
+
+    Color    baseColor{ 1, 1, 1, 1 };
+    AssetRef baseColorMap;
+    float    metallic = 0.0f;
+    float    roughness = 0.6f;
+    AssetRef ormMap;              // R 차폐(AO), G 거칠기, B 금속성 (glTF 규약) — 위 값과 곱한다
+    AssetRef normalMap;
+    float    normalStrength = 1.0f;
+    bool     normalGreenDown = false; // DirectX 식 노멀맵(초록 아래)이면 켠다
+    Color    emissive{ 0, 0, 0, 1 };
+    float    emissiveIntensity = 0.0f;
+    AssetRef emissiveMap;
+    Vec3     tiling{ 1, 1, 0 };   // UV 반복 (x, y)
+    bool     unlit = false;
 };
 
 // ─── 애셋 관리자 ────────────────────────────────────────────────────────────

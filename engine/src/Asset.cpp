@@ -65,6 +65,7 @@ const TypeDesc kTypes[] = {
     { AssetType::Mesh, "메시", ".mesh" },           { AssetType::Skeleton, "스켈레톤", ".skeleton" },
     { AssetType::AnimClip, "애니메이션", ".anim" }, { AssetType::Sound, "사운드", ".sound" },
     { AssetType::Effect, "이펙트", ".effect" },     { AssetType::Ensemble, "앙상블", ".ensemble" },
+    { AssetType::Texture, "텍스처", ".texture" },   { AssetType::Material, "머티리얼", ".material" },
 };
 } // namespace
 
@@ -149,7 +150,7 @@ void MeshAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) con
     j["boundsMax"] = detail::Vec3ToJson(boundsMax);
     json subs = json::array();
     for (const SubMesh& s : submeshes)
-        subs.push_back({ { "name", s.name }, { "start", s.indexStart }, { "count", s.indexCount }, { "color", detail::ColorToJson(s.color) } });
+        subs.push_back({ { "name", s.name }, { "start", s.indexStart }, { "count", s.indexCount }, { "color", detail::ColorToJson(s.color) }, { "material", s.material } });
     j["submeshes"] = subs;
     j["inverseBindCount"] = inverseBind.size();
     jsonData = j.dump(1);
@@ -171,6 +172,7 @@ bool MeshAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_
         sm.name = s.value("name", std::string());
         sm.indexStart = s.value("start", 0u);
         sm.indexCount = s.value("count", 0u);
+        sm.material = s.value("material", std::string());
         detail::JsonToFloats(s["color"], sm.color.Data(), 4);
         submeshes.push_back(sm);
     }
@@ -543,6 +545,61 @@ bool AssetManager::Rename(const std::string& guid, const std::string& newName)
         it->second->name = newName;
     }
     Rescan();
+    return true;
+}
+
+} // namespace ce
+
+// ─── 텍스처·머티리얼 ────────────────────────────────────────────────────────
+
+namespace ce {
+
+CE_IMPLEMENT_CLASS(TextureAsset, "텍스처")
+{
+    type.hiddenInEditor = true;
+    type.Property(&TextureAsset::srgb, "srgb", "색 데이터(sRGB)").Tooltip("베이스 컬러·발광 맵은 켜고, 노멀·ORM 맵은 끈다");
+    type.Property(&TextureAsset::generateMips, "generateMips", "밉맵 생성");
+}
+
+CE_IMPLEMENT_CLASS(MaterialAsset, "머티리얼")
+{
+    type.hiddenInEditor = true;
+    type.Property(&MaterialAsset::baseColor, "baseColor", "베이스 컬러").Category("베이스");
+    type.Property(&MaterialAsset::baseColorMap, "baseColorMap", "베이스 컬러 맵").Accepts(AssetType::Texture).Category("베이스");
+    type.Property(&MaterialAsset::tiling, "tiling", "UV 반복").Speed(0.01f).Category("베이스");
+    type.Property(&MaterialAsset::metallic, "metallic", "금속성").Range(0.0f, 1.0f).Speed(0.01f).Category("표면");
+    type.Property(&MaterialAsset::roughness, "roughness", "거칠기").Range(0.02f, 1.0f).Speed(0.01f).Category("표면");
+    type.Property(&MaterialAsset::ormMap, "ormMap", "ORM 맵 (차폐·거칠기·금속)").Accepts(AssetType::Texture).Category("표면");
+    type.Property(&MaterialAsset::normalMap, "normalMap", "노멀 맵").Accepts(AssetType::Texture).Category("표면");
+    type.Property(&MaterialAsset::normalStrength, "normalStrength", "노멀 세기").Range(0.0f, 4.0f).Speed(0.01f).Category("표면");
+    type.Property(&MaterialAsset::normalGreenDown, "normalGreenDown", "DirectX 노멀맵(초록 아래)").Category("표면");
+    type.Property(&MaterialAsset::emissive, "emissive", "발광 색").Category("발광");
+    type.Property(&MaterialAsset::emissiveIntensity, "emissiveIntensity", "발광 세기").Range(0.0f, 100.0f).Speed(0.05f).Category("발광");
+    type.Property(&MaterialAsset::emissiveMap, "emissiveMap", "발광 맵").Accepts(AssetType::Texture).Category("발광");
+    type.Property(&MaterialAsset::unlit, "unlit", "조명 없음(언릿)").Category("발광");
+}
+
+void TextureAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const
+{
+    json j;
+    detail::WriteProperties(*this, j);
+    j["width"] = width;
+    j["height"] = height;
+    jsonData = j.dump();
+    blob = pixels;
+}
+
+bool TextureAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize)
+{
+    json j = json::parse(jsonData, nullptr, false);
+    if (j.is_discarded()) return false;
+    detail::ReadProperties(*this, j);
+    width = j.value("width", 0u);
+    height = j.value("height", 0u);
+    const size_t need = static_cast<size_t>(width) * height * 4;
+    if (blobSize < need) return false;
+    pixels.assign(blob, blob + need);
+    ++revision;
     return true;
 }
 

@@ -20,6 +20,8 @@ add_executable(ce_editor
     src/EditorStyle.cpp
     src/FbxImporter.h
     src/FbxImporter.cpp
+    src/TextureImporter.h
+    src/TextureImporter.cpp
     src/ContentBrowserPanel.cpp
     src/AssetWidgets.h
     src/AssetWidgets.cpp
@@ -28,7 +30,7 @@ add_executable(ce_editor
     src/McpServer.cpp)
 target_link_libraries(ce_editor PRIVATE ce_engine imgui ufbx nlohmann_json::nlohmann_json)
 # MCP 서버가 엔진 내부 리플렉션↔JSON 유틸(engine/src/JsonUtil.h)을 쓴다
-target_include_directories(ce_editor PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)
+target_include_directories(ce_editor PRIVATE ${CMAKE_SOURCE_DIR}/engine/src ${stb_SOURCE_DIR})
 if(MSVC)
     target_compile_options(ce_editor PRIVATE /W4 /utf-8)
     set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ce_editor)

@@ -357,7 +357,7 @@ const std::vector<Tool>& Tools()
               ImportFiles(t.ctx, paths, false);
               return json{ { "assets", AssetManager::Entries().size() } };
           } },
-        { "asset_create", "새 애셋 생성: type effect|ensemble|sound (sound 는 source = 같은 폴더의 wav 파일 이름)",
+        { "asset_create", "새 애셋 생성: type effect|ensemble|sound|material (sound 는 source = 같은 폴더의 wav 파일 이름)",
           R"({"type":{"type":"string"},"name":{"type":"string"},"folder":{"type":"string"},"properties":{"type":"object"}})",
           [](ToolCtx&, const json& a) {
               const AssetType type = AssetTypeFromName(a.value("type", ""));
@@ -366,7 +366,8 @@ const std::vector<Tool>& Tools()
               if (type == AssetType::Effect) asset = AssetManager::Create<EffectAsset>(folder, name);
               else if (type == AssetType::Ensemble) asset = AssetManager::Create<EnsembleAsset>(folder, name);
               else if (type == AssetType::Sound) asset = AssetManager::Create<SoundAsset>(folder, name);
-              else Fail("만들 수 있는 종류: effect, ensemble, sound");
+              else if (type == AssetType::Material) asset = AssetManager::Create<MaterialAsset>(folder, name);
+              else Fail("만들 수 있는 종류: effect, ensemble, sound, material");
               if (!asset) Fail("생성 실패");
               if (a.contains("properties")) {
                   detail::ReadProperties(*asset, a["properties"]);
