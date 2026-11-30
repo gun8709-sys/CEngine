@@ -16,6 +16,8 @@ add_library(ce_engine STATIC
     src/Profiler.cpp
     src/JobSystem.cpp
     src/UI.cpp
+    src/VideoRecorder.cpp
+    src/GlobalHotkeys.cpp
     src/Font.cpp
     src/SceneRendererUI.cpp
     src/GpuUpload.h
@@ -44,6 +46,8 @@ add_library(ce_engine STATIC
     include/ce/Profiler.h
     include/ce/JobSystem.h
     include/ce/UI.h
+    include/ce/VideoRecorder.h
+    include/ce/GlobalHotkeys.h
     include/ce/Font.h
     include/ce/SceneRenderer.h
     include/ce/AssetRef.h
@@ -58,4 +62,8 @@ target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohman
 target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content" CE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(MSVC)
     target_compile_options(ce_engine PRIVATE /W4 /utf-8)
+endif()
+if(WIN32)
+    # 개발용 동영상 녹화 (Media Foundation H.264, OS 내장)
+    target_link_libraries(ce_engine PRIVATE mfplat mfreadwrite mfuuid ole32)
 endif()

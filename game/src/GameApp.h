@@ -8,6 +8,8 @@
 #include "ce/GpuContext.h"
 #include "ce/SceneRenderer.h"
 #include "ce/World.h"
+#include "ce/GlobalHotkeys.h"
+#include "ce/VideoRecorder.h"
 
 namespace ce::game {
 
@@ -16,6 +18,8 @@ namespace ce::game {
 //   --scene <경로> : 씬 파일 (없으면 content/scenes/Main.scene, 그것도 없으면 데모 씬)
 //   --res WxH / --fullscreen / --frames N(자동 테스트) / --title "창 제목"
 //   F11 또는 Alt+Enter: 전체 화면 전환 / Esc: 종료 / 다른 창 클릭 후 돌아오면 클릭으로 마우스 다시 잡기
+//   개발용 녹화: Ctrl+Alt+F9 (전역 단축키 — 게임 창에 포커스가 없어도 동작) 또는 --record [경로.mp4]
+//     --record-fps N, --record-seconds N(지나면 자동 정지). 화면 캡처가 아니라 렌더 결과를 직접 인코딩
 class GameApp final : public IApp
 {
 public:
@@ -28,6 +32,7 @@ private:
     void SetMouseCaptured(bool captured);
     void UpdateTitle(float dt);
     void UpdateUIPointer();
+    void ToggleRecording();
 
     SDL_Window*     m_window = nullptr;
     GpuContext      m_gpu;
@@ -37,6 +42,12 @@ private:
     uint32_t        m_depthW = 0;
     uint32_t        m_depthH = 0;
     Camera          m_camera;
+    // 녹화 중에는 오프스크린(m_capture)에 그리고 스왑체인으로 복사한다 (스왑체인은 읽을 수 없는 백엔드가 있음)
+    VideoRecorder   m_recorder;
+    VideoRecorder::Options m_recordOptions;
+    GlobalHotkeys   m_hotkeys;
+    SDL_GPUTexture* m_capture = nullptr;
+    uint32_t        m_captureW = 0, m_captureH = 0;
     bool            m_mouseCaptured = false;
     std::string     m_title = "CustomEngine Game";
 

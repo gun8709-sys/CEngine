@@ -32,6 +32,8 @@ struct PlaySettings
     bool pipCloseButton = true;
     bool pipButtonsLeft = false;
     bool pipOrbitCamera = false; // 씬 카메라 대신 원점 주위를 도는 카메라
+    // 외부 실행(Standalone/PIP/트레이)을 시작하자마자 그 창의 렌더를 녹화 (--record)
+    bool recordExternal = false;
 };
 
 enum class GizmoOp : int { Translate, Rotate, Scale };
@@ -129,6 +131,21 @@ public:
     bool    focusRequested = false; // 선택 오브젝트로 카메라 이동 (F, 더블클릭)
     bool    capturePieOnStart = true; // PIE 시작 즉시 게임이 마우스를 잡는다 (UE 기본 동작)
     bool    pendingPieCapture = false;  // Viewport 패널이 다음 프레임에 처리
+
+    // ─── 개발용 동영상 녹화 (EditorApp 이 처리) ───
+    //   Viewport : 뷰포트 렌더 결과만 (에디터 UI 없음, PIE 게임 화면)
+    //   Editor   : 에디터 창 전체 (패널·앙상블 편집기 등 UI 포함, 창 밖으로 뺀 패널은 제외)
+    // 화면 캡처가 아니라 GPU 렌더 결과를 직접 인코딩하므로 에디터에 포커스가 없거나 다른 창에 가려져도 녹화된다.
+    enum class RecordTarget : int { Viewport, Editor };
+    struct RecordState
+    {
+        RecordTarget target = RecordTarget::Viewport;
+        int          fps = 30;
+        bool         toggleRequested = false; // 툴바·단축키 → EditorApp
+        bool         active = false;          // 이하 EditorApp 이 매 프레임 채움
+        double       seconds = 0.0;
+        std::string  path;                    // 진행 중이거나 마지막으로 저장한 파일
+    } record;
     uint64_t renameRequestId = 0;   // Hierarchy 에서 이름 바꾸기 시작 (F2)
     Vec3    spawnPoint{ 0, 0, 0 };  // 새 오브젝트 놓을 자리 (Viewport 가 매 프레임 카메라 앞 바닥 지점으로 갱신)
 

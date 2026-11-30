@@ -330,7 +330,8 @@ const std::vector<Tool>& Tools()
         { "undo", "실행 취소", "{}", [](ToolCtx& t, const json&) { t.ctx.Undo(); return json{ { "canUndo", t.ctx.CanUndo() } }; } },
         { "redo", "다시 실행", "{}", [](ToolCtx& t, const json&) { t.ctx.Redo(); return json{ { "canRedo", t.ctx.CanRedo() } }; } },
         // ── 플레이 ──
-        { "play_start", "플레이 시작. mode: viewport(PIE)|standalone|pip|tray (생략 시 현재 설정)", R"({"mode":{"type":"string"}})",
+        { "play_start", "플레이 시작. mode: viewport(PIE)|standalone|pip|tray (생략 시 현재 설정). captureMouse=false 면 PIE 가 마우스를 잡지 않음 (시연 녹화 등)",
+          R"({"mode":{"type":"string"},"captureMouse":{"type":"boolean"}})",
           [](ToolCtx& t, const json& a) {
               const std::string m = a.value("mode", "");
               if (m == "viewport" || m == "pie") t.ctx.play.mode = PlayMode::Viewport;
@@ -338,6 +339,7 @@ const std::vector<Tool>& Tools()
               else if (m == "pip") t.ctx.play.mode = PlayMode::Pip;
               else if (m == "tray") t.ctx.play.mode = PlayMode::Tray;
               t.ctx.Play();
+              if (!a.value("captureMouse", true)) t.ctx.pendingPieCapture = false;
               return json{ { "mode", PlayModeName(t.ctx.play.mode) }, { "playingInEditor", t.ctx.IsPlayingInEditor() },
                            { "externalProcesses", t.ctx.ExternalProcessCount() } };
           } },
@@ -477,6 +479,27 @@ const std::vector<Tool>& Tools()
                   cam.LookAt(target);
               }
               return json{ { "position", { cam.pos[0], cam.pos[1], cam.pos[2] } } };
+          } },
+        // ── 개발용 동영상 녹화 (에디터 포커스 없이 동작) ──
+        { "record_start", "동영상(MP4) 녹화 시작. target: viewport(뷰포트 렌더, 기본)|editor(에디터 창 전체 UI 포함). path 생략 시 Saved/Recordings. seconds>0 이면 자동 정지",
+          R"({"target":{"type":"string"},"path":{"type":"string"},"fps":{"type":"integer"},"seconds":{"type":"number"}})",
+          [](ToolCtx& t, const json& a) {
+              const std::string target = a.value("target", "viewport");
+              const auto rt = target == "editor" ? EditorContext::RecordTarget::Editor : EditorContext::RecordTarget::Viewport;
+              if (!t.app.StartRecording(rt, a.value("path", ""), a.value("fps", 30), a.value("seconds", 0.0f))) Fail("녹화 시작 실패");
+              return json{ { "recording", true }, { "target", target }, { "path", t.app.Recorder().Path() } };
+          } },
+        { "record_stop", "동영상 녹화 정지 (파일 마무리까지 기다린다)", "{}", [](ToolCtx& t, const json&) {
+              const bool was = t.app.Recorder().IsRecording();
+              t.app.StopRecording();
+              const VideoRecorder& r = t.app.Recorder();
+              return json{ { "wasRecording", was }, { "path", r.Path() }, { "seconds", r.Seconds() }, { "frames", r.FramesEncoded() },
+                           { "dropped", r.FramesDropped() } };
+          } },
+        { "record_status", "동영상 녹화 상태", "{}", [](ToolCtx& t, const json&) {
+              const VideoRecorder& r = t.app.Recorder();
+              return json{ { "recording", r.IsRecording() }, { "path", r.Path() }, { "seconds", r.Seconds() }, { "frames", r.FramesEncoded() },
+                           { "dropped", r.FramesDropped() } };
           } },
         { "viewport_capture", "뷰포트 화면을 PNG 로 캡처해 이미지로 돌려준다 (path 를 주면 파일로도 저장)", R"({"path":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {

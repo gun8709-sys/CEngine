@@ -113,7 +113,8 @@ SDL_HitTestResult SDLCALL PipHitTest(SDL_Window*, const SDL_Point*, void* data)
 #ifdef _WIN32
     POINT pt{};
     const auto* pip = static_cast<const PipApp*>(data);
-    if (GetCursorPos(&pt) && (pip->EdgeAt(pt.x, pt.y) || pip->ButtonAt(pt.x, pt.y))) return SDL_HITTEST_NORMAL;
+    if (GetCursorPos(&pt) && (pip->EdgeAt(pt.x, pt.y) || pip->ButtonAt(pt.x, pt.y) || pip->UIBlocksAt(pt.x, pt.y)))
+        return SDL_HITTEST_NORMAL; // 가장자리·창 버튼·게임 UI 는 앱이 직접 처리
 #else
     (void)data;
 #endif
@@ -146,6 +147,55 @@ uint32_t PipApp::EdgeAt(int sx, int sy) const
     (void)sx; (void)sy;
     return 0;
 #endif
+}
+
+bool PipApp::UIBlocksAt(int sx, int sy) const
+{
+#ifdef _WIN32
+    if (!m_hwnd || !IsShown()) return false;
+    RECT wr{};
+    if (!GetWindowRect(static_cast<HWND>(m_hwnd), &wr)) return false;
+    if (sx < wr.left || sx >= wr.right || sy < wr.top || sy >= wr.bottom) return false;
+    const float ss = static_cast<float>(m_superSample);
+    return m_world.UI().BlocksPointerAt((static_cast<float>(sx - wr.left) + 0.5f) * ss, (static_cast<float>(sy - wr.top) + 0.5f) * ss);
+#else
+    (void)sx; (void)sy;
+    return false;
+#endif
+}
+
+void PipApp::UpdateUIPointer()
+{
+    UISystem& ui = m_world.UI();
+    const float rw = static_cast<float>(m_width * m_superSample), rh = static_cast<float>(m_height * m_superSample);
+#ifdef _WIN32
+    POINT pt{};
+    RECT wr{};
+    const HWND hwnd = static_cast<HWND>(m_hwnd);
+    if (m_uiDown && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) m_uiDown = false; // 놓침 이벤트 대비
+    // 보이는 PIP 창 위에 커서가 있고(다른 창에 가려지지 않음), 가장자리·창 버튼이 아닐 때만 UI 포인터
+    const bool valid = IsShown() && !m_resizeEdge && !m_pressedButton && GetCursorPos(&pt) && GetWindowRect(hwnd, &wr) &&
+                       PtInRect(&wr, pt) && !EdgeAt(pt.x, pt.y) && !ButtonAt(pt.x, pt.y) && GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd;
+    const bool down = m_uiDown || m_uiReleasePending;
+    m_uiReleasePending = false;
+    if (valid) {
+        const float ss = static_cast<float>(m_superSample);
+        ui.SetPointer((static_cast<float>(pt.x - wr.left) + 0.5f) * ss, (static_cast<float>(pt.y - wr.top) + 0.5f) * ss, down, true, rw, rh);
+        return;
+    }
+#endif
+    ui.SetPointer(0, 0, false, false, rw, rh);
+}
+
+void PipApp::ToggleRecording()
+{
+    if (m_recorder.IsRecording()) {
+        m_recorder.Stop();
+        return;
+    }
+    VideoRecorder::Options o = m_recordOptions;
+    if (o.path.empty()) o.path = VideoRecorder::DefaultPath("Pip");
+    m_recorder.Start(m_gpu.Device(), o);
 }
 
 void PipApp::SetResizeLocked(bool locked)
@@ -317,11 +367,18 @@ void PipApp::MoveCenterTo(int screenX, int screenY)
 
 bool PipApp::Init(int argc, char** argv)
 {
+    bool startRecording = false;
     for (int i = 1; i < argc; ++i) {
         if (SDL_strcmp(argv[i], "--lock-size") == 0) m_resizeLocked = true;
         if (i + 1 < argc && SDL_strcmp(argv[i], "--frames") == 0) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--pip-buttons-left") == 0) m_buttonsLeft = true;
         if (SDL_strcmp(argv[i], "--pip-orbit") == 0) m_orbit = true;
+        if (SDL_strcmp(argv[i], "--record") == 0) {
+            startRecording = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') m_recordOptions.path = argv[++i];
+        }
+        if (SDL_strcmp(argv[i], "--record-fps") == 0 && i + 1 < argc) m_recordOptions.fps = static_cast<uint32_t>(SDL_atoi(argv[i + 1]));
+        if (SDL_strcmp(argv[i], "--record-seconds") == 0 && i + 1 < argc) m_recordOptions.maxSeconds = static_cast<float>(SDL_atof(argv[i + 1]));
         if (i + 1 < argc && SDL_strcmp(argv[i], "--pip-buttons") == 0) {
             const char* v = argv[i + 1];
             m_buttons = 0;
@@ -409,6 +466,11 @@ bool PipApp::Init(int argc, char** argv)
     if (!CreateTargets(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph))) return false;
 
     SDL_ShowWindow(m_window);
+    if (m_ownHotkeys && !Project::IsPackaged()) {
+        m_hotkeys.Bind("Ctrl+Alt+F9", [this] { ToggleRecording(); }, "동영상 녹화 시작/정지");
+        m_hotkeys.Start();
+    }
+    if (startRecording) ToggleRecording();
     m_startTicks = m_lastTicks = SDL_GetTicksNS();
     CE_LOG_INFO("PIP 초기화 완료 (백엔드 %s, %ux%u px)", m_gpu.BackendName(), m_width, m_height);
     return true;
@@ -543,7 +605,10 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
             break;
         }
         m_resizeEdge = EdgeAt(pt.x, pt.y);
-        if (!m_resizeEdge) break;
+        if (!m_resizeEdge) {
+            m_uiDown = UIBlocksAt(pt.x, pt.y); // 게임 UI 위 누름 (뗄 때 UISystem 이 클릭 판정)
+            break;
+        }
         m_resizeStartCursor[0] = pt.x;
         m_resizeStartCursor[1] = pt.y;
         m_resizeStartRect[0] = wr.left;
@@ -554,6 +619,10 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
         break;
     }
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (e.button.button == SDL_BUTTON_LEFT && m_uiDown) {
+            m_uiDown = false;
+            m_uiReleasePending = true; // 한 프레임 안에 눌렀다 뗀 클릭도 UISystem 이 누름을 보게 한 프레임 유지
+        }
         if (e.button.button == SDL_BUTTON_LEFT && m_pressedButton) {
             POINT pt{};
             const uint32_t pressed = m_pressedButton;
@@ -769,6 +838,7 @@ bool PipApp::Present(const uint8_t* rgba)
 SDL_AppResult PipApp::Tick()
 {
     const Uint64 frameStart = SDL_GetTicksNS();
+    m_hotkeys.Poll();
     if (!IsShown()) { // 최소화·숨김 중엔 그리지 않는다 (위치 계산도 -32000 좌표가 되므로 건너뜀)
         m_lastTicks = frameStart;
         SDL_Delay(15);
@@ -789,6 +859,7 @@ SDL_AppResult PipApp::Tick()
     m_lastTicks = frameStart;
 
     // 게임 로직 진행 (PIP 창은 마우스를 창 이동·크기 조절에 쓰므로 게임 입력은 꺼 둔다)
+    UpdateUIPointer();
     m_world.Tick(dt);
     Audio::Update();
 
@@ -835,6 +906,7 @@ SDL_AppResult PipApp::Tick()
         Present(pixels);
         SDL_UnmapGPUTransferBuffer(m_gpu.Device(), m_readback);
     }
+    if (m_recorder.IsRecording()) m_recorder.Capture(m_color, rw, rh, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
 
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
@@ -851,6 +923,8 @@ SDL_AppResult PipApp::Tick()
 
 void PipApp::Shutdown()
 {
+    m_hotkeys.Stop();
+    m_recorder.Stop();
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
         ReleaseTargets();

@@ -285,6 +285,17 @@ void UISystem::Update(World& world)
     if (clicked) Emit(world, *clicked);
 }
 
+bool UISystem::BlocksPointerAt(float x, float y) const
+{
+    for (size_t i = m_nodes.size(); i-- > 0;) {
+        const UINode& n = m_nodes[i];
+        if (!n.Contains(x, y)) continue;
+        if (const UIButton* b = n.obj->GetComponent<UIButton>(); b && b->enabled) return true;
+        if (const UIImage* img = Enabled<UIImage>(*n.obj); img && img->raycastTarget) return true;
+    }
+    return false;
+}
+
 int UISystem::Subscribe(const std::string& eventName, Handler handler)
 {
     m_subs.push_back({ m_nextSub, eventName, std::move(handler) });

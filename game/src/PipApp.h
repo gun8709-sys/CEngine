@@ -9,6 +9,8 @@
 #include "ce/GpuContext.h"
 #include "ce/World.h"
 #include "ce/SceneRenderer.h"
+#include "ce/GlobalHotkeys.h"
+#include "ce/VideoRecorder.h"
 
 namespace ce::game {
 
@@ -25,6 +27,8 @@ namespace ce::game {
 //   SetResizeLocked(true) 또는 --lock-size: 크기 조절 잠금 (이동만 가능)
 //   마우스 오버 시 위쪽 구석에 최소화(_)·닫기(X) 버튼 — SetCaptionButtons() 또는
 //     --pip-buttons min,close | min | close | none, --pip-buttons-left (왼쪽 위에 배치)
+//   게임 UI(버튼·raycastTarget 이미지)가 보이는 곳은 창 이동 대신 UI 가 클릭을 받는다
+//   개발용 녹화: Ctrl+Alt+F9 (전역) 또는 --record [경로.mp4] --record-fps N --record-seconds N
 class PipApp final : public IApp
 {
 public:
@@ -43,10 +47,19 @@ private:
     void LayoutButtons();              // 창 크기에 맞춰 버튼 위치 계산
     void BuildButtons();               // 버튼 그림(알파 곱셈 BGRA, 현재 hot·pressed 상태 반영) 다시 그리기
     bool IsShown() const;              // 최소화·숨김이 아니면 true
+    void UpdateUIPointer();            // 커서 → 게임 UI 포인터 (렌더 타깃 px)
 
 public:
     // 화면 좌표 커서가 창의 어느 가장자리 위인지 (kEdge* 비트 조합, 0 = 가장자리 아님)
     uint32_t EdgeAt(int screenX, int screenY) const;
+    // 화면 좌표 아래에 클릭을 받을 게임 UI 가 있는지 (창이 보일 때만)
+    bool UIBlocksAt(int screenX, int screenY) const;
+
+    // 개발용 녹화 (렌더 결과를 직접 인코딩, 창 포커스 무관)
+    void ToggleRecording();
+    bool IsRecording() const { return m_recorder.IsRecording(); }
+    // false 면 녹화 전역 단축키를 이 창이 등록하지 않는다 (트레이 모드가 대신 등록). Init 전에 호출
+    void SetOwnHotkeys(bool own) { m_ownHotkeys = own; }
 
     // 창 크기 조절 잠금. true 면 가장자리 끌기·휠 크기 조절을 모두 막는다 (창 이동은 그대로).
     // 실행 인자 --lock-size 로도 켤 수 있다. 크기 조절 중에 잠그면 그 자리에서 멈춘다
@@ -133,6 +146,15 @@ private:
     uint32_t               m_pressedButton = 0;  // 누르고 있는 버튼
     bool                   m_buttonsDirty = true;
     std::function<void()>  m_onMinimize;
+
+    // 게임 UI 클릭 (UI 위에서 누른 왼쪽 버튼)
+    bool                   m_uiDown = false;
+    bool                   m_uiReleasePending = false;
+    // 녹화
+    VideoRecorder          m_recorder;
+    VideoRecorder::Options m_recordOptions;
+    GlobalHotkeys          m_hotkeys;
+    bool                   m_ownHotkeys = true;
 };
 
 } // namespace ce::game

@@ -155,6 +155,9 @@ bool EditorApp::Init(int argc, char** argv)
     m_frame.backendName = m_gpu.BackendName();
     Input::SetEnabled(false);
     if (m_mcpPort > 0) m_mcp.Start(m_mcpPort); // Claude·Codex 조작용 MCP 서버
+    // 개발용 녹화 전역 단축키 (에디터에 포커스가 없어도 동작)
+    m_hotkeys.Bind("Ctrl+Alt+F9", [this] { m_ctx.record.toggleRequested = true; }, "동영상 녹화 시작/정지");
+    m_hotkeys.Start();
     m_lastTicks = SDL_GetTicksNS();
     CE_LOG_INFO("에디터 초기화 완료 (백엔드 %s, 배율 %.2f, 씬 '%s')", m_gpu.BackendName(), static_cast<double>(scale),
                 m_ctx.EditorWorld().name.c_str());
@@ -532,6 +535,7 @@ SDL_AppResult EditorApp::Tick()
         m_ctx.pendingDroppedFiles.clear();
     }
     m_ctx.PollExternalProcesses();
+    UpdateRecording();
     if (m_autoPlay && m_frameCount == 2) m_ctx.StartPIE();
     if (!m_autoLaunch.empty() && m_frameCount == 2)
         m_ctx.LaunchExternal(m_autoLaunch == "pip" ? PlayMode::Pip : m_autoLaunch == "tray" ? PlayMode::Tray : PlayMode::Standalone);
@@ -544,6 +548,16 @@ SDL_AppResult EditorApp::Tick()
     Steam::RunCallbacks();
 
     if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) {
+        // 최소화 중에도 뷰포트 녹화는 계속 (마지막 카메라·크기로 오프스크린 렌더)
+        if (m_recorder.IsRecording() && m_recordTarget == EditorContext::RecordTarget::Viewport && m_viewport.Texture()) {
+            if (SDL_GPUCommandBuffer* rc = SDL_AcquireGPUCommandBuffer(m_gpu.Device())) {
+                RenderOptions ro;
+                ro.drawGrid = m_ctx.showGrid && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
+                m_viewport.Render(rc, m_ctx.ActiveWorld(), m_frame.camera, ro);
+                SDL_SubmitGPUCommandBuffer(rc);
+                m_recorder.Capture(m_viewport.Texture(), m_viewport.Width(), m_viewport.Height(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+            }
+        }
         SDL_Delay(10);
         return SDL_APP_CONTINUE;
     }
@@ -602,21 +616,37 @@ SDL_AppResult EditorApp::Tick()
 
     // 2) ImGui → 스왑체인
     SDL_GPUTexture* swapchain = nullptr;
-    if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, m_window, &swapchain, nullptr, nullptr)) {
+    Uint32 swapchainW = 0, swapchainH = 0;
+    if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, m_window, &swapchain, &swapchainW, &swapchainH)) {
         CE_LOG_ERROR("스왑체인 획득 실패: %s", SDL_GetError());
         SDL_CancelGPUCommandBuffer(cmd);
         return SDL_APP_FAILURE;
     }
+    // 에디터 창 녹화 중이면 ImGui 를 오프스크린에 그리고 스왑체인으로 복사 (스왑체인은 읽을 수 없는 백엔드가 있음)
+    const bool recordEditor = swapchain && !minimized && m_recorder.IsRecording() && m_recordTarget == EditorContext::RecordTarget::Editor &&
+                              EnsureEditorCapture(swapchainW, swapchainH);
     if (swapchain && !minimized) {
         ImGui_ImplSDLGPU3_PrepareDrawData(drawData, cmd); // 렌더 패스 전에 필수
         SDL_GPUColorTargetInfo target{};
-        target.texture = swapchain;
+        target.texture = recordEditor ? m_editorCapture : swapchain;
         target.clear_color = { 0.08f, 0.08f, 0.08f, 1.0f };
         target.load_op = SDL_GPU_LOADOP_CLEAR;
         target.store_op = SDL_GPU_STOREOP_STORE;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
         ImGui_ImplSDLGPU3_RenderDrawData(drawData, cmd, pass);
         SDL_EndGPURenderPass(pass);
+        if (recordEditor) {
+            SDL_GPUBlitInfo blit{};
+            blit.source.texture = m_editorCapture;
+            blit.source.w = swapchainW;
+            blit.source.h = swapchainH;
+            blit.destination.texture = swapchain;
+            blit.destination.w = swapchainW;
+            blit.destination.h = swapchainH;
+            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            blit.filter = SDL_GPU_FILTER_NEAREST;
+            SDL_BlitGPUTexture(cmd, &blit);
+        }
     }
 
     // 3) 메인 창 밖으로 뺀 패널(멀티 뷰포트)
@@ -625,6 +655,11 @@ SDL_AppResult EditorApp::Tick()
         ImGui::RenderPlatformWindowsDefault();
     }
     { CE_PROFILE_SCOPE("GPU 제출"); SDL_SubmitGPUCommandBuffer(cmd); }
+    if (m_recorder.IsRecording()) {
+        if (recordEditor) m_recorder.Capture(m_editorCapture, swapchainW, swapchainH, m_gpu.SwapchainFormat());
+        else if (m_recordTarget == EditorContext::RecordTarget::Viewport && m_frame.visible)
+            m_recorder.Capture(m_viewport.Texture(), m_viewport.Width(), m_viewport.Height(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    }
 
     Profiler::EndFrame();
     ++m_frameCount;
@@ -636,8 +671,67 @@ SDL_AppResult EditorApp::Tick()
     return SDL_APP_CONTINUE;
 }
 
+bool EditorApp::StartRecording(EditorContext::RecordTarget target, const std::string& path, int fps, float maxSeconds)
+{
+    if (m_recorder.IsRecording()) m_recorder.Stop();
+    VideoRecorder::Options o;
+    o.path = path.empty() ? VideoRecorder::DefaultPath(target == EditorContext::RecordTarget::Editor ? "Editor" : "Viewport") : path;
+    o.fps = static_cast<uint32_t>(std::clamp(fps, 1, 120));
+    o.maxSeconds = maxSeconds;
+    m_recordTarget = target;
+    m_ctx.record.target = target;
+    m_ctx.record.fps = static_cast<int>(o.fps);
+    if (!m_recorder.Start(m_gpu.Device(), o)) return false;
+    m_ctx.record.active = true;
+    m_ctx.record.path = m_recorder.Path();
+    return true;
+}
+
+void EditorApp::StopRecording()
+{
+    m_recorder.Stop();
+    m_ctx.record.active = false;
+}
+
+bool EditorApp::EnsureEditorCapture(uint32_t w, uint32_t h)
+{
+    if (!w || !h) return false;
+    if (m_editorCapture && w == m_editorCaptureW && h == m_editorCaptureH) return true;
+    if (m_editorCapture) SDL_ReleaseGPUTexture(m_gpu.Device(), m_editorCapture);
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = m_gpu.SwapchainFormat();
+    ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ti.width = w;
+    ti.height = h;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    m_editorCapture = SDL_CreateGPUTexture(m_gpu.Device(), &ti);
+    m_editorCaptureW = m_editorCapture ? w : 0;
+    m_editorCaptureH = m_editorCapture ? h : 0;
+    return m_editorCapture != nullptr;
+}
+
+void EditorApp::UpdateRecording()
+{
+    m_hotkeys.Poll();
+    if (m_ctx.record.toggleRequested) {
+        m_ctx.record.toggleRequested = false;
+        if (m_recorder.IsRecording()) StopRecording();
+        else StartRecording(m_ctx.record.target, {}, m_ctx.record.fps, 0.0f);
+    }
+    // 외부 실행 게임이 같은 녹화 단축키(Ctrl+Alt+F9)를 쓰도록, 실행 중에는 에디터 쪽 등록을 내려 둔다
+    const bool external = m_ctx.ExternalProcessCount() > 0;
+    if (external && m_hotkeys.IsRunning()) m_hotkeys.Stop();
+    else if (!external && !m_hotkeys.IsRunning()) m_hotkeys.Start();
+    m_ctx.record.active = m_recorder.IsRecording(); // 시간 제한 자동 정지 반영
+    m_ctx.record.seconds = m_recorder.Seconds();
+}
+
 void EditorApp::Shutdown()
 {
+    m_hotkeys.Stop();
+    m_recorder.Stop();
     m_mcp.Stop();
     Steam::Shutdown();
     m_ctx.StopAll();
@@ -650,6 +744,8 @@ void EditorApp::Shutdown()
             ImGui::DestroyContext();
         }
         m_viewport.Shutdown();
+        if (m_editorCapture) SDL_ReleaseGPUTexture(m_gpu.Device(), m_editorCapture);
+        m_editorCapture = nullptr;
     }
     m_gpu.Shutdown();
     if (m_window) SDL_DestroyWindow(m_window);

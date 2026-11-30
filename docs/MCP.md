@@ -40,10 +40,11 @@ args = ["--port", "8765"]
 | 오브젝트 | `object_create`, `object_delete`, `object_duplicate`, `object_set_properties`, `object_reparent`, `object_select` |
 | 컴포넌트 | `component_add`, `component_remove`, `component_set_properties` |
 | 씬 | `scene_save`, `scene_open`, `scene_new`, `undo`, `redo` |
-| 플레이 | `play_start`(viewport/standalone/pip/tray), `play_stop`, `play_pause` |
+| 플레이 | `play_start`(viewport/standalone/pip/tray, `captureMouse=false` 면 PIE 가 마우스를 잡지 않음), `play_stop`, `play_pause` |
 | 애셋 | `asset_list`, `asset_import`(FBX·WAV), `asset_create`(effect/ensemble/sound), `asset_get`, `asset_set_properties`, `asset_place` |
 | 앙상블 | `ensemble_add_track`, `ensemble_add_task`, `ensemble_open`, `ensemble_preview` |
 | 화면 | `viewport_set_camera`, `viewport_capture`(PNG 이미지), `editor_capture`(UI 포함 창 전체) |
+| 녹화 | `record_start`(target viewport/editor, path, fps, seconds), `record_stop`, `record_status` — [RECORDING.md](RECORDING.md) |
 | 월드 | `world_settings`(하늘·안개·그림자·노출·블룸·LOD·KillZ 조회·변경) |
 | 프로젝트·패키징 | `project_get`, `project_set`, `project_package`(windows/android/ios), `project_package_status` |
 | Steam | `steam_status`, `steam_achievement` |

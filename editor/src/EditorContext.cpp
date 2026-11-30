@@ -351,6 +351,7 @@ bool EditorContext::LaunchExternal(PlayMode mode)
         if (play.pipButtonsLeft) args.push_back("--pip-buttons-left");
         if (play.pipOrbitCamera) args.push_back("--pip-orbit");
     }
+    if (play.recordExternal) args.push_back("--record"); // 경로 생략 = 실행 파일 옆 Saved/Recordings
     std::vector<const char*> argv;
     for (const std::string& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);

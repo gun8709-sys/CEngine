@@ -152,6 +152,9 @@ public:
 
     // 이 좌표에 마우스를 가로막는 UI(버튼·raycastTarget 이미지)가 있는가 (직전 Update 기준)
     bool IsPointerOverUI() const { return m_overUI; }
+    // 이 좌표(렌더 타깃 픽셀)에 마우스를 가로막는 UI 가 있는가 (직전 Update 의 배치 기준, 포인터 상태와 무관).
+    // PIP 처럼 OS 히트 테스트에서 "여기는 UI 가 클릭을 받는다"를 판단할 때 쓴다
+    bool BlocksPointerAt(float x, float y) const;
     // 활성 캔버스 중 showCursor 가 켜진 것이 있는가 (호스트가 마우스 잡기를 풀어야 함)
     bool WantsCursor() const { return m_wantsCursor; }
 

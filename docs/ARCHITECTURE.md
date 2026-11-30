@@ -42,7 +42,10 @@ FirstPersonController(WASD·마우스·점프, 충돌), Rotator, Oscillator.
 | 뷰포트 (PIE) | 에디터 월드를 직렬화→역직렬화로 복제해 BeginPlay. 씬의 주 카메라로 Viewport 에 그림. 정지하면 복제본을 버림 |
 | 독립 창 | 현재 월드를 `Saved/PlayTemp_*.scene` 로 저장 → `ce_game.exe --scene ...` |
 | PIP | `ce_game.exe --pip --scene ...` (투명 오버레이, 크기 잠금·버튼 옵션) |
-| 트레이 | `ce_game.exe --tray --scene ...` (Ctrl+좌우 클릭 드래그로 PIP) |
+| 트레이 | `ce_game.exe --tray --scene ...` (Ctrl+좌우 클릭 드래그 또는 Ctrl+Alt+P 로 PIP. 숨어 있는 동안은 전역 단축키만 받음) |
+
+모든 모드에서 게임 UI 는 화면에 보이면 클릭할 수 있다 (PIP 은 UI 가 있는 곳만 창 이동 대신 UI 가 클릭을 받음).
+개발용 동영상 녹화는 [RECORDING.md](RECORDING.md).
 
 PIE 단축키: Alt+P 시작, Esc 정지, Shift+F1 마우스 놓기, Pause 일시정지. Details 의 "값을 에디터에 유지" 로 플레이 중 값을 반영.
 

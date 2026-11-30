@@ -84,6 +84,7 @@ bool TrayApp::Init(int argc, char** argv)
     if (!CreateTrayIcon()) return false;
     BindDefaultInputs();
     if (!m_input.Start()) return false;
+    m_hotkeys.Start();
     CE_LOG_INFO("트레이 모드 시작");
     return true;
 #endif
@@ -97,6 +98,9 @@ void TrayApp::BindDefaultInputs()
                                CE_LOG_INFO("Ctrl+좌+우 드래그: (%d,%d) → (%d,%d)", c.startX, c.startY, c.endX, c.endY);
                                OpenPipAt(c.endX, c.endY);
                            });
+    // 키보드 전역 단축키 (트레이에 숨어 있을 때도 동작)
+    m_hotkeys.Bind("Ctrl+Alt+P", [this] { TogglePipVisible(); }, "PIP 보이기/숨기기");
+    m_hotkeys.Bind("Ctrl+Alt+F9", [this] { TogglePipRecording(); }, "PIP 화면 녹화 시작/정지 (개발용)");
 }
 
 bool TrayApp::CreateTrayIcon()
@@ -141,6 +145,30 @@ void TrayApp::ClosePip()
     m_closePip = true;
 }
 
+void TrayApp::TogglePipVisible()
+{
+    if (!m_pip) {
+        OpenPipAtScreenCenter();
+        return;
+    }
+    if (SDL_GetWindowFlags(m_pip->Window()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) {
+        m_pip->Show();
+        CE_LOG_INFO("PIP 다시 보이기");
+    } else {
+        m_pip->Minimize(); // 트레이로 숨김
+    }
+}
+
+void TrayApp::TogglePipRecording()
+{
+    if (!m_pip || (SDL_GetWindowFlags(m_pip->Window()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+        if (m_pip && m_pip->IsRecording()) m_pip->ToggleRecording(); // 숨긴 채 녹화 중이었으면 정지만
+        else CE_LOG_WARN("PIP 가 보이지 않아 녹화할 화면이 없습니다 (Ctrl+Alt+P 로 PIP 를 먼저 여세요)");
+        return;
+    }
+    m_pip->ToggleRecording();
+}
+
 SDL_AppResult TrayApp::HandleEvent(const SDL_Event& e)
 {
     if (m_input.Dispatch(e)) return SDL_APP_CONTINUE;
@@ -152,6 +180,7 @@ SDL_AppResult TrayApp::HandleEvent(const SDL_Event& e)
 SDL_AppResult TrayApp::Tick()
 {
     if (m_quit) return SDL_APP_SUCCESS;
+    m_hotkeys.Poll();
 
     if (m_closePip) {
         m_closePip = false;
@@ -169,6 +198,7 @@ SDL_AppResult TrayApp::Tick()
             m_pip->Show(); // 최소화(숨김) 상태였으면 다시 보인다
         } else {
             auto pip = std::make_unique<PipApp>();
+            pip->SetOwnHotkeys(false); // 녹화 단축키는 트레이가 등록 (PIP 를 닫았다 열어도 유지)
             pip->SetSpawnCenter(m_openAt[0], m_openAt[1]);
             // 최소화 버튼 → 작업 표시줄이 아니라 트레이로 숨김 (제스처·트레이 메뉴로 다시 열림)
             pip->SetMinimizeHandler([this] {
@@ -198,6 +228,7 @@ SDL_AppResult TrayApp::Tick()
 
 void TrayApp::Shutdown()
 {
+    m_hotkeys.Stop();
     m_input.Stop();
     if (m_pip) {
         m_pip->Shutdown();

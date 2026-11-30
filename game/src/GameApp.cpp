@@ -33,14 +33,22 @@ bool GameApp::Init(int argc, char** argv)
     bool fullscreen = ps.fullscreen;
     int reqW = ps.windowWidth, reqH = ps.windowHeight;
     m_title = ps.gameName;
+    bool startRecording = false;
     for (int i = 1; i < argc; ++i) {
         if (SDL_strcmp(argv[i], "--frames") == 0 && i + 1 < argc) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
         if (SDL_strcmp(argv[i], "--res") == 0 && i + 1 < argc) SDL_sscanf(argv[i + 1], "%dx%d", &reqW, &reqH);
         if (SDL_strcmp(argv[i], "--title") == 0 && i + 1 < argc) m_title = argv[i + 1];
+        if (SDL_strcmp(argv[i], "--record") == 0) {
+            startRecording = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') m_recordOptions.path = argv[++i];
+        }
+        if (SDL_strcmp(argv[i], "--record-fps") == 0 && i + 1 < argc) m_recordOptions.fps = static_cast<uint32_t>(SDL_atoi(argv[i + 1]));
+        if (SDL_strcmp(argv[i], "--record-seconds") == 0 && i + 1 < argc) m_recordOptions.maxSeconds = static_cast<float>(SDL_atof(argv[i + 1]));
     }
 
     SDL_SetAppMetadata(ps.gameName.c_str(), ps.version.c_str(), ps.identifier.c_str());
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"); // 비활성 창의 UI 도 첫 클릭으로 누를 수 있게
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
         return false;
@@ -78,9 +86,26 @@ bool GameApp::Init(int argc, char** argv)
     m_world.BeginPlay();
 
     SetMouseCaptured(true);
+    // 개발용 녹화 단축키 (배포 패키지에는 없음)
+    if (!Project::IsPackaged()) {
+        m_hotkeys.Bind("Ctrl+Alt+F9", [this] { ToggleRecording(); }, "동영상 녹화 시작/정지");
+        m_hotkeys.Start();
+    }
+    if (startRecording) ToggleRecording();
     m_lastTicks = SDL_GetTicksNS();
     CE_LOG_INFO("게임 초기화 완료 (씬 '%s', 백엔드 %s)", m_world.name.c_str(), m_gpu.BackendName());
     return true;
+}
+
+void GameApp::ToggleRecording()
+{
+    if (m_recorder.IsRecording()) {
+        m_recorder.Stop();
+        return;
+    }
+    VideoRecorder::Options o = m_recordOptions;
+    if (o.path.empty()) o.path = VideoRecorder::DefaultPath("Game");
+    m_recorder.Start(m_gpu.Device(), o);
 }
 
 void GameApp::SetMouseCaptured(bool captured)
@@ -139,7 +164,7 @@ void GameApp::UpdateTitle(float dt)
     ++m_titleFrames;
     if (m_titleTimer < 0.5f) return;
     char title[256];
-    SDL_snprintf(title, sizeof(title), "%s - %s - %.0f FPS (%s)", m_title.c_str(), m_world.name.c_str(),
+    SDL_snprintf(title, sizeof(title), "%s%s - %s - %.0f FPS (%s)", m_recorder.IsRecording() ? "● 녹화 중 - " : "", m_title.c_str(), m_world.name.c_str(),
                  static_cast<double>(m_titleFrames / m_titleTimer), m_gpu.BackendName());
     SDL_SetWindowTitle(m_window, title);
     m_titleTimer = 0.0f;
@@ -152,7 +177,9 @@ SDL_AppResult GameApp::Tick()
     const float dt = std::min(static_cast<float>(now - m_lastTicks) * 1e-9f, 0.05f); // 끊김 시 순간이동 방지
     m_lastTicks = now;
 
-    if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) {
+    m_hotkeys.Poll();
+    const bool minimized = (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) != 0;
+    if (minimized && !(m_recorder.IsRecording() && m_captureW)) { // 최소화 중에도 녹화 중이면 계속 그린다
         SDL_Delay(10);
         return SDL_APP_CONTINUE;
     }
@@ -174,12 +201,31 @@ SDL_AppResult GameApp::Tick()
     if (!cmd) return SDL_APP_FAILURE;
     SDL_GPUTexture* swapchain = nullptr;
     Uint32 w = 0, h = 0;
-    if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, m_window, &swapchain, &w, &h)) {
+    if (minimized) { // 최소화 중 녹화: 스왑체인 없이 마지막 크기로 오프스크린에만
+        w = m_captureW;
+        h = m_captureH;
+    } else if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, m_window, &swapchain, &w, &h)) {
         CE_LOG_ERROR("스왑체인 획득 실패: %s", SDL_GetError());
         SDL_CancelGPUCommandBuffer(cmd);
         return SDL_APP_FAILURE;
     }
-    if (swapchain) {
+    const bool recording = m_recorder.IsRecording() && w && h;
+    if (recording && (!m_capture || w != m_captureW || h != m_captureH)) {
+        if (m_capture) SDL_ReleaseGPUTexture(m_gpu.Device(), m_capture);
+        SDL_GPUTextureCreateInfo ti{};
+        ti.type = SDL_GPU_TEXTURETYPE_2D;
+        ti.format = m_gpu.SwapchainFormat();
+        ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        ti.width = w;
+        ti.height = h;
+        ti.layer_count_or_depth = 1;
+        ti.num_levels = 1;
+        m_capture = SDL_CreateGPUTexture(m_gpu.Device(), &ti);
+        m_captureW = w;
+        m_captureH = h;
+    }
+    SDL_GPUTexture* target = recording && m_capture ? m_capture : swapchain;
+    if (target) {
         // 창 크기·전체 화면 전환 시 깊이 버퍼를 스왑체인 크기에 맞춘다
         if (!m_depth || w != m_depthW || h != m_depthH) {
             if (m_depth) SDL_ReleaseGPUTexture(m_gpu.Device(), m_depth);
@@ -187,9 +233,22 @@ SDL_AppResult GameApp::Tick()
             m_depthW = w;
             m_depthH = h;
         }
-        m_renderer.Render(cmd, swapchain, m_depth, w, h, m_world, m_camera);
+        m_renderer.Render(cmd, target, m_depth, w, h, m_world, m_camera);
+        if (target != swapchain && swapchain) { // 녹화 중: 오프스크린 → 스왑체인
+            SDL_GPUBlitInfo blit{};
+            blit.source.texture = m_capture;
+            blit.source.w = w;
+            blit.source.h = h;
+            blit.destination.texture = swapchain;
+            blit.destination.w = w;
+            blit.destination.h = h;
+            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            blit.filter = SDL_GPU_FILTER_NEAREST;
+            SDL_BlitGPUTexture(cmd, &blit);
+        }
     }
     SDL_SubmitGPUCommandBuffer(cmd);
+    if (recording && m_capture) m_recorder.Capture(m_capture, w, h, m_gpu.SwapchainFormat());
 
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
@@ -201,6 +260,8 @@ SDL_AppResult GameApp::Tick()
 
 void GameApp::Shutdown()
 {
+    m_hotkeys.Stop();
+    m_recorder.Stop();
     Steam::Shutdown();
     if (m_world.IsPlaying()) m_world.EndPlay();
     CE_LOG_INFO("종료 시 카메라 위치 (%.2f, %.2f, %.2f)", static_cast<double>(m_camera.pos[0]),
@@ -208,7 +269,8 @@ void GameApp::Shutdown()
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
         if (m_depth) SDL_ReleaseGPUTexture(m_gpu.Device(), m_depth);
-        m_depth = nullptr;
+        if (m_capture) SDL_ReleaseGPUTexture(m_gpu.Device(), m_capture);
+        m_depth = m_capture = nullptr;
         m_renderer.Shutdown();
     }
     m_gpu.Shutdown();

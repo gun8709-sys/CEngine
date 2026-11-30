@@ -208,6 +208,10 @@ void DrawPlayControls(EditorContext& ctx)
         ImGui::Checkbox("버튼을 왼쪽 위에", &ctx.play.pipButtonsLeft);
         ImGui::Checkbox("궤도 카메라 (씬 카메라 대신)", &ctx.play.pipOrbitCamera);
         ImGui::Separator();
+        ImGui::Checkbox("외부 실행 창 녹화 (개발용)", &ctx.play.recordExternal);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("Standalone/PIP/트레이 창의 렌더 결과를 시작부터 MP4 로 녹화\n실행 중에는 Ctrl+Alt+F9 로 시작/정지");
+        ImGui::Separator();
         ImGui::TextDisabled("외부 실행은 현재 씬을 임시 저장해 ce_game.exe 로 띄웁니다");
         if (ImGui::MenuItem("지금 이 방식으로 실행")) {
             ImGui::CloseCurrentPopup();
@@ -218,6 +222,45 @@ void DrawPlayControls(EditorContext& ctx)
     if (external) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.5f, 1), "외부 실행 %d", ctx.ExternalProcessCount());
+    }
+
+    // 개발용 녹화
+    ImGui::SameLine();
+    auto& rec = ctx.record;
+    char recLabel[64];
+    if (rec.active) {
+        const int s = static_cast<int>(rec.seconds);
+        SDL_snprintf(recLabel, sizeof(recLabel), "■ 녹화 중 %02d:%02d###Rec", s / 60, s % 60);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.12f, 0.12f, 1));
+    } else {
+        SDL_snprintf(recLabel, sizeof(recLabel), "● 녹화###Rec");
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_Button));
+    }
+    if (ImGui::Button(recLabel)) rec.toggleRequested = true;
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+        ImGui::SetTooltip("개발용 동영상 녹화 (Ctrl+Alt+F9 — 에디터에 포커스가 없어도 동작)\n대상: %s\n%s",
+                          rec.target == EditorContext::RecordTarget::Viewport ? "뷰포트 렌더" : "에디터 창 전체",
+                          rec.path.empty() ? "저장 위치: Saved/Recordings" : rec.path.c_str());
+    ImGui::SameLine(0, 2);
+    if (ImGui::ArrowButton("##RecOptions", ImGuiDir_Down)) ImGui::OpenPopup("##RecPopup");
+    if (ImGui::BeginPopup("##RecPopup")) {
+        ImGui::TextDisabled("녹화 대상");
+        ImGui::BeginDisabled(rec.active);
+        if (ImGui::RadioButton("뷰포트 렌더 (게임 화면)", rec.target == EditorContext::RecordTarget::Viewport)) rec.target = EditorContext::RecordTarget::Viewport;
+        if (ImGui::RadioButton("에디터 창 전체 (UI 포함)", rec.target == EditorContext::RecordTarget::Editor)) rec.target = EditorContext::RecordTarget::Editor;
+        ImGui::SetNextItemWidth(120);
+        ImGui::SliderInt("FPS", &rec.fps, 10, 60);
+        ImGui::EndDisabled();
+        if (!rec.path.empty()) {
+            ImGui::Separator();
+            ImGui::TextDisabled("%s", rec.path.c_str());
+            if (!rec.active && ImGui::MenuItem("녹화 폴더 열기")) {
+                const std::string dir = rec.path.substr(0, rec.path.find_last_of('/'));
+                SDL_OpenURL(("file:///" + dir).c_str());
+            }
+        }
+        ImGui::EndPopup();
     }
 }
 

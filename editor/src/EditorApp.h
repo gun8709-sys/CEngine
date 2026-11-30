@@ -4,6 +4,8 @@
 
 #include "ce/DebugDraw.h"
 #include "ce/GpuContext.h"
+#include "ce/GlobalHotkeys.h"
+#include "ce/VideoRecorder.h"
 #include "EditorContext.h"
 #include "EditorViewportClient.h"
 #include "McpServer.h"
@@ -36,6 +38,11 @@ public:
     uint32_t ViewportWidth() const { return m_viewport.Width(); }
     uint32_t ViewportHeight() const { return m_viewport.Height(); }
 
+    // 개발용 동영상 녹화 (뷰포트 렌더 또는 에디터 창 전체). path 비우면 Saved/Recordings/<대상>_시각.mp4
+    bool StartRecording(EditorContext::RecordTarget target, const std::string& path, int fps, float maxSeconds);
+    void StopRecording();
+    const VideoRecorder& Recorder() const { return m_recorder; }
+
 private:
     enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open };
 
@@ -54,6 +61,8 @@ private:
     void DrawProjectSettings();
     void DrawPackageWindow();
     void StartPackage(const char* platform);
+    void UpdateRecording(); // 녹화 요청·전역 단축키·상태를 EditorContext 와 맞춘다
+    bool EnsureEditorCapture(uint32_t w, uint32_t h);
 
     SDL_Window*          m_window = nullptr;
     GpuContext           m_gpu;
@@ -64,6 +73,11 @@ private:
     DebugLines           m_lines;
     McpServer            m_mcp;
     Packager             m_packager;
+    VideoRecorder        m_recorder;
+    EditorContext::RecordTarget m_recordTarget = EditorContext::RecordTarget::Viewport;
+    GlobalHotkeys        m_hotkeys;
+    SDL_GPUTexture*      m_editorCapture = nullptr; // 에디터 창 녹화 중 ImGui 를 여기에 그린 뒤 스왑체인으로 복사
+    uint32_t             m_editorCaptureW = 0, m_editorCaptureH = 0;
     bool                 m_showProjectSettings = false;
     bool                 m_showPackageWindow = false;
     int                  m_mcpPort = 8765;
