@@ -11,6 +11,7 @@ add_library(ce_engine STATIC
     src/Input.cpp
     src/Serialization.cpp
     src/DemoScene.cpp
+    src/Project.cpp
     src/SceneRenderer.cpp
     src/Asset.cpp
     src/Audio.cpp
@@ -31,6 +32,7 @@ add_library(ce_engine STATIC
     include/ce/Input.h
     include/ce/Serialization.h
     include/ce/DemoScene.h
+    include/ce/Project.h
     include/ce/SceneRenderer.h
     include/ce/AssetRef.h
     include/ce/Asset.h
@@ -41,7 +43,7 @@ add_library(ce_engine STATIC
 target_include_directories(ce_engine PUBLIC include)
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json)
 # 콘텐츠 폴더 (에디터 기본 씬 위치)
-target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content")
+target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content" CE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(MSVC)
     target_compile_options(ce_engine PRIVATE /W4 /utf-8)
 endif()

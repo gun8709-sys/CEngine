@@ -1,0 +1,220 @@
+#include "Packager.h"
+#include "ce/Asset.h"
+#include "ce/Log.h"
+#include "ce/Project.h"
+
+#include <SDL3/SDL.h>
+
+namespace ce::editor {
+
+namespace {
+
+std::string SafeFileName(std::string s)
+{
+    for (char& c : s)
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+    return s.empty() ? std::string("Game") : s;
+}
+
+bool RemoveTree(const std::string& path)
+{
+    SDL_PathInfo info{};
+    if (!SDL_GetPathInfo(path.c_str(), &info)) return true;
+    if (info.type == SDL_PATHTYPE_DIRECTORY) {
+        std::vector<std::string> children;
+        SDL_EnumerateDirectory(
+            path.c_str(),
+            [](void* ud, const char*, const char* fname) -> SDL_EnumerationResult {
+                static_cast<std::vector<std::string>*>(ud)->push_back(fname);
+                return SDL_ENUM_CONTINUE;
+            },
+            &children);
+        for (const std::string& c : children) RemoveTree(path + "/" + c);
+    }
+    return SDL_RemovePath(path.c_str());
+}
+
+// src 폴더를 dst 로 복사 (skipDirs 에 있는 하위 폴더 이름은 건너뜀). 복사한 파일 수 반환
+int CopyTree(const std::string& src, const std::string& dst, const std::vector<std::string>& skipDirs)
+{
+    SDL_CreateDirectory(dst.c_str());
+    std::vector<std::string> children;
+    SDL_EnumerateDirectory(
+        src.c_str(),
+        [](void* ud, const char*, const char* fname) -> SDL_EnumerationResult {
+            static_cast<std::vector<std::string>*>(ud)->push_back(fname);
+            return SDL_ENUM_CONTINUE;
+        },
+        &children);
+    int n = 0;
+    for (const std::string& c : children) {
+        const std::string s = src + "/" + c, d = dst + "/" + c;
+        SDL_PathInfo info{};
+        if (!SDL_GetPathInfo(s.c_str(), &info)) continue;
+        if (info.type == SDL_PATHTYPE_DIRECTORY) {
+            bool skip = false;
+            for (const std::string& k : skipDirs)
+                if (SDL_strcasecmp(k.c_str(), c.c_str()) == 0) skip = true;
+            if (!skip) n += CopyTree(s, d, {});
+        } else if (SDL_CopyFile(s.c_str(), d.c_str())) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+} // namespace
+
+Packager::~Packager()
+{
+    if (m_thread.joinable()) m_thread.join();
+}
+
+std::string Packager::Status()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_status;
+}
+
+std::string Packager::OutputDir()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_outputDir;
+}
+
+void Packager::SetStatus(const std::string& s, float progress)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_status = s;
+    }
+    m_progress = progress;
+    CE_LOG_INFO("[패키징] %s", s.c_str());
+}
+
+bool Packager::RunProcess(const std::vector<std::string>& args, int& exitCode)
+{
+    std::vector<const char*> argv;
+    for (const std::string& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv.data());
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    SDL_Process* p = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!p) {
+        CE_LOG_ERROR("[패키징] 실행 실패 %s: %s", args[0].c_str(), SDL_GetError());
+        return false;
+    }
+    // 출력은 종료까지 모두 읽는다 (파이프가 차서 자식이 멈추지 않도록). 오류 줄만 로그에
+    size_t size = 0;
+    exitCode = -1;
+    char* output = static_cast<char*>(SDL_ReadProcess(p, &size, &exitCode));
+    if (output) {
+        std::string all(output, size);
+        SDL_free(output);
+        size_t start = 0;
+        while (start < all.size()) {
+            size_t end = all.find('\n', start);
+            if (end == std::string::npos) end = all.size();
+            std::string line = all.substr(start, end - start);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.find("error") != std::string::npos || line.find("오류") != std::string::npos || line.find("[패키지]") != std::string::npos)
+                CE_LOG_WARN("  %s", line.c_str());
+            start = end + 1;
+        }
+    }
+    SDL_DestroyProcess(p);
+    return true;
+}
+
+bool Packager::Start(const std::string& platform)
+{
+    if (m_running) return false;
+    if (m_thread.joinable()) m_thread.join();
+    m_running = true;
+    m_succeeded = false;
+    m_progress = 0.0f;
+    // 메인 스레드에서 설정·매니페스트를 확정
+    const ProjectSettings& ps = Project::Settings();
+    m_gameName = SafeFileName(ps.gameName);
+    Project::SaveTo(ps, std::string(SDL_GetBasePath()) + "Saved/package_game.json");
+    m_gameJson = std::string(SDL_GetBasePath()) + "Saved/package_game.json";
+    m_manifestTemp = std::string(SDL_GetBasePath()) + "Saved/package_manifest.json";
+    SDL_CreateDirectory((std::string(SDL_GetBasePath()) + "Saved").c_str());
+    AssetManager::Rescan();
+    AssetManager::WriteManifest(m_manifestTemp);
+
+    if (platform == "windows") {
+        m_thread = std::thread([this] { RunWindows(); });
+    } else if (platform == "android") {
+        m_thread = std::thread([this] {
+            RunScript(std::string(CE_SOURCE_DIR) + "/tools/package/android/build_android.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp });
+        });
+    } else if (platform == "ios") {
+        m_thread = std::thread([this] {
+            RunScript(std::string(CE_SOURCE_DIR) + "/tools/package/ios/prepare_ios.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp });
+        });
+    } else {
+        m_running = false;
+        return false;
+    }
+    return true;
+}
+
+void Packager::RunScript(const std::string& script, const std::vector<std::string>& extra)
+{
+    SetStatus("스크립트 실행: " + script, 0.1f);
+    std::vector<std::string> args = { "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script };
+    args.insert(args.end(), extra.begin(), extra.end());
+    int code = -1;
+    const bool ok = RunProcess(args, code) && code == 0;
+    SetStatus(ok ? "완료" : "실패 (Output Log 참고, 코드 " + std::to_string(code) + ")", 1.0f);
+    m_succeeded = ok;
+    m_running = false;
+}
+
+void Packager::RunWindows()
+{
+    const std::string src = CE_SOURCE_DIR;
+    const std::string out = src + "/Packaged/Windows/" + m_gameName;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_outputDir = out;
+    }
+    // 1) Release 빌드 (게임 런타임 + 셰이더)
+    SetStatus("Release 빌드 중 (ce_game)...", 0.05f);
+    int code = -1;
+    if (!RunProcess({ CE_CMAKE_COMMAND, "--build", CE_BUILD_DIR, "--config", "Release", "--target", "ce_game" }, code) || code != 0) {
+        SetStatus("빌드 실패 (코드 " + std::to_string(code) + ") — Output Log 의 오류 확인", 1.0f);
+        m_running = false;
+        return;
+    }
+    const std::string bin = std::string(CE_BUILD_DIR) + "/bin/Release";
+    // 2) 출력 폴더 정리
+    SetStatus("출력 폴더 준비: " + out, 0.6f);
+    RemoveTree(out);
+    SDL_CreateDirectory((src + "/Packaged").c_str());
+    SDL_CreateDirectory((src + "/Packaged/Windows").c_str());
+    SDL_CreateDirectory(out.c_str());
+    // 3) 실행 파일·셰이더
+    if (!SDL_CopyFile((bin + "/ce_game.exe").c_str(), (out + "/" + m_gameName + ".exe").c_str())) {
+        SetStatus("실행 파일 복사 실패", 1.0f);
+        m_running = false;
+        return;
+    }
+    CopyTree(bin + "/shaders", out + "/shaders", {});
+    // 4) 콘텐츠 (원본 소스 FBX·이미지 폴더는 제외)
+    SetStatus("콘텐츠 복사...", 0.75f);
+    const int files = CopyTree(src + "/content", out + "/content", { "source" });
+    // 5) 설정·매니페스트·라이선스
+    SDL_CopyFile(m_gameJson.c_str(), (out + "/game.json").c_str());
+    SDL_CopyFile(m_manifestTemp.c_str(), (out + "/content/manifest.json").c_str());
+    SDL_CopyFile((src + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str());
+    SetStatus("완료: " + out + " (콘텐츠 파일 " + std::to_string(files) + "개)", 1.0f);
+    m_succeeded = true;
+    m_running = false;
+}
+
+} // namespace ce::editor

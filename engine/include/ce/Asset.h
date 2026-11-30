@@ -259,6 +259,9 @@ public:
     static bool Delete(const std::string& guid);   // 파일 삭제
     static bool Rename(const std::string& guid, const std::string& newName);
     static void ClearCache();
+    // 패키징: 현재 목록을 manifest.json 으로 / 읽기
+    static bool WriteManifest(const std::string& path);
+    static bool LoadManifest(const std::string& path);
 
     // 오디오 디코딩 등 로드 후처리 훅 (AudioSystem 이 등록)
     static void SetSoundDecoder(bool (*decoder)(SoundAsset&));

@@ -394,6 +394,8 @@ void ScanDir(const std::string& dir, const std::string& rel)
 void AssetManager::Initialize(const std::string& contentDir)
 {
     g_contentDir = Normalize(contentDir);
+    // 패키지된 게임은 매니페스트로 (모바일 애셋 폴더는 탐색이 안 될 수 있다)
+    if (LoadManifest(g_contentDir + "/manifest.json")) return;
     SDL_CreateDirectory(g_contentDir.c_str());
     Rescan();
 }
@@ -600,6 +602,44 @@ bool TextureAsset::ReadData(const std::string& jsonData, const uint8_t* blob, si
     if (blobSize < need) return false;
     pixels.assign(blob, blob + need);
     ++revision;
+    return true;
+}
+
+} // namespace ce
+
+// ─── 매니페스트 (패키지·모바일: 폴더 탐색 없이 목록을 읽는다) ─────────────────
+
+namespace ce {
+
+bool AssetManager::WriteManifest(const std::string& path)
+{
+    json arr = json::array();
+    for (const Entry& e : g_entries) {
+        std::string rel = e.path;
+        if (rel.compare(0, g_contentDir.size(), g_contentDir) == 0) rel = rel.substr(g_contentDir.size() + 1);
+        arr.push_back({ { "guid", e.guid }, { "path", rel }, { "name", e.name }, { "dir", e.relDir }, { "type", static_cast<int>(e.type) }, { "skeleton", e.skeleton } });
+    }
+    return detail::WriteTextFile(path, json{ { "format", "CustomEngine.Manifest" }, { "assets", arr } }.dump(1));
+}
+
+bool AssetManager::LoadManifest(const std::string& path)
+{
+    std::string text;
+    if (!detail::ReadTextFile(path, text)) return false;
+    json j = json::parse(text, nullptr, false);
+    if (j.is_discarded() || j.value("format", std::string()) != "CustomEngine.Manifest") return false;
+    g_entries.clear();
+    for (const json& a : j["assets"]) {
+        Entry e;
+        e.guid = a.value("guid", std::string());
+        e.path = g_contentDir + "/" + a.value("path", std::string());
+        e.name = a.value("name", std::string());
+        e.relDir = a.value("dir", std::string());
+        e.type = static_cast<AssetType>(a.value("type", 0));
+        e.skeleton = a.value("skeleton", std::string());
+        g_entries.push_back(std::move(e));
+    }
+    CE_LOG_INFO("애셋 매니페스트: %zu개", g_entries.size());
     return true;
 }
 

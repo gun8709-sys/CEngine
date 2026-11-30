@@ -2,6 +2,7 @@
 #include "EditorLog.h"
 #include "EditorStyle.h"
 #include "ce/Asset.h"
+#include "ce/Project.h"
 #include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
@@ -67,7 +68,8 @@ bool EditorApp::Init(int argc, char** argv)
         return false;
     }
     RegisterEngineTypes();
-    AssetManager::Initialize(CE_CONTENT_DIR); // content/ 애셋 목록 (GUID)
+    Project::Initialize();                     // project.json
+    AssetManager::Initialize(Project::ContentDir()); // content/ 애셋 목록 (GUID)
     InstallSourceControlHook();
     Audio::Init();
 
@@ -246,6 +248,14 @@ void EditorApp::DrawMainMenu()
         ImGui::Separator();
         if (ImGui::MenuItem("저장", "Ctrl+S", false, !pie)) Save(false);
         if (ImGui::MenuItem("다른 이름으로 저장...", "Ctrl+Shift+S", false, !pie)) Save(true);
+        ImGui::Separator();
+        if (ImGui::MenuItem("프로젝트 설정...")) m_showProjectSettings = true;
+        if (ImGui::BeginMenu("프로젝트 패키징", !m_packager.IsRunning())) {
+            if (ImGui::MenuItem("Windows")) StartPackage("windows");
+            if (ImGui::MenuItem("Android (APK)")) StartPackage("android");
+            if (ImGui::MenuItem("iOS (Xcode 프로젝트 준비)")) StartPackage("ios");
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("종료", "Alt+F4")) RequestAction(PendingAction::Quit);
         ImGui::EndMenu();
@@ -545,6 +555,8 @@ SDL_AppResult EditorApp::Tick()
     if (m_panels.contentBrowser) DrawContentBrowserPanel(&m_panels.contentBrowser, m_ctx, m_window);
     DrawEnsembleEditor(&m_ctx.showEnsembleEditor, m_ctx);
     DrawControlsHelp();
+    DrawProjectSettings();
+    DrawPackageWindow();
     DrawUnsavedChangesModal();
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
     UpdateTitle();
@@ -752,6 +764,64 @@ bool EditorApp::CaptureEditorWindow(const std::string& pngPath)
     (void)pngPath;
     return false;
 #endif
+}
+
+} // namespace ce::editor
+
+// ─── 프로젝트 설정 · 패키징 ─────────────────────────────────────────────────
+
+#include "AssetWidgets.h"
+#include "ce/Project.h"
+
+namespace ce::editor {
+
+void EditorApp::DrawProjectSettings()
+{
+    if (!m_showProjectSettings) return;
+    ImGui::SetNextWindowSize(ImVec2(520, 460), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("프로젝트 설정", &m_showProjectSettings)) {
+        static bool s_dirty = false;
+        ImGui::TextDisabled("%s", Project::SettingsPath().c_str());
+        if (DrawReflectedProperties(m_ctx, Project::Settings(), true)) s_dirty = true;
+        ImGui::Spacing();
+        ImGui::BeginDisabled(!s_dirty);
+        if (ImGui::Button("저장")) {
+            if (Project::Save()) s_dirty = false;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("패키징 시 game.json 으로 함께 배포됩니다");
+    }
+    ImGui::End();
+}
+
+void EditorApp::StartPackage(const char* platform)
+{
+    if (m_ctx.IsDirty() && !m_ctx.ScenePath().empty()) m_ctx.SaveScene(); // 저장 안 된 씬도 반영
+    Project::Save();
+    if (m_packager.Start(platform)) m_showPackageWindow = true;
+    else CE_LOG_WARN("이미 패키징 중입니다");
+}
+
+void EditorApp::DrawPackageWindow()
+{
+    if (!m_showPackageWindow) return;
+    ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
+    if (ImGui::Begin("패키징", &m_showPackageWindow, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("%s", m_packager.Status().c_str());
+        ImGui::ProgressBar(m_packager.Progress(), ImVec2(520, 0), m_packager.IsRunning() ? "진행 중..." : (m_packager.LastSucceeded() ? "완료" : "끝"));
+        if (!m_packager.IsRunning() && m_packager.LastSucceeded() && !m_packager.OutputDir().empty()) {
+            if (ImGui::Button("출력 폴더 열기")) SDL_OpenURL(("file:///" + m_packager.OutputDir()).c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("패키지 실행해 보기")) {
+                const std::string exe = m_packager.OutputDir() + "/" + Project::Settings().gameName + ".exe";
+                const char* args[] = { exe.c_str(), nullptr };
+                if (SDL_Process* p = SDL_CreateProcess(args, false)) SDL_DestroyProcess(p);
+            }
+        }
+        ImGui::TextDisabled("자세한 경과는 Output Log 에 남습니다");
+    }
+    ImGui::End();
 }
 
 } // namespace ce::editor

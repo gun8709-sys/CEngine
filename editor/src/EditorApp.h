@@ -7,6 +7,7 @@
 #include "EditorContext.h"
 #include "EditorViewportClient.h"
 #include "McpServer.h"
+#include "Packager.h"
 #include "Panels.h"
 #include "ViewportRenderer.h"
 
@@ -30,6 +31,7 @@ public:
     bool CaptureViewport(const std::string& pngPath); // 마지막 뷰포트 렌더 결과를 PNG 로
     bool CaptureEditorWindow(const std::string& pngPath); // 에디터 창 전체 (UI 포함)
     SDL_Window* Window() const { return m_window; }
+    Packager& GetPackager() { return m_packager; }
 
 private:
     enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open };
@@ -46,6 +48,9 @@ private:
     void FocusSelected();
     void BuildEditorLines();
     void UpdateTitle();
+    void DrawProjectSettings();
+    void DrawPackageWindow();
+    void StartPackage(const char* platform);
 
     SDL_Window*          m_window = nullptr;
     GpuContext           m_gpu;
@@ -55,6 +60,9 @@ private:
     ViewportFrame        m_frame;
     DebugLines           m_lines;
     McpServer            m_mcp;
+    Packager             m_packager;
+    bool                 m_showProjectSettings = false;
+    bool                 m_showPackageWindow = false;
     int                  m_mcpPort = 8765;
     PanelVisibility      m_panels;
     std::string          m_iniPath;

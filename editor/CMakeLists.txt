@@ -22,6 +22,8 @@ add_executable(ce_editor
     src/FbxImporter.cpp
     src/TextureImporter.h
     src/TextureImporter.cpp
+    src/Packager.h
+    src/Packager.cpp
     src/ContentBrowserPanel.cpp
     src/AssetWidgets.h
     src/AssetWidgets.cpp
@@ -36,5 +38,7 @@ if(MSVC)
     set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ce_editor)
 endif()
 # 에디터가 Standalone/PIP/트레이 실행에 쓰는 ce_game 을 함께 빌드
+# 패키징: 에디터가 cmake 로 Release 게임을 빌드한다
+target_compile_definitions(ce_editor PRIVATE CE_CMAKE_COMMAND="${CMAKE_COMMAND}" CE_BUILD_DIR="${CMAKE_BINARY_DIR}")
 add_dependencies(ce_editor ce_game)
 ce_use_shaders(ce_editor)

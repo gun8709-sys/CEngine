@@ -2,6 +2,7 @@
 #include "ce/Asset.h"
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
+#include "ce/Project.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
 #include "ce/Serialization.h"
@@ -16,7 +17,7 @@ void LoadSceneFromArgs(World& world, int argc, char** argv, void (*fallback)(Wor
     for (int i = 1; i + 1 < argc; ++i)
         if (SDL_strcmp(argv[i], "--scene") == 0) path = argv[i + 1];
     if (path.empty()) {
-        const std::string def = std::string(CE_CONTENT_DIR) + "/scenes/Main.scene";
+        const std::string def = Project::StartScenePath(); // 패키지: game.json 의 시작 씬
         if (SDL_GetPathInfo(def.c_str(), nullptr)) path = def;
     }
     if (!path.empty() && Serialization::LoadWorld(world, path)) return;
@@ -26,8 +27,11 @@ void LoadSceneFromArgs(World& world, int argc, char** argv, void (*fallback)(Wor
 
 bool GameApp::Init(int argc, char** argv)
 {
-    bool fullscreen = false;
-    int reqW = 1280, reqH = 720;
+    Project::Initialize();
+    const ProjectSettings& ps = Project::Settings();
+    bool fullscreen = ps.fullscreen;
+    int reqW = ps.windowWidth, reqH = ps.windowHeight;
+    m_title = ps.gameName;
     for (int i = 1; i < argc; ++i) {
         if (SDL_strcmp(argv[i], "--frames") == 0 && i + 1 < argc) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
@@ -35,13 +39,13 @@ bool GameApp::Init(int argc, char** argv)
         if (SDL_strcmp(argv[i], "--title") == 0 && i + 1 < argc) m_title = argv[i + 1];
     }
 
-    SDL_SetAppMetadata("CustomEngine Game", "0.1", "dev.customengine.game");
+    SDL_SetAppMetadata(ps.gameName.c_str(), ps.version.c_str(), ps.identifier.c_str());
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
     RegisterEngineTypes();
-    AssetManager::Initialize(CE_CONTENT_DIR); // TODO(패키징): 배포 시 실행 파일 옆 content 로
+    AssetManager::Initialize(Project::ContentDir()); // 패키지면 실행 파일 옆 content/
     Audio::Init();
 
     // --res 는 논리 크기(DPI 배율 적용 전)
@@ -109,6 +113,7 @@ SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
 
 void GameApp::UpdateTitle(float dt)
 {
+    if (Project::IsPackaged()) return; // 배포판은 게임 이름만 (창 생성 시 설정)
     m_titleTimer += dt;
     ++m_titleFrames;
     if (m_titleTimer < 0.5f) return;

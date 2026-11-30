@@ -3,6 +3,7 @@
 #include "ce/Asset.h"
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
+#include "ce/Project.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
 #include <algorithm>
@@ -399,7 +400,8 @@ bool PipApp::Init(int argc, char** argv)
     if (!m_renderer.Init(m_gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)) return false;
     // --scene 이 있으면 그 씬(에디터에서 PIP 로 플레이), 없으면 회전하는 녹색 큐브 데모
     RegisterEngineTypes();
-    AssetManager::Initialize(CE_CONTENT_DIR);
+    Project::Initialize();
+    AssetManager::Initialize(Project::ContentDir());
     Audio::Init();
     LoadSceneFromArgs(m_world, argc, argv, BuildPipDemoWorld);
     Input::SetEnabled(false);

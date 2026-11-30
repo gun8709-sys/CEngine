@@ -10,6 +10,8 @@
 #include "ce/Log.h"
 #include "ce/MediaComponents.h"
 #include "ce/Serialization.h"
+#include "ce/Project.h"
+#include "Packager.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -495,6 +497,34 @@ const std::vector<Tool>& Tools()
                   SDL_free(data);
               }
               return json{ { "path", path } };
+          } },
+        { "project_get", "프로젝트 설정 (게임 이름·버전·번들 ID·시작 씬·창·Steam App ID)", "{}",
+          [](ToolCtx&, const json&) {
+              json j;
+              detail::WriteProperties(Project::Settings(), j);
+              j["settingsPath"] = Project::SettingsPath();
+              return j;
+          } },
+        { "project_set", "프로젝트 설정 변경 후 project.json 저장", R"({"properties":{"type":"object"}})",
+          [](ToolCtx&, const json& a) {
+              detail::ReadProperties(Project::Settings(), a.value("properties", json::object()));
+              if (!Project::Save()) Fail("저장 실패");
+              json j;
+              detail::WriteProperties(Project::Settings(), j);
+              return j;
+          } },
+        { "project_package", "프로젝트 패키징 시작 (platform: windows|android|ios). 진행은 project_package_status 로 확인",
+          R"({"platform":{"type":"string"}})",
+          [](ToolCtx& t, const json& a) {
+              const std::string pf = a.value("platform", "windows");
+              if (!t.app.GetPackager().Start(pf)) Fail("이미 진행 중이거나 지원하지 않는 플랫폼");
+              return json{ { "started", pf } };
+          } },
+        { "project_package_status", "패키징 진행 상태", "{}",
+          [](ToolCtx& t, const json&) {
+              Packager& p = t.app.GetPackager();
+              return json{ { "running", p.IsRunning() }, { "succeeded", p.LastSucceeded() }, { "progress", p.Progress() },
+                           { "status", p.Status() }, { "outputDir", p.OutputDir() } };
           } },
         { "log_get", "Output Log 최근 항목", R"({"count":{"type":"integer"},"filter":{"type":"string"}})",
           [](ToolCtx&, const json& a) {

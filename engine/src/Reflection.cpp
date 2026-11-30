@@ -6,6 +6,7 @@
 #include "ce/GameObject.h"
 #include "ce/Object.h"
 #include "ce/World.h"
+#include "ce/Project.h"
 
 #include <unordered_map>
 
@@ -70,6 +71,7 @@ void RegisterEngineTypes()
     Rotator::StaticType();
     Oscillator::StaticType();
     WorldSettings::StaticType();
+    ProjectSettings::StaticType();
     // 애셋
     Asset::StaticType();
     MeshAsset::StaticType();
