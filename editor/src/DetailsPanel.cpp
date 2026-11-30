@@ -1,11 +1,17 @@
 #include "Panels.h"
+#include "AssetWidgets.h"
 #include "EditorContext.h"
+#include "ce/Audio.h"
+#include "ce/Ensemble.h"
+#include "ce/MediaComponents.h"
 #include "ce/Components.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 
 #include <cinttypes>
+#include <cstdarg>
+#include <set>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -28,12 +34,20 @@ bool MatchFilter(const char* text)
 
 // 위젯 하나로 값을 바꿀 때 실행 취소 스냅샷을 "바뀌기 직전 값" 으로 한 번만 남긴다.
 // 드래그하는 동안(같은 위젯이 활성인 동안)은 추가 스냅샷을 찍지 않는다.
+// 애셋 편집 모드: 씬 실행 취소 대신 g_assetChanged 표시만 (애셋은 "저장" 버튼으로 파일에 기록)
+bool g_assetMode = false;
+bool g_assetChanged = false;
+
 template <class T, class F>
 bool Edit(EditorContext& ctx, T& field, F&& widget)
 {
     const T before = field;
     const bool changed = widget(field);
     const ImGuiID id = ImGui::GetItemID();
+    if (g_assetMode) {
+        if (changed) g_assetChanged = true;
+        return changed;
+    }
     if (changed && ctx.ActiveEditId() != id) {
         const T after = field;
         field = before;
@@ -136,6 +150,9 @@ bool DrawProperty(EditorContext& ctx, Object& obj, const PropertyInfo& p)
         break;
     case PropertyType::String:
         changed = Edit(ctx, p.Get<std::string>(&obj), [](std::string& s) { return ImGui::InputText("##p", &s); });
+        break;
+    case PropertyType::Asset:
+        changed = Edit(ctx, p.Get<AssetRef>(&obj), [&](AssetRef& r) { return AssetPicker("##p", r, p.assetType); });
         break;
     case PropertyType::Enum: {
         changed = Edit(ctx, p.Get<int>(&obj), [&](int& v) {
@@ -322,7 +339,182 @@ void DrawWorldSettings(EditorContext& ctx, World& w)
     ImGui::EndTable();
 }
 
+// ─── 애셋 인스펙터 (콘텐츠 브라우저에서 애셋 선택 시) ─────────────────────────
+
+std::set<std::string> g_dirtyAssets; // 수정했지만 저장 안 한 애셋
+
+void InfoRow(const char* label, const char* fmt, ...)
+{
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextDisabled("%s", label);
+    ImGui::TableNextColumn();
+    va_list args;
+    va_start(args, fmt);
+    ImGui::TextV(fmt, args);
+    va_end(args);
+}
+
+// 이 스켈레톤을 공유하는 메시·애니메이션 목록 (스켈레톤 공유 확인용)
+void DrawSkeletonUsers(const std::string& skelGuid)
+{
+    int meshes = 0, anims = 0;
+    for (const AssetManager::Entry& e : AssetManager::Entries())
+        if (e.skeleton == skelGuid) (e.type == AssetType::Mesh ? meshes : anims)++;
+    ImGui::SeparatorText("이 스켈레톤을 공유하는 애셋");
+    ImGui::TextDisabled("메시 %d개 · 애니메이션 %d개 — 같은 스켈레톤의 애니메이션은 어느 메시에든 재생된다", meshes, anims);
+    for (const AssetManager::Entry& e : AssetManager::Entries()) {
+        if (e.skeleton != skelGuid) continue;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetTextLineHeight();
+        ImGui::Dummy(ImVec2(h, h));
+        DrawAssetIcon(ImGui::GetWindowDrawList(), p, ImVec2(p.x + h, p.y + h), e.type);
+        ImGui::SameLine();
+        ImGui::Selectable((e.name + "##u" + e.guid).c_str());
+        AssetDragSource(e);
+    }
+}
+
+void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
+{
+    const AssetManager::Entry* e = AssetManager::Find(guid);
+    auto asset = AssetManager::Load(guid);
+    if (!e || !asset) {
+        ImGui::TextDisabled("애셋을 읽지 못했습니다");
+        return;
+    }
+    {
+        const float h = ImGui::GetFrameHeight() * 1.6f;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(h, h));
+        DrawAssetIcon(ImGui::GetWindowDrawList(), p, ImVec2(p.x + h, p.y + h), e->type);
+        ImGui::SameLine();
+        ImGui::BeginGroup();
+        ImGui::Text("%s%s", e->name.c_str(), g_dirtyAssets.count(guid) ? " *" : "");
+        const std::string where = e->relDir.empty() ? std::string("content/") : "content/" + e->relDir;
+        ImGui::TextDisabled("%s · %s", AssetTypeName(e->type), where.c_str());
+        ImGui::EndGroup();
+    }
+    ImGui::Separator();
+
+    const ImGuiTableFlags tf = ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp;
+    switch (e->type) {
+    case AssetType::Mesh: {
+        auto m = std::static_pointer_cast<MeshAsset>(asset);
+        if (ImGui::BeginTable("##mi", 2, tf)) {
+            InfoRow("정점", "%zu", m->vertices.size());
+            InfoRow("삼각형", "%zu", m->indices.size() / 3);
+            InfoRow("재질", "%zu", m->submeshes.size());
+            InfoRow("크기", "%.2f x %.2f x %.2f m", static_cast<double>(m->boundsMax.x - m->boundsMin.x),
+                    static_cast<double>(m->boundsMax.y - m->boundsMin.y), static_cast<double>(m->boundsMax.z - m->boundsMin.z));
+            const AssetManager::Entry* sk = AssetManager::Find(m->skeleton.guid);
+            InfoRow("스켈레톤", "%s", m->IsSkinned() ? (sk ? sk->name.c_str() : "(찾을 수 없음)") : "없음 (정적 메시)");
+            ImGui::EndTable();
+        }
+        ImGui::SeparatorText("재질 색");
+        for (SubMesh& sm : m->submeshes)
+            if (ImGui::ColorEdit3(sm.name.c_str(), sm.color.Data())) g_dirtyAssets.insert(guid);
+        if (m->IsSkinned()) DrawSkeletonUsers(m->skeleton.guid);
+        break;
+    }
+    case AssetType::Skeleton: {
+        auto s = std::static_pointer_cast<SkeletonAsset>(asset);
+        ImGui::Text("뼈 %zu개", s->bones.size());
+        DrawSkeletonUsers(guid);
+        ImGui::SeparatorText("뼈 계층");
+        if (ImGui::BeginChild("##bones", ImVec2(0, 220), ImGuiChildFlags_Borders)) {
+            for (size_t i = 0; i < s->bones.size(); ++i) {
+                int depth = 0;
+                for (int p = s->bones[i].parent; p >= 0; p = s->bones[p].parent) ++depth;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + depth * 12.0f);
+                ImGui::Text("%s", s->bones[i].name.c_str());
+            }
+        }
+        ImGui::EndChild();
+        break;
+    }
+    case AssetType::AnimClip: {
+        auto a = std::static_pointer_cast<AnimClipAsset>(asset);
+        if (ImGui::BeginTable("##ai", 2, tf)) {
+            InfoRow("길이", "%.2f초", static_cast<double>(a->duration));
+            InfoRow("프레임", "%u (%.0f fps)", a->frameCount, static_cast<double>(a->frameRate));
+            InfoRow("뼈 트랙", "%zu", a->trackBones.size());
+            const AssetManager::Entry* sk = AssetManager::Find(a->skeleton.guid);
+            InfoRow("스켈레톤", "%s", sk ? sk->name.c_str() : "(찾을 수 없음)");
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("애니메이터의 애니메이션 칸이나 앙상블 태스크로 끌어다 놓아 사용");
+        break;
+    }
+    case AssetType::Sound: {
+        auto s = std::static_pointer_cast<SoundAsset>(asset);
+        if (DrawReflectedProperties(ctx, *s, true)) {
+            g_dirtyAssets.insert(guid);
+            s->decoded = false; // 원본 파일 이름이 바뀌었을 수 있으니 재생 때 다시 디코딩
+        }
+        ImGui::Text("길이 %.2f초 · %d Hz · %d ch%s", static_cast<double>(s->Length()), s->sampleRate, s->channels,
+                    s->decoded ? "" : " (디코딩 안 됨)");
+        static Audio::VoiceId s_preview = 0;
+        if (ImGui::Button("▶ 재생")) {
+            Audio::Stop(s_preview);
+            s_preview = Audio::Play(s, 1.0f, false, nullptr);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("■ 정지")) Audio::Stop(s_preview);
+        if (!Audio::IsAvailable()) ImGui::TextDisabled("오디오 장치 없음");
+        break;
+    }
+    case AssetType::Effect: {
+        auto fx = std::static_pointer_cast<EffectAsset>(asset);
+        // 같은 애셋 객체를 쓰는 이펙트들이 바뀐 값으로 즉시 재생된다
+        if (DrawReflectedProperties(ctx, *fx, true)) g_dirtyAssets.insert(guid);
+        if (ImGui::Button("뷰포트에서 한 번 재생")) {
+            EffectInstance* inst = ctx.ActiveWorld().Effects().Spawn(fx, Mat4::Translation(ctx.spawnPoint + Vec3{ 0, 0.5f, 0 }), 0, {}, true);
+            if (inst && fx->loop) inst->Stop(false), inst->Play(); // 반복 이펙트는 한 주기만
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("입자 %zu개", ctx.ActiveWorld().Effects().ParticleCount());
+        break;
+    }
+    case AssetType::Ensemble: {
+        auto en = std::static_pointer_cast<EnsembleAsset>(asset);
+        ImGui::Text("길이 %.2f초 · 트랙 %zu개", static_cast<double>(en->duration), en->tracks.size());
+        if (ImGui::Button("앙상블 편집기 열기")) {
+            ctx.openEnsemble = guid;
+            ctx.showEnsembleEditor = true;
+        }
+        break;
+    }
+    default: break;
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    const bool dirty = g_dirtyAssets.count(guid) > 0;
+    ImGui::BeginDisabled(!dirty);
+    if (ImGui::Button("저장")) {
+        if (AssetManager::Save(*asset)) g_dirtyAssets.erase(guid);
+    }
+    ImGui::EndDisabled();
+    if (e->type == AssetType::Mesh || e->type == AssetType::Effect || e->type == AssetType::Sound) {
+        ImGui::SameLine();
+        if (ImGui::Button("씬에 배치")) ctx.PlaceAsset(guid, ctx.spawnPoint);
+    }
+}
+
 } // namespace
+
+bool DrawReflectedProperties(EditorContext& ctx, Object& obj, bool assetMode, std::initializer_list<const char*> skip)
+{
+    const bool prevMode = g_assetMode, prevChanged = g_assetChanged;
+    g_assetMode = assetMode;
+    g_assetChanged = false;
+    DrawPropertyTable(ctx, obj, skip);
+    const bool changed = g_assetChanged;
+    g_assetMode = prevMode;
+    g_assetChanged = prevChanged || changed;
+    return changed;
+}
 
 void DrawDetailsPanel(bool* open, EditorContext& ctx)
 {
@@ -350,6 +542,11 @@ void DrawDetailsPanel(bool* open, EditorContext& ctx)
     ImGui::Separator();
 
     GameObject* o = ctx.Selected();
+    if (!o && !ctx.selectedAsset.empty()) {
+        DrawAssetInspector(ctx, ctx.selectedAsset);
+        ImGui::End();
+        return;
+    }
     if (!o) {
         DrawWorldSettings(ctx, ctx.ActiveWorld());
         ImGui::End();

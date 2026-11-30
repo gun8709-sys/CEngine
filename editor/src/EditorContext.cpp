@@ -516,3 +516,62 @@ void EditorContext::Reparent(GameObject* obj, GameObject* parent, int index)
 }
 
 } // namespace ce::editor
+
+// ─── 애셋 배치 ──────────────────────────────────────────────────────────────
+
+#include "ce/Asset.h"
+#include "ce/Ensemble.h"
+#include "ce/MediaComponents.h"
+
+namespace ce::editor {
+
+GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
+{
+    const AssetManager::Entry* e = AssetManager::Find(guid);
+    if (!e) return nullptr;
+    World& w = ActiveWorld();
+    if (e->type != AssetType::Mesh && e->type != AssetType::Effect && e->type != AssetType::Sound && e->type != AssetType::Ensemble)
+        return nullptr;
+    BeginChange();
+    GameObject* o = w.CreateGameObject(e->name);
+    o->position = at;
+    switch (e->type) {
+    case AssetType::Mesh: {
+        auto* mr = o->AddComponent<ModelRenderer>();
+        mr->mesh.guid = guid;
+        if (auto mesh = AssetManager::Get<MeshAsset>(AssetRef{ guid }); mesh && mesh->IsSkinned()) {
+            auto* anim = o->AddComponent<Animator>();
+            // 같은 스켈레톤으로 임포트된 첫 애니메이션을 기본 클립으로
+            for (const AssetManager::Entry& a : AssetManager::Entries())
+                if (a.type == AssetType::AnimClip && a.skeleton == mesh->skeleton.guid) {
+                    anim->clip.guid = a.guid;
+                    break;
+                }
+            anim->previewInEditor = true;
+        }
+        break;
+    }
+    case AssetType::Effect: {
+        auto* ps = o->AddComponent<ParticleSystemComponent>();
+        ps->effect.guid = guid;
+        break;
+    }
+    case AssetType::Sound: {
+        auto* as = o->AddComponent<AudioSource>();
+        as->sound.guid = guid;
+        break;
+    }
+    case AssetType::Ensemble: {
+        auto* ep = o->AddComponent<EnsemblePlayer>();
+        ep->ensemble.guid = guid;
+        break;
+    }
+    default: break;
+    }
+    Select(o);
+    MarkDirty();
+    CE_LOG_INFO("배치: %s (%s)", e->name.c_str(), AssetTypeName(e->type));
+    return o;
+}
+
+} // namespace ce::editor

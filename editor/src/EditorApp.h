@@ -6,6 +6,7 @@
 #include "ce/GpuContext.h"
 #include "EditorContext.h"
 #include "EditorViewportClient.h"
+#include "McpServer.h"
 #include "Panels.h"
 #include "ViewportRenderer.h"
 
@@ -14,6 +15,8 @@ namespace ce::editor {
 // 에디터 최상위 객체 (UE 의 메인 프레임 + 에디터 엔진 루프 대응). 창·GPU·ImGui·메뉴·단축키·레이아웃 담당,
 // 월드/선택/PIE 같은 편집 상태는 EditorContext 가 가진다.
 //   실행 인자: --scene <경로> (열 씬) / --reset-layout / --frames N (자동 종료) / --autoplay (시작 직후 PIE)
+void InstallSourceControlHook(); // 저장 시 읽기 전용이면 p4 edit
+
 class EditorApp
 {
 public:
@@ -21,6 +24,12 @@ public:
     SDL_AppResult HandleEvent(const SDL_Event& event);
     SDL_AppResult Tick();
     void Shutdown();
+
+    // MCP·자동화용
+    EditorViewportClient& ViewportClient() { return m_viewportClient; }
+    bool CaptureViewport(const std::string& pngPath); // 마지막 뷰포트 렌더 결과를 PNG 로
+    bool CaptureEditorWindow(const std::string& pngPath); // 에디터 창 전체 (UI 포함)
+    SDL_Window* Window() const { return m_window; }
 
 private:
     enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open };
@@ -45,6 +54,8 @@ private:
     EditorContext        m_ctx;
     ViewportFrame        m_frame;
     DebugLines           m_lines;
+    McpServer            m_mcp;
+    int                  m_mcpPort = 8765;
     PanelVisibility      m_panels;
     std::string          m_iniPath;
     std::string          m_lastTitle;

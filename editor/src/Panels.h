@@ -1,9 +1,13 @@
 #pragma once
+#include <SDL3/SDL.h>
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "ce/Camera.h"
 
-namespace ce { class GameObject; }
+namespace ce { class GameObject; class EnsembleAsset; }
 
 namespace ce::editor {
 
@@ -16,6 +20,8 @@ inline constexpr const char* kViewportWindow  = "Viewport";
 inline constexpr const char* kHierarchyWindow = "Hierarchy";
 inline constexpr const char* kDetailsWindow   = "Details";
 inline constexpr const char* kOutputLogWindow = "Output Log";
+inline constexpr const char* kContentBrowserWindow = "Content Browser";
+inline constexpr const char* kEnsembleWindow = "Ensemble";
 
 struct PanelVisibility
 {
@@ -23,6 +29,7 @@ struct PanelVisibility
     bool hierarchy = true;
     bool details   = true;
     bool outputLog = true;
+    bool contentBrowser = true;
 };
 
 // Viewport 패널 입출력
@@ -51,6 +58,18 @@ void DrawDetailsPanel(bool* open, EditorContext& ctx);
 
 // Output Log: 엔진·에디터 로그
 void DrawOutputLogPanel(bool* open);
+
+// Content Browser: content/ 애셋 목록, FBX·WAV 가져오기, 이펙트·앙상블 만들기, 끌어다 놓기
+void DrawContentBrowserPanel(bool* open, EditorContext& ctx, SDL_Window* window);
+// 파일 가져오기 (FBX → 옵션 창 또는 기본 옵션, WAV → 사운드 애셋). showModal=false 면 대화상자 없이
+void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool showModal);
+
+// 앙상블 편집기: 트랙·태스크 타임라인, 선택 오브젝트로 미리보기
+void DrawEnsembleEditor(bool* open, EditorContext& ctx);
+std::shared_ptr<EnsembleAsset> EnsembleEditorAsset();
+void EnsembleEditorMarkDirty();
+bool EnsembleEditorSave();
+void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bool play);
 
 // 플레이 버튼 묶음 (Viewport 툴바와 메인 메뉴에서 공유)
 void DrawPlayControls(EditorContext& ctx);

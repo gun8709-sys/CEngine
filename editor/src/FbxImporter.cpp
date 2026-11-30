@@ -1,0 +1,378 @@
+#include "FbxImporter.h"
+#include "ce/Asset.h"
+#include "ce/Log.h"
+
+#include <SDL3/SDL.h>
+#include "ufbx.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <unordered_map>
+
+namespace ce::editor {
+
+namespace {
+
+Mat4 ToMat4(const ufbx_matrix& m)
+{
+    Mat4 r;
+    for (int c = 0; c < 4; ++c)
+        for (int k = 0; k < 3; ++k) r.m[c * 4 + k] = static_cast<float>(m.cols[c].v[k]);
+    r.m[3] = r.m[7] = r.m[11] = 0.0f;
+    r.m[15] = 1.0f;
+    return r;
+}
+
+Transform ToTransform(const ufbx_transform& t)
+{
+    Transform r;
+    r.t = { static_cast<float>(t.translation.x), static_cast<float>(t.translation.y), static_cast<float>(t.translation.z) };
+    r.r = { static_cast<float>(t.rotation.x), static_cast<float>(t.rotation.y), static_cast<float>(t.rotation.z), static_cast<float>(t.rotation.w) };
+    r.s = { static_cast<float>(t.scale.x), static_cast<float>(t.scale.y), static_cast<float>(t.scale.z) };
+    return r;
+}
+
+std::string FileStem(const std::string& path)
+{
+    size_t s = path.find_last_of("/\\");
+    std::string f = s == std::string::npos ? path : path.substr(s + 1);
+    size_t d = f.find_last_of('.');
+    return d == std::string::npos ? f : f.substr(0, d);
+}
+
+std::string SafeName(std::string s)
+{
+    for (char& c : s)
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '.') c = '_';
+    if (s.empty()) s = "Unnamed";
+    return s;
+}
+
+// 같은 경로의 애셋이 있으면 GUID 를 이어받아 덮어쓴다
+template <class T> bool SaveAsset(const std::shared_ptr<T>& a, const std::string& relDir, const std::string& name)
+{
+    const std::string dir = AssetManager::ContentDir() + (relDir.empty() ? "" : "/" + relDir);
+    SDL_CreateDirectory(dir.c_str());
+    a->name = name;
+    a->path = dir + "/" + name + AssetTypeExtension(a->Type());
+    if (const AssetManager::Entry* e = AssetManager::FindByPath(a->path)) a->guid = e->guid;
+    if (a->guid.empty()) a->guid = AssetManager::NewGuid();
+    AssetManager::Unload(a->guid); // 다음 Load 때 새 데이터를 읽도록
+    return AssetManager::Save(*a);
+}
+
+struct VertexKey
+{
+    SkinnedVertex v;
+    bool operator==(const VertexKey& o) const { return std::memcmp(&v, &o.v, sizeof(v)) == 0; }
+};
+struct VertexHash
+{
+    size_t operator()(const VertexKey& k) const
+    {
+        const auto* p = reinterpret_cast<const uint8_t*>(&k.v);
+        size_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < sizeof(k.v); ++i) h = (h ^ p[i]) * 1099511628211ull;
+        return h;
+    }
+};
+
+} // namespace
+
+FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& opt)
+{
+    FbxImportResult res;
+    ufbx_load_opts lo = {};
+    lo.target_axes = ufbx_axes_right_handed_y_up;
+    lo.target_unit_meters = 1.0f / std::max(opt.scale, 1e-6f);
+    lo.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY; // 루트를 단위 행렬로 — 축·단위 변환을 데이터에 굽는다
+    lo.generate_missing_normals = true;
+    ufbx_error err;
+    ufbx_scene* scene = ufbx_load_file(fbxPath.c_str(), &lo, &err);
+    if (!scene) {
+        char buf[512];
+        ufbx_format_error(buf, sizeof(buf), &err);
+        res.error = std::string("FBX 읽기 실패: ") + buf;
+        CE_LOG_ERROR("%s", res.error.c_str());
+        return res;
+    }
+    const std::string stem = SafeName(FileStem(fbxPath));
+    const std::string relDir = opt.targetDir;
+
+    // ─── 1) 뼈 노드 수집: 스킨 클러스터의 뼈 + 뼈 속성 노드 + 그 조상 (루트 제외) ───
+    std::vector<const ufbx_node*> boneNodes;
+    std::unordered_map<const ufbx_node*, int> boneIndex;
+    {
+        std::vector<const ufbx_node*> marks;
+        for (size_t i = 0; i < scene->nodes.count; ++i) {
+            const ufbx_node* n = scene->nodes.data[i];
+            if (n->bone) marks.push_back(n);
+        }
+        for (size_t i = 0; i < scene->skin_clusters.count; ++i)
+            if (scene->skin_clusters.data[i]->bone_node) marks.push_back(scene->skin_clusters.data[i]->bone_node);
+        std::unordered_map<const ufbx_node*, bool> keep;
+        for (const ufbx_node* n : marks)
+            for (const ufbx_node* p = n; p && !p->is_root; p = p->parent) {
+                if (p->mesh && !p->bone && p != n) break; // 메시 노드 위로는 올라가지 않음
+                keep[p] = true;
+            }
+        // 부모가 앞에 오도록 깊이 순 정렬 (같은 깊이는 원래 순서)
+        std::vector<const ufbx_node*> ordered;
+        for (size_t i = 0; i < scene->nodes.count; ++i)
+            if (keep.count(scene->nodes.data[i])) ordered.push_back(scene->nodes.data[i]);
+        std::stable_sort(ordered.begin(), ordered.end(), [](const ufbx_node* a, const ufbx_node* b) { return a->node_depth < b->node_depth; });
+        for (const ufbx_node* n : ordered) {
+            boneIndex[n] = static_cast<int>(boneNodes.size());
+            boneNodes.push_back(n);
+        }
+    }
+
+    // ─── 2) 스켈레톤: 지정·자동 공유·새로 만들기 ───
+    std::shared_ptr<SkeletonAsset> skeleton;
+    std::vector<int> toSkel(boneNodes.size(), -1); // FBX 뼈 → 스켈레톤 뼈
+    if (!boneNodes.empty()) {
+        auto matches = [&](const SkeletonAsset& s) {
+            for (const ufbx_node* n : boneNodes)
+                if (s.FindBone(n->name.data) < 0) return false;
+            return true;
+        };
+        if (!opt.useSkeletonGuid.empty()) {
+            skeleton = AssetManager::Get<SkeletonAsset>(AssetRef{ opt.useSkeletonGuid });
+            if (!skeleton) res.messages.push_back("지정한 스켈레톤을 찾지 못해 새로 만듭니다");
+        } else if (opt.autoShareSkeleton) {
+            for (const AssetManager::Entry& e : AssetManager::Entries()) {
+                if (e.type != AssetType::Skeleton) continue;
+                auto s = AssetManager::Get<SkeletonAsset>(AssetRef{ e.guid });
+                if (s && matches(*s)) {
+                    skeleton = s;
+                    break;
+                }
+            }
+        }
+        if (skeleton) {
+            res.skeletonShared = true;
+            int missing = 0;
+            for (size_t i = 0; i < boneNodes.size(); ++i) {
+                toSkel[i] = skeleton->FindBone(boneNodes[i]->name.data);
+                if (toSkel[i] < 0) ++missing;
+            }
+            res.messages.push_back("기존 스켈레톤 공유: " + skeleton->name + (missing ? " (이름이 없는 뼈 " + std::to_string(missing) + "개는 루트에 연결)" : ""));
+            for (int& t : toSkel)
+                if (t < 0) t = 0;
+        } else {
+            skeleton = std::make_shared<SkeletonAsset>();
+            for (size_t i = 0; i < boneNodes.size(); ++i) {
+                const ufbx_node* n = boneNodes[i];
+                Bone b;
+                b.name = n->name.data;
+                b.parent = (n->parent && boneIndex.count(n->parent)) ? boneIndex[n->parent] : -1;
+                b.bindLocal = ToTransform(n->local_transform);
+                skeleton->bones.push_back(b);
+                toSkel[i] = static_cast<int>(i);
+            }
+            if (!SaveAsset(skeleton, relDir, stem + "_Skeleton")) {
+                res.error = "스켈레톤 저장 실패";
+                ufbx_free_scene(scene);
+                return res;
+            }
+            res.messages.push_back("스켈레톤 생성: " + skeleton->name + " (뼈 " + std::to_string(skeleton->bones.size()) + "개)");
+        }
+        res.skeletonGuid = skeleton->guid;
+        if (skeleton->bones.size() > 128) res.messages.push_back("경고: 뼈가 128개를 넘어 일부는 스키닝되지 않습니다");
+    }
+
+    // ─── 3) 메시: 모든 메시 노드를 하나의 메시 애셋으로 (재질별 서브메시) ───
+    if (opt.importMesh) {
+        auto mesh = std::make_shared<MeshAsset>();
+        bool anySkinned = false;
+        if (skeleton) {
+            mesh->inverseBind.assign(skeleton->bones.size(), Mat4::Identity());
+            // 메시가 없는 뼈의 역바인드는 기준 포즈의 역행렬 (뼈 표시용)
+            std::vector<Mat4> model;
+            std::vector<Transform> local;
+            skeleton->BindPose(local);
+            skeleton->LocalToModel(local, model);
+            for (size_t i = 0; i < model.size(); ++i) mesh->inverseBind[i] = model[i].Inverse();
+        }
+        std::unordered_map<VertexKey, uint32_t, VertexHash> dedupe;
+        std::map<std::string, std::vector<uint32_t>> byMaterial; // 재질 이름 → 인덱스
+        std::map<std::string, Color> materialColor;
+        std::vector<uint32_t> tri(64);
+        Vec3 bmin{ 1e30f, 1e30f, 1e30f }, bmax{ -1e30f, -1e30f, -1e30f };
+
+        for (size_t ni = 0; ni < scene->nodes.count; ++ni) {
+            const ufbx_node* node = scene->nodes.data[ni];
+            const ufbx_mesh* m = node->mesh;
+            if (!m || boneIndex.count(node)) continue;
+            const ufbx_skin_deformer* skin = (skeleton && m->skin_deformers.count) ? m->skin_deformers.data[0] : nullptr;
+            if (skin) {
+                anySkinned = true;
+                for (size_t c = 0; c < skin->clusters.count; ++c) {
+                    const ufbx_skin_cluster* cl = skin->clusters.data[c];
+                    if (!cl->bone_node || !boneIndex.count(cl->bone_node)) continue;
+                    const int sb = toSkel[boneIndex[cl->bone_node]];
+                    // 정점은 "바인드 월드 공간"으로 저장 → 역바인드 = bind_to_world 의 역
+                    mesh->inverseBind[sb] = ToMat4(cl->bind_to_world).Inverse();
+                }
+            }
+            const Mat4 geomToWorld = ToMat4(node->geometry_to_world);
+            const Mat4 normalMat = [&] {
+                const Mat4 inv = geomToWorld.Inverse();
+                Mat4 t;
+                for (int c = 0; c < 4; ++c)
+                    for (int r = 0; r < 4; ++r) t.m[c * 4 + r] = inv.m[r * 4 + c];
+                return t;
+            }();
+            for (size_t pi = 0; pi < m->material_parts.count; ++pi) {
+                const ufbx_mesh_part& part = m->material_parts.data[pi];
+                if (part.num_triangles == 0) continue;
+                std::string matName = "Default";
+                Color col{ 0.8f, 0.8f, 0.8f, 1 };
+                if (part.index < m->materials.count && m->materials.data[part.index]) {
+                    const ufbx_material* mat = m->materials.data[part.index];
+                    matName = mat->name.data;
+                    const ufbx_material_map& bc = mat->pbr.base_color.has_value ? mat->pbr.base_color : mat->fbx.diffuse_color;
+                    col = { static_cast<float>(bc.value_vec4.x), static_cast<float>(bc.value_vec4.y), static_cast<float>(bc.value_vec4.z), 1.0f };
+                }
+                materialColor[matName] = col;
+                std::vector<uint32_t>& out = byMaterial[matName];
+                for (size_t fi = 0; fi < part.face_indices.count; ++fi) {
+                    const ufbx_face face = m->faces.data[part.face_indices.data[fi]];
+                    if (face.num_indices < 3) continue;
+                    if (tri.size() < face.num_indices * 3) tri.resize(face.num_indices * 3);
+                    const uint32_t nt = ufbx_triangulate_face(tri.data(), tri.size(), m, face);
+                    for (uint32_t k = 0; k < nt * 3; ++k) {
+                        const uint32_t corner = tri[k];
+                        const ufbx_vec3 p = ufbx_get_vertex_vec3(&m->vertex_position, corner);
+                        const ufbx_vec3 n = m->vertex_normal.exists ? ufbx_get_vertex_vec3(&m->vertex_normal, corner) : ufbx_vec3{ 0, 1, 0 };
+                        SkinnedVertex v{};
+                        Vec3 pos{ static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z) };
+                        Vec3 nor{ static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z) };
+                        if (m->vertex_uv.exists) {
+                            const ufbx_vec2 uv = ufbx_get_vertex_vec2(&m->vertex_uv, corner);
+                            v.uv[0] = static_cast<float>(uv.x);
+                            v.uv[1] = 1.0f - static_cast<float>(uv.y);
+                        }
+                        v.weights[0] = 1.0f;
+                        if (skin) {
+                            const uint32_t vi = m->vertex_indices.data[corner];
+                            const ufbx_skin_vertex sv = skin->vertices.data[vi];
+                            float wsum = 0.0f;
+                            int count = 0;
+                            Mat4 bindWorld; // 가장 큰 가중치 클러스터 기준으로 바인드 월드 위치 계산
+                            bool haveBind = false;
+                            for (uint32_t w = 0; w < sv.num_weights && count < 4; ++w) {
+                                const ufbx_skin_weight sw = skin->weights.data[sv.weight_begin + w];
+                                const ufbx_skin_cluster* cl = skin->clusters.data[sw.cluster_index];
+                                if (!cl->bone_node || !boneIndex.count(cl->bone_node)) continue;
+                                const int sb = toSkel[boneIndex[cl->bone_node]];
+                                v.bones[count] = static_cast<uint8_t>(std::min(sb, 255));
+                                v.weights[count] = static_cast<float>(sw.weight);
+                                wsum += v.weights[count];
+                                if (!haveBind) {
+                                    bindWorld = ToMat4(cl->bind_to_world) * ToMat4(cl->geometry_to_bone);
+                                    haveBind = true;
+                                }
+                                ++count;
+                            }
+                            if (wsum > 0.0f)
+                                for (int w = 0; w < 4; ++w) v.weights[w] /= wsum;
+                            else
+                                v.weights[0] = 1.0f;
+                            if (haveBind) {
+                                pos = bindWorld.TransformPoint(pos);
+                                nor = Normalize(bindWorld.TransformDir(nor));
+                            } else {
+                                pos = geomToWorld.TransformPoint(pos);
+                                nor = Normalize(normalMat.TransformDir(nor));
+                            }
+                        } else {
+                            pos = geomToWorld.TransformPoint(pos);
+                            nor = Normalize(normalMat.TransformDir(nor));
+                            if (skeleton && node->parent && boneIndex.count(node->parent)) {
+                                // 뼈에 붙은 강체 메시: 부모 뼈를 100% 따른다
+                                const int sb = toSkel[boneIndex[node->parent]];
+                                v.bones[0] = static_cast<uint8_t>(std::min(sb, 255));
+                                anySkinned = true;
+                            }
+                        }
+                        std::memcpy(v.pos, &pos, sizeof(v.pos));
+                        std::memcpy(v.normal, &nor, sizeof(v.normal));
+                        for (int a = 0; a < 3; ++a) {
+                            bmin[a] = std::min(bmin[a], pos[a]);
+                            bmax[a] = std::max(bmax[a], pos[a]);
+                        }
+                        VertexKey key{ v };
+                        auto [it, inserted] = dedupe.emplace(key, static_cast<uint32_t>(mesh->vertices.size()));
+                        if (inserted) mesh->vertices.push_back(v);
+                        out.push_back(it->second);
+                    }
+                }
+            }
+        }
+        for (auto& [name, idx] : byMaterial) {
+            SubMesh sm;
+            sm.name = name;
+            sm.indexStart = static_cast<uint32_t>(mesh->indices.size());
+            sm.indexCount = static_cast<uint32_t>(idx.size());
+            sm.color = materialColor[name];
+            mesh->indices.insert(mesh->indices.end(), idx.begin(), idx.end());
+            mesh->submeshes.push_back(sm);
+        }
+        if (!mesh->vertices.empty()) {
+            mesh->boundsMin = bmin;
+            mesh->boundsMax = bmax;
+            if (skeleton && anySkinned) mesh->skeleton.guid = skeleton->guid;
+            else mesh->inverseBind.clear();
+            if (!SaveAsset(mesh, relDir, stem)) {
+                res.error = "메시 저장 실패";
+                ufbx_free_scene(scene);
+                return res;
+            }
+            res.meshGuid = mesh->guid;
+            res.messages.push_back("메시: " + mesh->name + " (정점 " + std::to_string(mesh->vertices.size()) + ", 삼각형 " +
+                                   std::to_string(mesh->indices.size() / 3) + ", 재질 " + std::to_string(mesh->submeshes.size()) +
+                                   (mesh->IsSkinned() ? ", 스키닝)" : ", 정적)"));
+        }
+    }
+
+    // ─── 4) 애니메이션: 스택마다 클립 하나, 뼈별 TRS 를 일정 간격으로 샘플링 ───
+    if (opt.importAnimations && skeleton && !boneNodes.empty()) {
+        for (size_t si = 0; si < scene->anim_stacks.count; ++si) {
+            const ufbx_anim_stack* stack = scene->anim_stacks.data[si];
+            const double t0 = stack->time_begin, t1 = stack->time_end;
+            const double len = t1 - t0;
+            if (len <= 1e-6) continue;
+            auto clip = std::make_shared<AnimClipAsset>();
+            clip->skeleton.guid = skeleton->guid;
+            clip->frameRate = opt.sampleRate;
+            clip->frameCount = static_cast<uint32_t>(std::ceil(len * opt.sampleRate)) + 1;
+            clip->duration = static_cast<float>(len);
+            for (const ufbx_node* n : boneNodes) clip->trackBones.push_back(n->name.data);
+            clip->keys.resize(boneNodes.size() * clip->frameCount);
+            for (size_t b = 0; b < boneNodes.size(); ++b)
+                for (uint32_t f = 0; f < clip->frameCount; ++f) {
+                    const double t = std::min(t0 + f / static_cast<double>(opt.sampleRate), t1);
+                    clip->keys[b * clip->frameCount + f] = ToTransform(ufbx_evaluate_transform(stack->anim, boneNodes[b], t));
+                }
+            std::string clipName = stack->name.data;
+            // Blender 는 "Armature|Walk" 처럼 내보낸다 → 뒤쪽만
+            if (size_t bar = clipName.find_last_of('|'); bar != std::string::npos) clipName = clipName.substr(bar + 1);
+            if (!SaveAsset(clip, relDir, stem + "_" + SafeName(clipName))) continue;
+            res.animGuids.push_back(clip->guid);
+            char line[256];
+            SDL_snprintf(line, sizeof(line), "애니메이션: %s (%.2f초, %u프레임)", clip->name.c_str(), static_cast<double>(clip->duration), clip->frameCount);
+            res.messages.push_back(line);
+        }
+    }
+
+    ufbx_free_scene(scene);
+    AssetManager::Rescan();
+    res.ok = true;
+    for (const std::string& m : res.messages) CE_LOG_INFO("[FBX] %s", m.c_str());
+    return res;
+}
+
+} // namespace ce::editor

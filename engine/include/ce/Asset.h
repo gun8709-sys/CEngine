@@ -1,0 +1,230 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "ce/AssetRef.h"
+#include "ce/Math.h"
+#include "ce/Object.h"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 애셋 (content/ 아래 파일). 모든 애셋은 GUID 를 가지며 AssetManager 가 GUID → 경로 → 로드(캐시)를 맡는다.
+//   메시·스켈레톤·애니메이션: FBX 임포트로 생성 (편집 불가 데이터 + 일부 설정)
+//   사운드·이펙트·앙상블: 에디터에서 만들고 Details/전용 편집기로 수정 (리플렉션 속성)
+// 파일 형식: JSON 텍스트, 큰 숫자 데이터(정점·키프레임)가 있으면 "CEASSET1" 컨테이너(JSON 헤더 + 바이너리 블롭)
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace ce {
+
+class Asset : public Object
+{
+    CE_CLASS(Asset, Object)
+public:
+    std::string guid;
+    std::string name;
+    std::string path; // 절대 경로 (런타임 정보, 파일에는 저장 안 함)
+
+    virtual AssetType Type() const = 0;
+
+    // 파일 데이터 읽기/쓰기. jsonData = "data" 객체(JSON 텍스트), blob = 큰 숫자 데이터.
+    // 기본 구현은 리플렉션 속성만 쓴다 (사운드·이펙트 등). 메시·스켈레톤·애니메이션은 재정의
+    virtual void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const;
+    virtual bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize);
+};
+
+// ─── 메시 ───────────────────────────────────────────────────────────────────
+
+struct SkinnedVertex
+{
+    float   pos[3];
+    float   normal[3];
+    float   uv[2];
+    uint8_t bones[4];   // 스켈레톤 뼈 인덱스
+    float   weights[4]; // 합 1
+};
+static_assert(sizeof(SkinnedVertex) == 52, "정점 배치가 셰이더와 맞아야 합니다");
+
+struct SubMesh
+{
+    std::string name;     // 재질 이름
+    uint32_t    indexStart = 0;
+    uint32_t    indexCount = 0;
+    Color       color{ 0.8f, 0.8f, 0.8f, 1 }; // 재질 기본색
+};
+
+class MeshAsset : public Asset
+{
+    CE_CLASS(MeshAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::Mesh; }
+    void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
+    bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
+
+    AssetRef                   skeleton;    // 비어 있으면 정적 메시
+    std::vector<SkinnedVertex> vertices;
+    std::vector<uint32_t>      indices;
+    std::vector<SubMesh>       submeshes;
+    std::vector<Mat4>          inverseBind; // 스켈레톤 뼈 수만큼 (이 메시의 바인드 포즈 기준)
+    Vec3                       boundsMin{ -0.5f, -0.5f, -0.5f };
+    Vec3                       boundsMax{ 0.5f, 0.5f, 0.5f };
+
+    bool IsSkinned() const { return skeleton.IsSet() && !inverseBind.empty(); }
+};
+
+// ─── 스켈레톤 (여러 메시·애니메이션이 공유) ───────────────────────────────────
+
+struct Bone
+{
+    std::string name;
+    int         parent = -1; // 부모 인덱스 (항상 자기보다 앞)
+    Transform   bindLocal;   // 기준 포즈 (부모 기준)
+};
+
+class SkeletonAsset : public Asset
+{
+    CE_CLASS(SkeletonAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::Skeleton; }
+    void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
+    bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
+
+    std::vector<Bone> bones;
+
+    int  FindBone(const std::string& boneName) const;
+    // 로컬 포즈 → 모델 공간 뼈 행렬 (부모 순서대로 누적)
+    void LocalToModel(const std::vector<Transform>& local, std::vector<Mat4>& model) const;
+    void BindPose(std::vector<Transform>& local) const;
+};
+
+// ─── 애니메이션 클립 (뼈 이름으로 대응 → 같은 뼈 이름을 가진 스켈레톤이면 재생 가능) ─────
+
+class AnimClipAsset : public Asset
+{
+    CE_CLASS(AnimClipAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::AnimClip; }
+    void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
+    bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
+
+    AssetRef                 skeleton;   // 임포트 기준 스켈레톤 (목록 필터용)
+    float                    duration = 0.0f;
+    float                    frameRate = 30.0f;
+    uint32_t                 frameCount = 0;
+    std::vector<std::string> trackBones; // 트랙 i 의 뼈 이름
+    std::vector<Transform>   keys;       // [트랙][프레임] = trackBones.size() * frameCount
+
+    // time 의 포즈를 skeleton 뼈 순서로 out 에 기록 (트랙 없는 뼈는 그대로). boneMap = 스켈레톤 뼈 → 트랙 (-1 없음)
+    void Sample(float time, const std::vector<int>& boneMap, std::vector<Transform>& out) const;
+    std::vector<int> BuildBoneMap(const SkeletonAsset& skel) const;
+};
+
+// ─── 사운드 ─────────────────────────────────────────────────────────────────
+
+class SoundAsset : public Asset
+{
+    CE_CLASS(SoundAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::Sound; }
+
+    std::string source;   // 사운드 애셋 옆 원본 파일 이름 (.wav)
+    float       volume = 1.0f;
+    bool        loop = false;
+    float       pitch = 1.0f;
+
+    // 런타임: 디코딩된 PCM (AudioSystem 장치 형식, float32)
+    std::vector<float> pcm;
+    int                channels = 0;
+    int                sampleRate = 0;
+    bool               decoded = false;
+    float              Length() const { return (channels && sampleRate) ? static_cast<float>(pcm.size()) / channels / sampleRate : 0.0f; }
+};
+
+// ─── 이펙트 (파티클) ────────────────────────────────────────────────────────
+
+enum class ParticleBlend : int { Alpha = 0, Additive = 1 };
+enum class EmitterShape : int { Point = 0, Sphere = 1, Box = 2, Cone = 3 };
+
+class EffectAsset : public Asset
+{
+    CE_CLASS(EffectAsset, Asset)
+public:
+    AssetType Type() const override { return AssetType::Effect; }
+
+    // 방출
+    float         duration = 1.0f;     // 방출 시간 (초). loop 면 반복
+    bool          loop = true;
+    float         emitRate = 30.0f;    // 초당
+    int           burstCount = 0;      // 시작 순간 한꺼번에
+    int           maxParticles = 500;
+    EmitterShape  shape = EmitterShape::Cone;
+    Vec3          shapeSize{ 0.2f, 0.2f, 0.2f }; // 구 반지름(x) / 상자 크기 / 원뿔 바닥 반지름(x)
+    float         coneAngle = 25.0f;   // 도
+    // 입자
+    float         lifetimeMin = 0.8f, lifetimeMax = 1.4f;
+    float         speedMin = 1.5f, speedMax = 3.0f;
+    Vec3          direction{ 0, 1, 0 };
+    Vec3          gravity{ 0, -2.0f, 0 };
+    float         drag = 0.5f;
+    float         sizeStart = 0.25f, sizeEnd = 0.05f;
+    Color         colorStart{ 1.0f, 0.75f, 0.25f, 1.0f };
+    Color         colorEnd{ 1.0f, 0.15f, 0.05f, 0.0f };
+    ParticleBlend blend = ParticleBlend::Additive;
+    bool          worldSpace = true;   // false 면 소유 오브젝트를 따라 움직임
+};
+
+// ─── 애셋 관리자 ────────────────────────────────────────────────────────────
+
+class AssetManager
+{
+public:
+    struct Entry
+    {
+        std::string guid;
+        std::string path;      // 절대 경로
+        std::string name;      // 파일 이름(확장자 제외)
+        std::string relDir;    // content 기준 폴더 ("" = 루트)
+        AssetType   type = AssetType::Unknown;
+        std::string skeleton;  // 메시·애니메이션의 스켈레톤 GUID (목록 필터용)
+    };
+
+    static void        Initialize(const std::string& contentDir); // content/ 전체를 훑어 GUID 목록 생성
+    static void        Rescan();
+    static const std::string& ContentDir();
+    static const std::vector<Entry>& Entries();
+    static const Entry* Find(const std::string& guid);
+    static const Entry* FindByPath(const std::string& path);
+    static std::string NewGuid();
+
+    // 로드 (캐시). 실패하면 nullptr
+    static std::shared_ptr<Asset> Load(const std::string& guid);
+    template <class T> static std::shared_ptr<T> Get(const AssetRef& ref)
+    {
+        if (!ref.IsSet()) return nullptr;
+        auto a = Load(ref.guid);
+        return (a && a->IsA<T>()) ? std::static_pointer_cast<T>(a) : nullptr;
+    }
+    // 저장 (asset.path 로). 새 애셋이면 목록에 추가
+    static bool Save(Asset& asset);
+    // 새 애셋을 relDir 폴더에 name 으로 만든다 (GUID 발급, 저장, 캐시 등록)
+    template <class T> static std::shared_ptr<T> Create(const std::string& relDir, const std::string& name)
+    {
+        auto a = std::make_shared<T>();
+        if (!CreateImpl(*a, relDir, name)) return nullptr;
+        Cache(a);
+        return a;
+    }
+    static void Unload(const std::string& guid);   // 캐시에서 제거 (다음 Load 때 파일에서 다시 읽음)
+    static bool Delete(const std::string& guid);   // 파일 삭제
+    static bool Rename(const std::string& guid, const std::string& newName);
+    static void ClearCache();
+
+    // 오디오 디코딩 등 로드 후처리 훅 (AudioSystem 이 등록)
+    static void SetSoundDecoder(bool (*decoder)(SoundAsset&));
+
+private:
+    static bool CreateImpl(Asset& a, const std::string& relDir, const std::string& name);
+    static void Cache(const std::shared_ptr<Asset>& a);
+};
+
+} // namespace ce

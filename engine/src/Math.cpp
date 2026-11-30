@@ -119,3 +119,108 @@ void Mat4::Decompose(Vec3& t, Vec3& eulerDeg, Vec3& s) const
 }
 
 } // namespace ce
+
+namespace ce {
+
+Quat Quat::FromMatrix(const Mat4& mat)
+{
+    Vec3 ax = Normalize(mat.GetAxis(0)), ay = Normalize(mat.GetAxis(1)), az = Normalize(mat.GetAxis(2));
+    const float m00 = ax.x, m10 = ax.y, m20 = ax.z;
+    const float m01 = ay.x, m11 = ay.y, m21 = ay.z;
+    const float m02 = az.x, m12 = az.y, m22 = az.z;
+    Quat q;
+    const float tr = m00 + m11 + m22;
+    if (tr > 0.0f) {
+        const float s = std::sqrt(tr + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return q;
+}
+
+Mat4 Quat::ToMatrix() const
+{
+    Mat4 r;
+    const float xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z;
+    r.m[0] = 1 - 2 * (yy + zz); r.m[1] = 2 * (xy + wz);     r.m[2] = 2 * (xz - wy);
+    r.m[4] = 2 * (xy - wz);     r.m[5] = 1 - 2 * (xx + zz); r.m[6] = 2 * (yz + wx);
+    r.m[8] = 2 * (xz + wy);     r.m[9] = 2 * (yz - wx);     r.m[10] = 1 - 2 * (xx + yy);
+    return r;
+}
+
+Quat Quat::operator*(const Quat& o) const
+{
+    return { w * o.x + x * o.w + y * o.z - z * o.y, w * o.y - x * o.z + y * o.w + z * o.x,
+             w * o.z + x * o.y - y * o.x + z * o.w, w * o.w - x * o.x - y * o.y - z * o.z };
+}
+
+Quat Nlerp(const Quat& a, const Quat& b, float t)
+{
+    const float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    const float s = d < 0.0f ? -1.0f : 1.0f;
+    Quat q{ a.x + (b.x * s - a.x) * t, a.y + (b.y * s - a.y) * t, a.z + (b.z * s - a.z) * t, a.w + (b.w * s - a.w) * t };
+    const float l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (l > 1e-8f) { q.x /= l; q.y /= l; q.z /= l; q.w /= l; }
+    return q;
+}
+
+Quat Slerp(const Quat& a, const Quat& b0, float t)
+{
+    Quat b = b0;
+    float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    if (d < 0.0f) { d = -d; b = { -b.x, -b.y, -b.z, -b.w }; }
+    if (d > 0.9995f) return Nlerp(a, b, t);
+    const float th = std::acos(d), sn = std::sin(th);
+    const float wa = std::sin((1 - t) * th) / sn, wb = std::sin(t * th) / sn;
+    return { a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb };
+}
+
+Mat4 Transform::ToMatrix() const
+{
+    Mat4 m = r.ToMatrix();
+    for (int i = 0; i < 3; ++i) {
+        m.m[0 + i] *= s.x;
+        m.m[4 + i] *= s.y;
+        m.m[8 + i] *= s.z;
+    }
+    m.m[12] = t.x;
+    m.m[13] = t.y;
+    m.m[14] = t.z;
+    return m;
+}
+
+Transform Transform::FromMatrix(const Mat4& m)
+{
+    Transform tr;
+    tr.t = m.GetTranslation();
+    tr.s = { Length(m.GetAxis(0)), Length(m.GetAxis(1)), Length(m.GetAxis(2)) };
+    tr.r = Quat::FromMatrix(m);
+    return tr;
+}
+
+Transform Lerp(const Transform& a, const Transform& b, float t)
+{
+    return { a.t + (b.t - a.t) * t, Nlerp(a.r, b.r, t), a.s + (b.s - a.s) * t };
+}
+
+} // namespace ce

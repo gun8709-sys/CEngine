@@ -1,5 +1,8 @@
 #include "ce/Reflection.h"
+#include "ce/Asset.h"
 #include "ce/Components.h"
+#include "ce/Ensemble.h"
+#include "ce/MediaComponents.h"
 #include "ce/GameObject.h"
 #include "ce/Object.h"
 
@@ -64,6 +67,26 @@ void RegisterEngineTypes()
     FirstPersonController::StaticType();
     Rotator::StaticType();
     Oscillator::StaticType();
+    // 애셋
+    Asset::StaticType();
+    MeshAsset::StaticType();
+    SkeletonAsset::StaticType();
+    AnimClipAsset::StaticType();
+    SoundAsset::StaticType();
+    EffectAsset::StaticType();
+    EnsembleAsset::StaticType();
+    // 애셋 컴포넌트
+    ModelRenderer::StaticType();
+    Animator::StaticType();
+    ParticleSystemComponent::StaticType();
+    AudioSource::StaticType();
+    EnsemblePlayer::StaticType();
+    // 앙상블 태스크 (새 태스크 종류는 여기에 추가)
+    EnsembleTask::StaticType();
+    PlayAnimationTask::StaticType();
+    SpawnEffectTask::StaticType();
+    PlaySoundTask::StaticType();
+    LogEventTask::StaticType();
 }
 
 } // namespace ce

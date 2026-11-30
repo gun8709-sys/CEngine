@@ -58,7 +58,7 @@ public:
     // ─── 선택 (ID 로 기억 → PIE 복제 월드에서도 같은 오브젝트가 선택된다) ───
     GameObject*  Selected();
     uint64_t     SelectedId() const { return m_selectedId; }
-    void         Select(GameObject* obj) { m_selectedId = obj ? obj->Id() : 0; }
+    void         Select(GameObject* obj) { m_selectedId = obj ? obj->Id() : 0; if (obj) selectedAsset.clear(); }
     void         SelectId(uint64_t id) { m_selectedId = id; }
 
     // ─── 실행 취소 (월드 스냅샷 방식 트랜잭션) ───
@@ -131,6 +131,15 @@ public:
     bool    pendingPieCapture = false;  // Viewport 패널이 다음 프레임에 처리
     uint64_t renameRequestId = 0;   // Hierarchy 에서 이름 바꾸기 시작 (F2)
     Vec3    spawnPoint{ 0, 0, 0 };  // 새 오브젝트 놓을 자리 (Viewport 가 매 프레임 카메라 앞 바닥 지점으로 갱신)
+
+    // ─── 애셋 ───
+    std::string selectedAsset;   // 콘텐츠 브라우저에서 선택한 애셋 GUID (Details 가 애셋 속성을 보여 줌)
+    std::string openEnsemble;    // 앙상블 편집기에 열린 애셋 GUID
+    bool        showEnsembleEditor = false;
+    std::vector<std::string> pendingDroppedFiles; // OS 에서 끌어다 놓은 파일 (다음 프레임에 가져오기)
+    void SelectAsset(const std::string& guid) { selectedAsset = guid; if (!guid.empty()) m_selectedId = 0; }
+    // 애셋을 씬에 배치 (메시→모델 렌더러(+애니메이터), 이펙트→파티클, 사운드→오디오 소스). 만든 오브젝트 반환
+    GameObject* PlaceAsset(const std::string& guid, const Vec3& at);
 
 private:
     void RestoreSnapshot(const std::string& snapshot);

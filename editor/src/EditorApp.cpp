@@ -1,7 +1,10 @@
 #include "EditorApp.h"
 #include "EditorLog.h"
 #include "EditorStyle.h"
+#include "ce/Asset.h"
+#include "ce/Audio.h"
 #include "ce/Components.h"
+#include "ce/MediaComponents.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
 #include "ce/Serialization.h"
@@ -50,6 +53,8 @@ bool EditorApp::Init(int argc, char** argv)
         if (SDL_strcmp(argv[i], "--reset-layout") == 0) resetLayoutArg = true;
         if (SDL_strcmp(argv[i], "--scene") == 0 && i + 1 < argc) sceneArg = argv[i + 1];
         if (SDL_strcmp(argv[i], "--autoplay") == 0) m_autoPlay = true;
+        if (SDL_strcmp(argv[i], "--mcp-port") == 0 && i + 1 < argc) m_mcpPort = SDL_atoi(argv[i + 1]);
+        if (SDL_strcmp(argv[i], "--no-mcp") == 0) m_mcpPort = 0;
         if (SDL_strcmp(argv[i], "--autolaunch") == 0 && i + 1 < argc) m_autoLaunch = argv[i + 1]; // standalone|pip|tray
     }
 
@@ -62,6 +67,9 @@ bool EditorApp::Init(int argc, char** argv)
         return false;
     }
     RegisterEngineTypes();
+    AssetManager::Initialize(CE_CONTENT_DIR); // content/ 애셋 목록 (GUID)
+    InstallSourceControlHook();
+    Audio::Init();
 
     const float dpi = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     const float scale = dpi > 0.0f ? dpi : 1.0f;
@@ -110,7 +118,7 @@ bool EditorApp::Init(int argc, char** argv)
     io.ConfigWindowsMoveFromTitleBarOnly = true; // Viewport 안 드래그가 창 이동이 되지 않게
 
     // 레이아웃은 실행 파일 옆에 저장 (UE의 EditorLayout.ini 대응). 패널 구성이 바뀌면 파일 이름의 버전을 올린다
-    m_iniPath = std::string(SDL_GetBasePath()) + "editor_layout_v2.ini";
+    m_iniPath = std::string(SDL_GetBasePath()) + "editor_layout_v3.ini";
     if (resetLayoutArg) SDL_RemovePath(m_iniPath.c_str());
     io.IniFilename = m_iniPath.c_str();
 
@@ -130,6 +138,7 @@ bool EditorApp::Init(int argc, char** argv)
     m_frame.client = &m_viewportClient;
     m_frame.backendName = m_gpu.BackendName();
     Input::SetEnabled(false);
+    if (m_mcpPort > 0) m_mcp.Start(m_mcpPort); // Claude·Codex 조작용 MCP 서버
     m_lastTicks = SDL_GetTicksNS();
     CE_LOG_INFO("에디터 초기화 완료 (백엔드 %s, 배율 %.2f, 씬 '%s')", m_gpu.BackendName(), static_cast<double>(scale),
                 m_ctx.EditorWorld().name.c_str());
@@ -150,6 +159,9 @@ SDL_AppResult EditorApp::HandleEvent(const SDL_Event& event)
         }
         if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) m_ctx.ReleasePieMouse();
     }
+
+    // 탐색기에서 파일을 에디터로 끌어다 놓기 → 가져오기
+    if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) m_ctx.pendingDroppedFiles.push_back(event.drop.data);
 
     if (event.type == SDL_EVENT_QUIT ||
         (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(m_window)))
@@ -280,6 +292,8 @@ void EditorApp::DrawMainMenu()
         ImGui::MenuItem(kHierarchyWindow, nullptr, &m_panels.hierarchy);
         ImGui::MenuItem(kDetailsWindow, nullptr, &m_panels.details);
         ImGui::MenuItem(kOutputLogWindow, nullptr, &m_panels.outputLog);
+        ImGui::MenuItem(kContentBrowserWindow, nullptr, &m_panels.contentBrowser);
+        ImGui::MenuItem(kEnsembleWindow, nullptr, &m_ctx.showEnsembleEditor);
         ImGui::Separator();
         if (ImGui::MenuItem("레이아웃 초기화")) m_resetLayout = true;
         ImGui::EndMenu();
@@ -368,12 +382,14 @@ void EditorApp::BuildDefaultLayout(unsigned int dockspaceId)
     ImGuiID center = dockspaceId;
     const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.25f, nullptr, &center);
     const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.22f, nullptr, &center);
-    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.24f, nullptr, &center);
+    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, nullptr, &center);
 
     ImGui::DockBuilderDockWindow(kViewportWindow, center);
     ImGui::DockBuilderDockWindow(kHierarchyWindow, left);
     ImGui::DockBuilderDockWindow(kDetailsWindow, right);
+    ImGui::DockBuilderDockWindow(kContentBrowserWindow, bottom);
     ImGui::DockBuilderDockWindow(kOutputLogWindow, bottom);
+    ImGui::DockBuilderDockWindow(kEnsembleWindow, bottom);
     ImGui::DockBuilderFinish(dockspaceId);
 }
 
@@ -397,8 +413,11 @@ void EditorApp::FocusSelected()
     GameObject* o = m_ctx.Selected();
     if (!o) return;
     Vec3 mn, mx;
-    if (auto* mr = o->GetComponent<MeshRenderer>()) {
-        mr->LocalBounds(mn, mx);
+    MeshRenderer* mr = o->GetComponent<MeshRenderer>();
+    ModelRenderer* md = o->GetComponent<ModelRenderer>();
+    if (mr || (md && md->mesh.IsSet())) {
+        if (mr) mr->LocalBounds(mn, mx);
+        else md->LocalBounds(mn, mx);
         const Mat4 m = o->WorldMatrix();
         Vec3 wmn{ 1e30f, 1e30f, 1e30f }, wmx{ -1e30f, -1e30f, -1e30f };
         for (int i = 0; i < 8; ++i) {
@@ -435,6 +454,10 @@ void EditorApp::BuildEditorLines()
         if (auto* mr = sel->GetComponent<MeshRenderer>()) {
             Vec3 mn, mx;
             mr->LocalBounds(mn, mx);
+            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true);
+        } else if (auto* md = sel->GetComponent<ModelRenderer>(); md && md->mesh.IsSet()) {
+            Vec3 mn, mx;
+            md->LocalBounds(mn, mx);
             m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true);
         } else {
             const Vec3 p = sel->WorldPosition();
@@ -478,6 +501,11 @@ SDL_AppResult EditorApp::Tick()
     m_lastTicks = now;
 
     m_ctx.PollDialogResult();
+    m_mcp.Poll(*this, m_ctx);
+    if (!m_ctx.pendingDroppedFiles.empty()) {
+        ImportFiles(m_ctx, m_ctx.pendingDroppedFiles, true);
+        m_ctx.pendingDroppedFiles.clear();
+    }
     m_ctx.PollExternalProcesses();
     if (m_autoPlay && m_frameCount == 2) m_ctx.StartPIE();
     if (!m_autoLaunch.empty() && m_frameCount == 2)
@@ -485,6 +513,9 @@ SDL_AppResult EditorApp::Tick()
 
     // 게임 진행 (PIE). UI 보다 먼저 돌려 이번 프레임 Details 가 최신 값을 보이게
     m_ctx.TickPlay(dt);
+    // 에디터 미리보기 (애니메이터·파티클 previewInEditor, 앙상블 편집기 이펙트)
+    if (!m_ctx.IsPlayingInEditor()) m_ctx.EditorWorld().TickEditor(dt);
+    Audio::Update();
 
     if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) {
         SDL_Delay(10);
@@ -511,6 +542,8 @@ SDL_AppResult EditorApp::Tick()
     if (m_panels.hierarchy) DrawHierarchyPanel(&m_panels.hierarchy, m_ctx);
     if (m_panels.details) DrawDetailsPanel(&m_panels.details, m_ctx);
     if (m_panels.outputLog) DrawOutputLogPanel(&m_panels.outputLog);
+    if (m_panels.contentBrowser) DrawContentBrowserPanel(&m_panels.contentBrowser, m_ctx, m_window);
+    DrawEnsembleEditor(&m_ctx.showEnsembleEditor, m_ctx);
     DrawControlsHelp();
     DrawUnsavedChangesModal();
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
@@ -571,6 +604,7 @@ SDL_AppResult EditorApp::Tick()
 
 void EditorApp::Shutdown()
 {
+    m_mcp.Stop();
     m_ctx.StopAll();
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
@@ -586,6 +620,138 @@ void EditorApp::Shutdown()
     if (m_window) SDL_DestroyWindow(m_window);
     m_window = nullptr;
     EditorLog::Uninstall();
+}
+
+} // namespace ce::editor
+
+namespace ce::editor {
+
+bool EditorApp::CaptureViewport(const std::string& pngPath)
+{
+    SDL_GPUTexture* tex = m_viewport.Texture();
+    const uint32_t w = m_viewport.Width(), h = m_viewport.Height();
+    if (!tex || !w || !h) return false;
+    SDL_GPUDevice* dev = m_gpu.Device();
+    SDL_GPUTransferBufferCreateInfo ti{};
+    ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    ti.size = w * h * 4;
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev, &ti);
+    if (!tb) return false;
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion region{};
+    region.texture = tex;
+    region.w = w;
+    region.h = h;
+    region.d = 1;
+    SDL_GPUTextureTransferInfo dst{};
+    dst.transfer_buffer = tb;
+    dst.pixels_per_row = w;
+    dst.rows_per_layer = h;
+    SDL_DownloadFromGPUTexture(copy, &region, &dst);
+    SDL_EndGPUCopyPass(copy);
+    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    bool ok = false;
+    if (fence) {
+        SDL_WaitForGPUFences(dev, true, &fence, 1);
+        SDL_ReleaseGPUFence(dev, fence);
+        if (void* pixels = SDL_MapGPUTransferBuffer(dev, tb, false)) {
+            // R8G8B8A8 바이트 순서 = SDL_PIXELFORMAT_ABGR8888 (리틀 엔디언)
+            if (SDL_Surface* s = SDL_CreateSurfaceFrom(static_cast<int>(w), static_cast<int>(h), SDL_PIXELFORMAT_ABGR8888, pixels, static_cast<int>(w * 4))) {
+                const std::string dir = pngPath.substr(0, pngPath.find_last_of("/\\"));
+                if (!dir.empty()) SDL_CreateDirectory(dir.c_str());
+                ok = SDL_SavePNG(s, pngPath.c_str());
+                SDL_DestroySurface(s);
+            }
+            SDL_UnmapGPUTransferBuffer(dev, tb);
+        }
+    }
+    SDL_ReleaseGPUTransferBuffer(dev, tb);
+    if (ok) CE_LOG_INFO("뷰포트 캡처: %s (%ux%u)", pngPath.c_str(), w, h);
+    return ok;
+}
+
+} // namespace ce::editor
+
+// ─── 소스 컨트롤(P4) 체크아웃 · 에디터 창 캡처 ───────────────────────────────
+
+#include "JsonUtil.h"
+
+namespace ce::editor {
+
+namespace {
+// 저장하려는 파일이 읽기 전용이면 p4 edit 로 체크아웃 (UE 소스 컨트롤 연동 대응).
+// p4 가 없거나 실패하면 읽기 전용 속성만 풀고 경고 (나중에 p4 reconcile 로 정리)
+bool P4Checkout(const std::string& path)
+{
+    std::string native = path;
+    for (char& c : native)
+        if (c == '/') c = '\\';
+    const char* args[] = { "p4", "edit", native.c_str(), nullptr };
+    if (SDL_Process* p = SDL_CreateProcess(args, true)) {
+        int code = -1;
+        SDL_WaitProcess(p, true, &code);
+        SDL_DestroyProcess(p);
+        if (SDL_IOStream* probe = SDL_IOFromFile(path.c_str(), "r+b")) {
+            SDL_CloseIO(probe);
+            CE_LOG_INFO("p4 edit: %s", path.c_str());
+            return true;
+        }
+    }
+#ifdef _WIN32
+    const int n = MultiByteToWideChar(CP_UTF8, 0, native.c_str(), -1, nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, native.c_str(), -1, w.data(), n);
+    const DWORD attr = GetFileAttributesW(w.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && SetFileAttributesW(w.c_str(), attr & ~FILE_ATTRIBUTE_READONLY)) {
+        CE_LOG_WARN("p4 체크아웃 실패 → 읽기 전용만 해제했습니다 (나중에 p4 reconcile): %s", path.c_str());
+        return true;
+    }
+#endif
+    return false;
+}
+} // namespace
+
+void InstallSourceControlHook() { ce::detail::SetCheckoutHook(P4Checkout); }
+
+bool EditorApp::CaptureEditorWindow(const std::string& pngPath)
+{
+#ifdef _WIN32
+    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(m_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return false;
+    RECT r{};
+    GetWindowRect(hwnd, &r);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return false;
+    // 화면 DC 에서 복사 (D3D12 플립 모델 스왑체인은 창 DC 로는 검게 나오므로) — 창이 가려져 있으면 가린 창이 찍힌다
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(mem, dib);
+    BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY);
+    bool ok = false;
+    if (SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_XRGB8888, bits, w * 4)) {
+        const std::string dir = pngPath.substr(0, pngPath.find_last_of("/\\"));
+        if (!dir.empty()) SDL_CreateDirectory(dir.c_str());
+        ok = SDL_SavePNG(s, pngPath.c_str());
+        SDL_DestroySurface(s);
+    }
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return ok;
+#else
+    (void)pngPath;
+    return false;
+#endif
 }
 
 } // namespace ce::editor

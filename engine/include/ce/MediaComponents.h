@@ -1,0 +1,131 @@
+#pragma once
+#include <memory>
+#include <vector>
+
+#include "ce/Asset.h"
+#include "ce/Audio.h"
+#include "ce/GameObject.h"
+
+// 애셋을 쓰는 컴포넌트: 모델(FBX 메시) 렌더, 스켈레탈 애니메이션, 파티클 이펙트, 사운드
+
+namespace ce {
+
+// 메시 애셋을 그린다 (Unity SkinnedMeshRenderer / UE SkeletalMeshComponent 대응).
+// 메시가 스켈레톤을 가지면 같은 오브젝트의 Animator 가 만든 포즈로 스키닝, Animator 가 없으면 바인드 포즈.
+class ModelRenderer : public Component
+{
+    CE_CLASS(ModelRenderer, Component)
+public:
+    AssetRef mesh;
+    Color    tint{ 1, 1, 1, 1 };   // 재질 색에 곱한다
+    bool     showBones = false;    // 에디터 보조선으로 뼈 표시
+
+    std::shared_ptr<MeshAsset>     Mesh() const;
+    std::shared_ptr<SkeletonAsset> Skeleton() const;
+    // 렌더러용 스키닝 행렬 (뼈 수만큼). 정적 메시면 비어 있음
+    const std::vector<Mat4>& SkinMatrices();
+    // Animator 가 계산한 모델 공간 뼈 행렬을 넣는다
+    void SetPose(const std::vector<Mat4>& modelBones);
+    void LocalBounds(Vec3& mn, Vec3& mx) const;
+    void DrawGizmos(DebugLines& lines, bool selected) const override;
+
+private:
+    void EnsureBindPose();
+    std::vector<Mat4> m_skin;
+    std::vector<Mat4> m_modelBones;
+    std::string       m_poseMeshGuid; // 포즈가 계산된 메시 (메시가 바뀌면 바인드 포즈로 다시)
+};
+
+// 애니메이션 재생기 (UE AnimSingleNode / Unity Animation 대응). 같은 오브젝트의 ModelRenderer 에 포즈를 넣는다.
+// 클립은 뼈 "이름"으로 대응하므로 같은 스켈레톤(또는 같은 뼈 이름)을 쓰는 모든 메시에 재생된다.
+class Animator : public Component
+{
+    CE_CLASS(Animator, Component)
+public:
+    AssetRef clip;
+    bool     playOnStart = true;
+    bool     loop = true;
+    float    speed = 1.0f;
+    bool     previewInEditor = false; // 에디터에서도 재생해 보기
+
+    // 코드·앙상블에서 재생. blendTime 동안 이전 동작에서 부드럽게 넘어간다
+    void  Play(const AssetRef& clipRef, bool loopClip, float blendTime = 0.15f, float playSpeed = 1.0f);
+    void  Stop();
+    bool  IsPlaying() const { return m_playing; }
+    float CurrentTime() const { return m_time; }
+    // 지정 시간의 포즈를 바로 적용 (앙상블 미리보기 스크럽)
+    void  SetTime(float t);
+
+    void BeginPlay() override;
+    void Tick(float dt) override;
+    void EditorTick(float dt) override;
+
+private:
+    void Advance(float dt);
+    void Evaluate();
+
+    struct ClipState
+    {
+        std::shared_ptr<AnimClipAsset> clip;
+        std::vector<int>               boneMap;
+        std::string                    skeletonGuid;
+        float                          time = 0.0f;
+        bool                           loop = true;
+        float                          speed = 1.0f;
+    };
+    bool PrepareState(ClipState& s, const SkeletonAsset& skel);
+
+    ClipState              m_current;
+    ClipState              m_previous;     // 블렌드 아웃 중인 이전 동작
+    float                  m_blend = 1.0f; // 0 → 1
+    float                  m_blendTime = 0.0f;
+    float                  m_time = 0.0f;
+    bool                   m_playing = false;
+    bool                   m_editorStarted = false;
+    std::vector<Transform> m_local, m_prevLocal;
+    std::vector<Mat4>      m_model;
+};
+
+// 이펙트 애셋 재생 (Unity ParticleSystem / UE Niagara 컴포넌트 대응)
+class ParticleSystemComponent : public Component
+{
+    CE_CLASS(ParticleSystemComponent, Component)
+public:
+    AssetRef effect;
+    bool     playOnStart = true;
+    bool     previewInEditor = true;
+    Vec3     offset{ 0, 0, 0 };
+
+    void Play();
+    void Stop(bool clear);
+    void BeginPlay() override;
+    void EndPlay() override;
+    void EditorTick(float dt) override;
+    void DrawGizmos(DebugLines& lines, bool selected) const override;
+
+private:
+    uint32_t    m_instance = 0;
+    std::string m_effectGuid; // 미리보기 중인 이펙트 (바뀌면 다시 시작)
+};
+
+// 사운드 재생 (Unity AudioSource 대응)
+class AudioSource : public Component
+{
+    CE_CLASS(AudioSource, Component)
+public:
+    AssetRef sound;
+    bool     playOnStart = true;
+    bool     loop = false;
+    float    volume = 1.0f;
+
+    void Play();
+    void Stop();
+    void BeginPlay() override;
+    void EndPlay() override;
+    void DrawGizmos(DebugLines& lines, bool selected) const override;
+
+private:
+    Audio::VoiceId m_voice = 0;
+};
+
+} // namespace ce

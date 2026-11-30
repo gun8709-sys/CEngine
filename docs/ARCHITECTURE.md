@@ -56,3 +56,34 @@ PIE 단축키: Alt+P 시작, Esc 정지, Shift+F1 마우스 놓기, Pause 일시
 - `ce_editor --frames N --autoplay` / `--autolaunch standalone|pip|tray` / `--scene 경로` / `--reset-layout`
 - `ce_game --frames N --scene 경로`
 - `tools/test/editor_shots.ps1` : 에디터 화면·선택·PIE 이동 캡처 (build/shots)
+
+## 애셋 (2차)
+`content/` 아래 파일, 모두 GUID 로 참조 (`AssetRef`). `AssetManager` 가 목록·로드 캐시·저장 담당.
+
+| 확장자 | 클래스 | 만드는 방법 | 비고 |
+|---|---|---|---|
+| `.mesh` | MeshAsset | FBX 가져오기 | 서브메시(재질 색), 스키닝이면 스켈레톤 참조 + 뼈별 역바인드 |
+| `.skeleton` | SkeletonAsset | FBX 가져오기 | **공유**: 같은 뼈 이름 구조의 FBX 는 기존 스켈레톤을 자동 재사용 (또는 직접 지정) |
+| `.anim` | AnimClipAsset | FBX 가져오기 (애니메이션 스택마다) | 뼈 **이름**으로 대응 → 같은 스켈레톤의 모든 메시에 재생 |
+| `.sound` | SoundAsset | WAV 가져오기 | 원본 WAV 를 옆에 복사, 볼륨·피치·반복 |
+| `.effect` | EffectAsset | 콘텐츠 브라우저 + 새로 만들기 | CPU 파티클: 방출 모양·수명·속도·중력·크기/색 변화, 반투명/더하기 |
+| `.ensemble` | EnsembleAsset | 콘텐츠 브라우저 + 새로 만들기 | 트랙(애니메이션/이펙트/사운드/이벤트) × 태스크 타임라인 |
+
+FBX 는 ufbx(MIT)로 읽는다 — `UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY` 로 Y-up·미터에 맞추고, 정점은 바인드 월드 공간에 저장.
+저장 시 파일이 읽기 전용(P4 제출 상태)이면 에디터가 `p4 edit` 로 자동 체크아웃한다.
+
+컴포넌트: ModelRenderer(메시, GPU 스키닝 최대 128뼈), Animator(클립 재생·크로스페이드·에디터 미리보기),
+ParticleSystem, AudioSource, EnsemblePlayer.
+
+### 앙상블
+`EnsembleTask` 파생 리플렉션 클래스가 태스크 종류다 (PlayAnimation / SpawnEffect / PlaySound / LogEvent).
+새 종류는 클래스 하나 + `RegisterEngineTypes` 등록이면 편집기 메뉴·속성 편집·저장·MCP 에 자동으로 나타난다 (`Ensemble.h` 주석 참고).
+편집기: 트랙 빈 곳 우클릭 → 태스크 추가, 막대 끌기 → 이동, 오른쪽 끝 → 길이, 애셋을 트랙에 끌어다 놓기, 눈금자 끌기 → 스크럽,
+선택 오브젝트로 즉시 미리보기 (애니메이션·이펙트·사운드).
+
+## MCP
+`docs/MCP.md` 참고 — 에디터 내장 HTTP MCP 서버(35개 도구) + stdio 브리지(`ce_mcp_bridge`).
+
+## 테스트 애셋
+`tools/blender/make_test_character.py` (Blender 로 직접 생성: Bot / BotHeavy / Bot_Dance FBX),
+`tools/test/make_test_sound.ps1` (효과음 합성) — 외부 저작물 없음.

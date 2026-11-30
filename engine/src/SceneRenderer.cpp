@@ -1,10 +1,14 @@
 #include "ce/SceneRenderer.h"
+#include "ce/Asset.h"
 #include "ce/Components.h"
+#include "ce/MediaComponents.h"
 #include "ce/GpuContext.h"
 #include "ce/Log.h"
 #include "ce/World.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -95,6 +99,8 @@ void BuildGrid(std::vector<LineVertex>& v, int half)
         v.push_back({ f, kY, e, cz.r, cz.g, cz.b, cz.a });
     }
 }
+
+constexpr uint32_t kMaxBones = 128; // skinned.vert.hlsl 의 uBones 크기와 같아야 함
 
 struct ObjectUniforms { float mvp[16]; float model[16]; float normal[16]; };
 struct MaterialUniforms { float color[4]; float lightDir[4]; float lightColor[4]; float ambient[4]; float eye[4]; };
@@ -215,6 +221,10 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat colorFormat)
     m_meshPipeline = CreateMeshPipeline(colorFormat);
     m_linePipeline = CreateLinePipeline(colorFormat, true);
     m_overlayLinePipeline = CreateLinePipeline(colorFormat, false);
+    m_skinnedPipeline = CreateSkinnedPipeline(colorFormat);
+    m_particleAlpha = CreateParticlePipeline(colorFormat, false);
+    m_particleAdd = CreateParticlePipeline(colorFormat, true);
+    if (!m_skinnedPipeline || !m_particleAlpha || !m_particleAdd) return false;
     if (!m_meshPipeline || !m_linePipeline || !m_overlayLinePipeline) return false;
 
     // 기본 도형 메시 (MeshShape 순서)
@@ -249,6 +259,20 @@ void SceneRenderer::Shutdown()
     m_lineTransfer = nullptr;
     m_meshPipeline = m_linePipeline = m_overlayLinePipeline = nullptr;
     m_lineCapacity = 0;
+    for (auto& [k, gm] : m_meshes) {
+        if (gm.vb) SDL_ReleaseGPUBuffer(d, gm.vb);
+        if (gm.ib) SDL_ReleaseGPUBuffer(d, gm.ib);
+    }
+    m_meshes.clear();
+    if (m_particleBuffer) SDL_ReleaseGPUBuffer(d, m_particleBuffer);
+    if (m_particleTransfer) SDL_ReleaseGPUTransferBuffer(d, m_particleTransfer);
+    if (m_skinnedPipeline) SDL_ReleaseGPUGraphicsPipeline(d, m_skinnedPipeline);
+    if (m_particleAlpha) SDL_ReleaseGPUGraphicsPipeline(d, m_particleAlpha);
+    if (m_particleAdd) SDL_ReleaseGPUGraphicsPipeline(d, m_particleAdd);
+    m_particleBuffer = nullptr;
+    m_particleTransfer = nullptr;
+    m_skinnedPipeline = m_particleAlpha = m_particleAdd = nullptr;
+    m_particleCapacity = 0;
 }
 
 SDL_GPUTexture* SceneRenderer::CreateDepthTexture(uint32_t width, uint32_t height) const
@@ -307,6 +331,18 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
 {
     if (!color || !depthTex || !m_meshBuffer) return;
     if (options.lines) UploadLines(cmd, *options.lines);
+    BuildAndUploadParticles(cmd, world, camera);
+    // FBX 모델 목록 (GPU 버퍼가 없으면 렌더 패스 전에 만든다)
+    std::vector<std::pair<ModelRenderer*, GpuMesh*>> models;
+    world.ForEach([&](GameObject& o) {
+        if (!o.active) return false;
+        for (const auto& c : o.Components())
+            if (c->enabled && c->IsA<ModelRenderer>()) {
+                auto* mr = static_cast<ModelRenderer*>(c.get());
+                if (GpuMesh* gm = GetGpuMesh(mr->Mesh())) models.emplace_back(mr, gm);
+            }
+        return true;
+    });
 
     const Mat4 viewProj = camera.ViewProjMatrix(aspect);
 
@@ -379,6 +415,38 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         return true;
     });
 
+    // 1-2) FBX 모델 (스키닝 파이프라인, 정적 메시는 뼈 0 = 단위 행렬)
+    for (auto& [model, gm] : models) {
+        SDL_GPUBufferBinding vb{ gm->vb, 0 };
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        SDL_GPUBufferBinding ib{ gm->ib, 0 };
+        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+        SDL_BindGPUGraphicsPipeline(pass, m_skinnedPipeline);
+        auto mesh = gm->source.lock();
+        if (!mesh) continue;
+        const Mat4 modelWorld = model->Owner()->WorldMatrix();
+        ObjectUniforms ou;
+        std::memcpy(ou.mvp, (viewProj * modelWorld).m, sizeof(ou.mvp));
+        std::memcpy(ou.model, modelWorld.m, sizeof(ou.model));
+        std::memcpy(ou.normal, NormalMatrix(modelWorld).m, sizeof(ou.normal));
+        SDL_PushGPUVertexUniformData(cmd, 0, &ou, sizeof(ou));
+        const std::vector<Mat4>& skin = model->SkinMatrices();
+        static Mat4 s_bones[kMaxBones];
+        uint32_t boneCount = 1;
+        s_bones[0] = Mat4::Identity();
+        if (mesh->IsSkinned() && !skin.empty()) {
+            boneCount = static_cast<uint32_t>(std::min<size_t>(skin.size(), kMaxBones));
+            std::memcpy(s_bones, skin.data(), boneCount * sizeof(Mat4));
+        }
+        SDL_PushGPUVertexUniformData(cmd, 1, s_bones, kMaxBones * sizeof(Mat4));
+        for (const SubMesh& sm : mesh->submeshes) {
+            const Color c{ sm.color.r * model->tint.r, sm.color.g * model->tint.g, sm.color.b * model->tint.b, sm.color.a * model->tint.a };
+            std::memcpy(mat.color, c.Data(), sizeof(mat.color));
+            SDL_PushGPUFragmentUniformData(cmd, 0, &mat, sizeof(mat));
+            SDL_DrawGPUIndexedPrimitives(pass, sm.indexCount, 1, sm.indexStart, 0, 0);
+        }
+    }
+
     // 2) 격자·보조선 (같은 viewProj)
     SDL_PushGPUVertexUniformData(cmd, 0, viewProj.m, sizeof(viewProj.m));
     if (options.drawGrid && m_gridVertexCount) {
@@ -387,21 +455,219 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         SDL_BindGPUGraphicsPipeline(pass, m_linePipeline);
         SDL_DrawGPUPrimitives(pass, m_gridVertexCount, 1, 0, 0);
     }
-    if (options.lines && m_lineBuffer && !options.lines->Empty()) {
-        const uint32_t nDepth = static_cast<uint32_t>(options.lines->depthTested.size());
-        const uint32_t nOver = static_cast<uint32_t>(options.lines->overlay.size());
+    const uint32_t nDepth = options.lines ? static_cast<uint32_t>(options.lines->depthTested.size()) : 0;
+    const uint32_t nOver = options.lines ? static_cast<uint32_t>(options.lines->overlay.size()) : 0;
+    if (nDepth && m_lineBuffer) {
         SDL_GPUBufferBinding vb{ m_lineBuffer, 0 };
         SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-        if (nDepth) {
-            SDL_BindGPUGraphicsPipeline(pass, m_linePipeline);
-            SDL_DrawGPUPrimitives(pass, nDepth, 1, 0, 0);
+        SDL_BindGPUGraphicsPipeline(pass, m_linePipeline);
+        SDL_DrawGPUPrimitives(pass, nDepth, 1, 0, 0);
+    }
+
+    // 3) 파티클 (깊이 테스트, 깊이 쓰기 없음) — 반투명 먼저, 더하기 나중
+    if ((m_particleAlphaCount || m_particleAddCount) && m_particleBuffer) {
+        SDL_GPUBufferBinding vb{ m_particleBuffer, 0 };
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        if (m_particleAlphaCount) {
+            SDL_BindGPUGraphicsPipeline(pass, m_particleAlpha);
+            SDL_DrawGPUPrimitives(pass, m_particleAlphaCount, 1, 0, 0);
         }
-        if (nOver) {
-            SDL_BindGPUGraphicsPipeline(pass, m_overlayLinePipeline);
-            SDL_DrawGPUPrimitives(pass, nOver, 1, nDepth, 0);
+        if (m_particleAddCount) {
+            SDL_BindGPUGraphicsPipeline(pass, m_particleAdd);
+            SDL_DrawGPUPrimitives(pass, m_particleAddCount, 1, m_particleAlphaCount, 0);
         }
     }
+
+    // 4) 항상 위 보조선 (선택 외곽선)
+    if (nOver && m_lineBuffer) {
+        SDL_GPUBufferBinding vb{ m_lineBuffer, 0 };
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        SDL_BindGPUGraphicsPipeline(pass, m_overlayLinePipeline);
+        SDL_DrawGPUPrimitives(pass, nOver, 1, nDepth, 0);
+    }
     SDL_EndGPURenderPass(pass);
+}
+
+// ─── FBX 모델 GPU 버퍼 ──────────────────────────────────────────────────────
+
+SceneRenderer::GpuMesh* SceneRenderer::GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh)
+{
+    if (!mesh || mesh->vertices.empty() || mesh->indices.empty()) return nullptr;
+    auto it = m_meshes.find(mesh.get());
+    if (it != m_meshes.end()) {
+        if (!it->second.source.expired()) return &it->second;
+        // 같은 주소에 새 애셋이 들어온 경우 (재임포트) — 이전 버퍼 해제
+        SDL_ReleaseGPUBuffer(m_gpu->Device(), it->second.vb);
+        SDL_ReleaseGPUBuffer(m_gpu->Device(), it->second.ib);
+        m_meshes.erase(it);
+    }
+    GpuMesh gm;
+    gm.source = mesh;
+    gm.vb = m_gpu->CreateBufferWithData(SDL_GPU_BUFFERUSAGE_VERTEX, mesh->vertices.data(),
+                                        static_cast<uint32_t>(mesh->vertices.size() * sizeof(SkinnedVertex)));
+    gm.ib = m_gpu->CreateBufferWithData(SDL_GPU_BUFFERUSAGE_INDEX, mesh->indices.data(),
+                                        static_cast<uint32_t>(mesh->indices.size() * sizeof(uint32_t)));
+    if (!gm.vb || !gm.ib) return nullptr;
+    return &(m_meshes[mesh.get()] = gm);
+}
+
+// ─── 파티클 ─────────────────────────────────────────────────────────────────
+
+namespace {
+struct ParticleVertex { float x, y, z; float u, v; float r, g, b, a; };
+} // namespace
+
+void SceneRenderer::BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera)
+{
+    m_particleAlphaCount = m_particleAddCount = 0;
+    const auto& instances = world.Effects().Instances();
+    if (instances.empty()) return;
+    static std::vector<ParticleVertex> alphaVerts, addVerts;
+    alphaVerts.clear();
+    addVerts.clear();
+    float rr[3];
+    camera.Right(rr);
+    const Vec3 right{ rr[0], rr[1], rr[2] };
+    const Vec3 up = Cross(right, camera.ForwardVec());
+    for (const auto& inst : instances) {
+        if (!inst->asset) continue;
+        const EffectAsset& a = *inst->asset;
+        auto& out = a.blend == ParticleBlend::Additive ? addVerts : alphaVerts;
+        for (const Particle& p : inst->particles) {
+            const float t = std::clamp(p.age / p.life, 0.0f, 1.0f);
+            const float size = (a.sizeStart + (a.sizeEnd - a.sizeStart) * t) * 0.5f;
+            const Color c{ a.colorStart.r + (a.colorEnd.r - a.colorStart.r) * t, a.colorStart.g + (a.colorEnd.g - a.colorStart.g) * t,
+                           a.colorStart.b + (a.colorEnd.b - a.colorStart.b) * t, a.colorStart.a + (a.colorEnd.a - a.colorStart.a) * t };
+            const float cs = std::cos(p.rot) * size, sn = std::sin(p.rot) * size;
+            const Vec3 ax = right * cs + up * sn, ay = up * cs - right * sn;
+            const Vec3 q[4] = { p.pos - ax - ay, p.pos + ax - ay, p.pos + ax + ay, p.pos - ax + ay };
+            const float uv[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
+            const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+            for (int k : idx) out.push_back({ q[k].x, q[k].y, q[k].z, uv[k][0], uv[k][1], c.r, c.g, c.b, c.a });
+        }
+    }
+    const uint32_t total = static_cast<uint32_t>(alphaVerts.size() + addVerts.size());
+    if (total == 0) return;
+    SDL_GPUDevice* d = m_gpu->Device();
+    if (total > m_particleCapacity) {
+        if (m_particleBuffer) SDL_ReleaseGPUBuffer(d, m_particleBuffer);
+        if (m_particleTransfer) SDL_ReleaseGPUTransferBuffer(d, m_particleTransfer);
+        m_particleCapacity = total + total / 2 + 1024;
+        SDL_GPUBufferCreateInfo bi{};
+        bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        bi.size = m_particleCapacity * sizeof(ParticleVertex);
+        m_particleBuffer = SDL_CreateGPUBuffer(d, &bi);
+        SDL_GPUTransferBufferCreateInfo ti{};
+        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        ti.size = bi.size;
+        m_particleTransfer = SDL_CreateGPUTransferBuffer(d, &ti);
+    }
+    if (!m_particleBuffer || !m_particleTransfer) return;
+    auto* dst = static_cast<ParticleVertex*>(SDL_MapGPUTransferBuffer(d, m_particleTransfer, true));
+    if (!dst) return;
+    std::memcpy(dst, alphaVerts.data(), alphaVerts.size() * sizeof(ParticleVertex));
+    std::memcpy(dst + alphaVerts.size(), addVerts.data(), addVerts.size() * sizeof(ParticleVertex));
+    SDL_UnmapGPUTransferBuffer(d, m_particleTransfer);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src{ m_particleTransfer, 0 };
+    SDL_GPUBufferRegion region{ m_particleBuffer, 0, static_cast<Uint32>(total * sizeof(ParticleVertex)) };
+    SDL_UploadToGPUBuffer(copy, &src, &region, true);
+    SDL_EndGPUCopyPass(copy);
+    m_particleAlphaCount = static_cast<uint32_t>(alphaVerts.size());
+    m_particleAddCount = static_cast<uint32_t>(addVerts.size());
+}
+
+SDL_GPUGraphicsPipeline* SceneRenderer::CreateSkinnedPipeline(SDL_GPUTextureFormat colorFormat)
+{
+    SDL_GPUShader* vs = m_gpu->LoadShader({ "skinned.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 2 });
+    SDL_GPUShader* fs = m_gpu->LoadShader({ "mesh.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 1 });
+    if (!vs || !fs) {
+        if (vs) SDL_ReleaseGPUShader(m_gpu->Device(), vs);
+        if (fs) SDL_ReleaseGPUShader(m_gpu->Device(), fs);
+        return nullptr;
+    }
+    SDL_GPUVertexBufferDescription vb{};
+    vb.pitch = sizeof(SkinnedVertex);
+    vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    SDL_GPUVertexAttribute attrs[5]{};
+    attrs[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(SkinnedVertex, pos) };
+    attrs[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(SkinnedVertex, normal) };
+    attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(SkinnedVertex, uv) };
+    attrs[3] = { 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4, offsetof(SkinnedVertex, bones) };
+    attrs[4] = { 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(SkinnedVertex, weights) };
+    SDL_GPUColorTargetDescription ct{};
+    ct.format = colorFormat;
+    SDL_GPUGraphicsPipelineCreateInfo pi{};
+    pi.vertex_shader = vs;
+    pi.fragment_shader = fs;
+    pi.vertex_input_state.vertex_buffer_descriptions = &vb;
+    pi.vertex_input_state.num_vertex_buffers = 1;
+    pi.vertex_input_state.vertex_attributes = attrs;
+    pi.vertex_input_state.num_vertex_attributes = 5;
+    pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pi.depth_stencil_state.enable_depth_test = true;
+    pi.depth_stencil_state.enable_depth_write = true;
+    pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+    pi.target_info.color_target_descriptions = &ct;
+    pi.target_info.num_color_targets = 1;
+    pi.target_info.has_depth_stencil_target = true;
+    pi.target_info.depth_stencil_format = m_depthFormat;
+    SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(m_gpu->Device(), &pi);
+    SDL_ReleaseGPUShader(m_gpu->Device(), vs);
+    SDL_ReleaseGPUShader(m_gpu->Device(), fs);
+    if (!p) CE_LOG_ERROR("스키닝 파이프라인 생성 실패: %s", SDL_GetError());
+    return p;
+}
+
+SDL_GPUGraphicsPipeline* SceneRenderer::CreateParticlePipeline(SDL_GPUTextureFormat colorFormat, bool additive)
+{
+    SDL_GPUShader* vs = m_gpu->LoadShader({ "particle.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 1 });
+    SDL_GPUShader* fs = m_gpu->LoadShader({ "particle.frag", SDL_GPU_SHADERSTAGE_FRAGMENT });
+    if (!vs || !fs) {
+        if (vs) SDL_ReleaseGPUShader(m_gpu->Device(), vs);
+        if (fs) SDL_ReleaseGPUShader(m_gpu->Device(), fs);
+        return nullptr;
+    }
+    SDL_GPUVertexBufferDescription vb{};
+    vb.pitch = sizeof(ParticleVertex);
+    vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    SDL_GPUVertexAttribute attrs[3]{};
+    attrs[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0 };
+    attrs[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, sizeof(float) * 3 };
+    attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, sizeof(float) * 5 };
+    SDL_GPUColorTargetDescription ct{};
+    ct.format = colorFormat;
+    ct.blend_state.enable_blend = true;
+    ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    ct.blend_state.dst_color_blendfactor = additive ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    ct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    ct.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    ct.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    ct.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    SDL_GPUGraphicsPipelineCreateInfo pi{};
+    pi.vertex_shader = vs;
+    pi.fragment_shader = fs;
+    pi.vertex_input_state.vertex_buffer_descriptions = &vb;
+    pi.vertex_input_state.num_vertex_buffers = 1;
+    pi.vertex_input_state.vertex_attributes = attrs;
+    pi.vertex_input_state.num_vertex_attributes = 3;
+    pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pi.depth_stencil_state.enable_depth_test = true;
+    pi.depth_stencil_state.enable_depth_write = false;
+    pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+    pi.target_info.color_target_descriptions = &ct;
+    pi.target_info.num_color_targets = 1;
+    pi.target_info.has_depth_stencil_target = true;
+    pi.target_info.depth_stencil_format = m_depthFormat;
+    SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(m_gpu->Device(), &pi);
+    SDL_ReleaseGPUShader(m_gpu->Device(), vs);
+    SDL_ReleaseGPUShader(m_gpu->Device(), fs);
+    if (!p) CE_LOG_ERROR("파티클 파이프라인 생성 실패: %s", SDL_GetError());
+    return p;
 }
 
 } // namespace ce

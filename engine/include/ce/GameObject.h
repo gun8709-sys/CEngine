@@ -28,6 +28,8 @@ public:
     virtual void BeginPlay() {}
     virtual void Tick(float /*dt*/) {}
     virtual void EndPlay() {}
+    // 에디터(플레이 아님)에서 매 프레임 — 애니메이션·이펙트 미리보기용 (Unity ExecuteInEditMode 대응)
+    virtual void EditorTick(float /*dt*/) {}
 
     // 에디터 뷰포트에 보조선 그리기 (Unity OnDrawGizmos 대응). selected = 소유 오브젝트가 선택됨
     virtual void DrawGizmos(DebugLines& /*lines*/, bool /*selected*/) const {}

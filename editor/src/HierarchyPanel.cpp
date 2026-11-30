@@ -1,6 +1,8 @@
 #include "Panels.h"
 #include "EditorContext.h"
 #include "ce/Components.h"
+#include "ce/Ensemble.h"
+#include "ce/MediaComponents.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -55,6 +57,10 @@ bool SubtreeMatches(const GameObject& o, const char* filter)
 const char* TypeLabel(const GameObject& o)
 {
     if (o.GetComponent<FirstPersonController>()) return "플레이어";
+    if (o.GetComponent<EnsemblePlayer>()) return "앙상블";
+    if (o.GetComponent<ModelRenderer>()) return o.GetComponent<Animator>() ? "캐릭터" : "모델";
+    if (o.GetComponent<ParticleSystemComponent>()) return "이펙트";
+    if (o.GetComponent<AudioSource>()) return "사운드";
     if (o.GetComponent<CameraComponent>()) return "카메라";
     if (o.GetComponent<DirectionalLight>()) return "조명";
     if (auto* mr = o.GetComponent<MeshRenderer>()) {

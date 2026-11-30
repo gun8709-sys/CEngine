@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "ce/Camera.h"
+#include "ce/Effects.h"
 #include "ce/GameObject.h"
 
 namespace ce {
@@ -49,6 +50,11 @@ public:
     void Tick(float dt);
     void EndPlay();
     bool IsPlaying() const { return m_playing; }
+    // 에디터 미리보기: 컴포넌트 EditorTick + 이펙트 진행 (플레이 중이 아닐 때 에디터가 매 프레임 호출)
+    void TickEditor(float dt);
+
+    EffectSystem&       Effects() { return m_effects; }
+    const EffectSystem& Effects() const { return m_effects; }
     double TimeSeconds() const { return m_time; }
 
     // 활성 카메라(주 카메라 컴포넌트) 시점. 없으면 false
@@ -69,6 +75,7 @@ private:
     bool   m_ticking = false;
     double m_time = 0.0;
     std::vector<GameObject*> m_pendingDestroy;
+    EffectSystem m_effects;
 };
 
 } // namespace ce

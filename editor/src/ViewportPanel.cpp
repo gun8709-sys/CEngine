@@ -2,7 +2,9 @@
 #include "EditorContext.h"
 #include "EditorViewportClient.h"
 #include "ViewportRenderer.h"
+#include "AssetWidgets.h"
 #include "ce/Components.h"
+#include "ce/MediaComponents.h"
 #include "ce/Log.h"
 
 #include "imgui.h"
@@ -41,6 +43,11 @@ void PickBounds(const GameObject& o, Vec3& mn, Vec3& mx, bool& localSpace)
 {
     if (auto* mr = o.GetComponent<MeshRenderer>(); mr && mr->enabled) {
         mr->LocalBounds(mn, mx);
+        localSpace = true;
+        return;
+    }
+    if (auto* md = o.GetComponent<ModelRenderer>(); md && md->enabled && md->mesh.IsSet()) {
+        md->LocalBounds(mn, mx);
         localSpace = true;
         return;
     }
@@ -257,6 +264,20 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(frame.renderer->Texture())), avail);
     const bool hovered = ImGui::IsItemHovered();
+    // 콘텐츠 브라우저에서 애셋을 끌어다 놓으면 마우스 아래 바닥에 배치
+    {
+        std::string dropGuid;
+        if (AcceptAssetDrop(AssetType::Unknown, dropGuid)) {
+            const ImVec2 mp = ImGui::GetMousePos();
+            const float x = (mp.x - origin.x) / avail.x * 2.0f - 1.0f, y = 1.0f - (mp.y - origin.y) / avail.y * 2.0f;
+            const Mat4 inv = frame.camera.ViewProjMatrix(aspect).Inverse();
+            const Vec3 n0 = inv.TransformPoint({ x, y, 0.0f }), n1 = inv.TransformPoint({ x, y, 1.0f });
+            const Vec3 d = Normalize(n1 - n0);
+            Vec3 at = n0 + d * 8.0f;
+            if (d.y < -1e-3f) at = n0 + d * (-n0.y / d.y);
+            ctx.PlaceAsset(dropGuid, at);
+        }
+    }
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // 에디터 카메라 조작 (PIE 중에는 쉰다)

@@ -1,5 +1,7 @@
 #include "PipApp.h"
 #include "GameApp.h" // LoadSceneFromArgs
+#include "ce/Asset.h"
+#include "ce/Audio.h"
 #include "ce/DemoScene.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
@@ -397,6 +399,8 @@ bool PipApp::Init(int argc, char** argv)
     if (!m_renderer.Init(m_gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)) return false;
     // --scene 이 있으면 그 씬(에디터에서 PIP 로 플레이), 없으면 회전하는 녹색 큐브 데모
     RegisterEngineTypes();
+    AssetManager::Initialize(CE_CONTENT_DIR);
+    Audio::Init();
     LoadSceneFromArgs(m_world, argc, argv, BuildPipDemoWorld);
     Input::SetEnabled(false);
     m_world.BeginPlay();
@@ -784,6 +788,7 @@ SDL_AppResult PipApp::Tick()
 
     // 게임 로직 진행 (PIP 창은 마우스를 창 이동·크기 조절에 쓰므로 게임 입력은 꺼 둔다)
     m_world.Tick(dt);
+    Audio::Update();
 
     if (m_orbit || !m_world.GetActiveCamera(m_camera)) {
         // 원점 주위를 천천히 도는 카메라

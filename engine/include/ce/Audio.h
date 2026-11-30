@@ -1,0 +1,29 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+
+namespace ce {
+
+class SoundAsset;
+
+// 오디오 재생 (SDL3 오디오 스트림을 장치에 묶어 SDL 이 믹싱). 외부 라이브러리 없이 WAV 지원.
+// 목소리(voice) 단위로 재생하고, owner 별로 한꺼번에 멈출 수 있다 (PIE 정지 시 그 월드 소리만 끄기).
+namespace Audio {
+
+using VoiceId = uint32_t;
+
+bool Init();     // 장치 열기 + 사운드 애셋 디코더 등록. 여러 번 불러도 안전
+void Shutdown();
+bool IsAvailable();
+
+VoiceId Play(const std::shared_ptr<SoundAsset>& sound, float volume = 1.0f, bool loop = false, const void* owner = nullptr);
+void    Stop(VoiceId id);
+void    StopOwner(const void* owner);
+void    StopAll();
+bool    IsPlaying(VoiceId id);
+void    SetMasterVolume(float v);
+void    Update(); // 매 프레임: 반복 재생 보충, 끝난 목소리 정리
+int     ActiveVoices();
+
+} // namespace Audio
+} // namespace ce

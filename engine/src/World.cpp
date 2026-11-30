@@ -1,4 +1,5 @@
 #include "ce/World.h"
+#include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/Log.h"
 
@@ -198,6 +199,19 @@ void World::Tick(float dt)
     });
     m_ticking = false;
     FlushDestroyed();
+    m_effects.Update(*this, dt);
+}
+
+void World::TickEditor(float dt)
+{
+    if (m_playing) return;
+    ForEach([&](GameObject& o) {
+        if (!o.active) return false;
+        for (size_t i = 0; i < o.m_components.size(); ++i)
+            if (o.m_components[i]->enabled) o.m_components[i]->EditorTick(dt);
+        return true;
+    });
+    m_effects.Update(*this, dt);
 }
 
 void World::EndPlay()
@@ -205,6 +219,8 @@ void World::EndPlay()
     if (!m_playing) return;
     for (const auto& r : m_roots) EndPlayRecursive(*r);
     m_playing = false;
+    m_effects.Clear();
+    Audio::StopOwner(this); // 이 월드가 낸 소리만 끈다
     CE_LOG_INFO("[%s] EndPlay (%.2f초 플레이)", name.c_str(), m_time);
 }
 

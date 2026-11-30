@@ -27,6 +27,19 @@ FetchContent_Declare(json
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(json)
 
+# --- ufbx (FBX 가져오기: 메시·스켈레톤·애니메이션. MIT / Public Domain) ---
+FetchContent_Declare(ufbx
+    GIT_REPOSITORY https://github.com/ufbx/ufbx.git
+    GIT_TAG        v0.23.1
+    GIT_SHALLOW    TRUE)
+FetchContent_GetProperties(ufbx)
+if(NOT ufbx_POPULATED)
+    FetchContent_Populate(ufbx)
+endif()
+add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
+target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
+set_target_properties(ufbx PROPERTIES FOLDER ThirdParty)
+
 # --- Dear ImGui (docking 브랜치, 에디터 UI) ---
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -69,7 +82,10 @@ set(CE_ENGINE_SHADERS
     ${CMAKE_SOURCE_DIR}/shaders/triangle.vert.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/triangle.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/mesh.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/mesh.frag.hlsl)
+    ${CMAKE_SOURCE_DIR}/shaders/mesh.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/skinned.vert.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/particle.vert.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/particle.frag.hlsl)
 
 ce_add_shaders(${CE_ENGINE_SHADERS})
 
@@ -80,4 +96,5 @@ add_subdirectory(game)
 # 에디터는 데스크톱(Windows) 전용 모듈. 모바일 빌드에서는 제외한다.
 if(NOT ANDROID AND NOT IOS)
     add_subdirectory(editor)
+    add_subdirectory(tools/mcp_bridge)
 endif()

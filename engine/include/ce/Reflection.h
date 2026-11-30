@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "ce/AssetRef.h"
 #include "ce/Math.h"
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -34,7 +35,7 @@ namespace ce {
 
 class Object;
 
-enum class PropertyType { Bool, Int, Float, Vec3, Color, String, Enum };
+enum class PropertyType { Bool, Int, Float, Vec3, Color, String, Enum, Asset };
 
 struct EnumEntry
 {
@@ -53,6 +54,7 @@ struct PropertyInfo
     float        min = 0.0f, max = 0.0f; // min < max 일 때만 범위 제한
     float        speed = 0.05f;          // 드래그 속도
     std::vector<EnumEntry> enumEntries;
+    AssetType    assetType = AssetType::Unknown; // Asset 속성이 받는 애셋 종류
     std::function<void*(Object*)> access; // 객체 → 멤버 주소
 
     template <class T> T& Get(Object* o) const { return *static_cast<T*>(access(o)); }
@@ -63,6 +65,7 @@ struct PropertyInfo
     PropertyInfo& Speed(float s) { speed = s; return *this; }
     PropertyInfo& Category(const char* c) { category = c; return *this; }
     PropertyInfo& Tooltip(const char* t) { tooltip = t; return *this; }
+    PropertyInfo& Accepts(AssetType t) { assetType = t; return *this; }
 };
 
 template <class T> struct PropertyTypeOf;
@@ -72,6 +75,7 @@ template <> struct PropertyTypeOf<float>       { static constexpr PropertyType v
 template <> struct PropertyTypeOf<Vec3>        { static constexpr PropertyType value = PropertyType::Vec3; };
 template <> struct PropertyTypeOf<Color>       { static constexpr PropertyType value = PropertyType::Color; };
 template <> struct PropertyTypeOf<std::string> { static constexpr PropertyType value = PropertyType::String; };
+template <> struct PropertyTypeOf<AssetRef>    { static constexpr PropertyType value = PropertyType::Asset; };
 
 struct TypeInfo
 {

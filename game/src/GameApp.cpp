@@ -1,4 +1,6 @@
 #include "GameApp.h"
+#include "ce/Asset.h"
+#include "ce/Audio.h"
 #include "ce/DemoScene.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
@@ -39,6 +41,8 @@ bool GameApp::Init(int argc, char** argv)
         return false;
     }
     RegisterEngineTypes();
+    AssetManager::Initialize(CE_CONTENT_DIR); // TODO(패키징): 배포 시 실행 파일 옆 content 로
+    Audio::Init();
 
     // --res 는 논리 크기(DPI 배율 적용 전)
     const float dpi = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
@@ -128,6 +132,7 @@ SDL_AppResult GameApp::Tick()
     }
 
     m_world.Tick(dt);
+    Audio::Update();
     Input::EndFrame();
     UpdateTitle(dt);
     if (!m_world.GetActiveCamera(m_camera)) {

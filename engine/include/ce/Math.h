@@ -70,3 +70,32 @@ struct Mat4
 };
 
 } // namespace ce
+
+namespace ce {
+
+// 회전 쿼터니언 (x, y, z, w). 애니메이션 보간용
+struct Quat
+{
+    float x = 0, y = 0, z = 0, w = 1;
+
+    static Quat FromMatrix(const Mat4& m); // 회전 부분(스케일 제거 후)
+    Mat4 ToMatrix() const;
+    Quat operator*(const Quat& o) const;
+};
+
+Quat Nlerp(const Quat& a, const Quat& b, float t); // 짧은 경로 정규화 선형 보간 (프레임 간격이 작아 충분)
+Quat Slerp(const Quat& a, const Quat& b, float t);
+
+// 위치·회전·스케일 (뼈 포즈)
+struct Transform
+{
+    Vec3 t{ 0, 0, 0 };
+    Quat r;
+    Vec3 s{ 1, 1, 1 };
+
+    Mat4 ToMatrix() const;
+    static Transform FromMatrix(const Mat4& m);
+};
+Transform Lerp(const Transform& a, const Transform& b, float t);
+
+} // namespace ce

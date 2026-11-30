@@ -2,21 +2,16 @@
 #include "ce/GameObject.h"
 #include "ce/Log.h"
 #include "ce/World.h"
+#include "JsonUtil.h"
 
 #include <SDL3/SDL.h>
-#include <nlohmann/json.hpp>
 
 #include <cinttypes>
 #include <cstdio>
 
-namespace ce::Serialization {
+// ─── 엔진 내부 JSON 유틸 ─────────────────────────────────────────────────────
 
-using nlohmann::json;
-
-namespace {
-
-constexpr const char* kFormat = "CustomEngine.Scene";
-constexpr int kVersion = 1;
+namespace ce::detail {
 
 json Vec3ToJson(const Vec3& v) { return json::array({ v.x, v.y, v.z }); }
 json ColorToJson(const Color& c) { return json::array({ c.r, c.g, c.b, c.a }); }
@@ -28,21 +23,6 @@ void JsonToFloats(const json& j, float* out, int n)
         if (j[i].is_number()) out[i] = j[i].get<float>();
 }
 
-std::string IdToString(uint64_t id)
-{
-    char buf[32];
-    SDL_snprintf(buf, sizeof(buf), "%016" PRIx64, id);
-    return buf;
-}
-
-uint64_t IdFromJson(const json& j)
-{
-    if (j.is_string()) return SDL_strtoull(j.get<std::string>().c_str(), nullptr, 16);
-    if (j.is_number_unsigned()) return j.get<uint64_t>();
-    return 0;
-}
-
-// 리플렉션 속성 전부 → JSON 객체
 void WriteProperties(const Object& obj, json& out)
 {
     obj.GetType().ForEachProperty([&](const PropertyInfo& p) {
@@ -53,6 +33,7 @@ void WriteProperties(const Object& obj, json& out)
         case PropertyType::Vec3:   out[p.name] = Vec3ToJson(p.Get<Vec3>(&obj)); break;
         case PropertyType::Color:  out[p.name] = ColorToJson(p.Get<Color>(&obj)); break;
         case PropertyType::String: out[p.name] = p.Get<std::string>(&obj); break;
+        case PropertyType::Asset:  out[p.name] = p.Get<AssetRef>(&obj).guid; break;
         case PropertyType::Enum: {
             const int v = p.Get<int>(&obj);
             const char* key = nullptr;
@@ -66,7 +47,6 @@ void WriteProperties(const Object& obj, json& out)
     });
 }
 
-// JSON 객체 → 리플렉션 속성 (없는 키는 기본값 유지 — 새 속성이 생겨도 옛 씬이 열린다)
 void ReadProperties(Object& obj, const json& in)
 {
     obj.GetType().ForEachProperty([&](const PropertyInfo& p) {
@@ -80,6 +60,7 @@ void ReadProperties(Object& obj, const json& in)
         case PropertyType::Vec3:   JsonToFloats(v, p.Get<Vec3>(&obj).Data(), 3); break;
         case PropertyType::Color:  JsonToFloats(v, p.Get<Color>(&obj).Data(), 4); break;
         case PropertyType::String: if (v.is_string()) p.Get<std::string>(&obj) = v.get<std::string>(); break;
+        case PropertyType::Asset:  if (v.is_string()) p.Get<AssetRef>(&obj).guid = v.get<std::string>(); break;
         case PropertyType::Enum:
             if (v.is_number()) p.Get<int>(&obj) = v.get<int>();
             else if (v.is_string())
@@ -88,6 +69,74 @@ void ReadProperties(Object& obj, const json& in)
             break;
         }
     });
+}
+
+namespace {
+bool (*g_checkoutHook)(const std::string&) = nullptr;
+}
+
+void SetCheckoutHook(bool (*hook)(const std::string& path)) { g_checkoutHook = hook; }
+
+void EnsureWritable(const std::string& path)
+{
+    SDL_IOStream* probe = SDL_IOFromFile(path.c_str(), "r+b");
+    if (probe) {
+        SDL_CloseIO(probe);
+        return;
+    }
+    if (!SDL_GetPathInfo(path.c_str(), nullptr)) return; // 새 파일
+    if (g_checkoutHook && g_checkoutHook(path)) return;
+    CE_LOG_WARN("읽기 전용 파일입니다 (체크아웃 필요): %s", path.c_str());
+}
+
+bool WriteTextFile(const std::string& path, const std::string& text)
+{
+    EnsureWritable(path);
+    SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "wb");
+    if (!io) {
+        CE_LOG_ERROR("파일 쓰기 실패 %s: %s", path.c_str(), SDL_GetError());
+        return false;
+    }
+    const bool ok = SDL_WriteIO(io, text.data(), text.size()) == text.size();
+    SDL_CloseIO(io);
+    return ok;
+}
+
+bool ReadTextFile(const std::string& path, std::string& out)
+{
+    size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (!data) return false;
+    out.assign(static_cast<const char*>(data), size);
+    SDL_free(data);
+    return true;
+}
+
+} // namespace ce::detail
+
+// ─── 씬 직렬화 ──────────────────────────────────────────────────────────────
+
+namespace ce::Serialization {
+
+using namespace ce::detail;
+
+namespace {
+
+constexpr const char* kFormat = "CustomEngine.Scene";
+constexpr int kVersion = 1;
+
+std::string IdToString(uint64_t id)
+{
+    char buf[32];
+    SDL_snprintf(buf, sizeof(buf), "%016" PRIx64, id);
+    return buf;
+}
+
+uint64_t IdFromJson(const json& j)
+{
+    if (j.is_string()) return SDL_strtoull(j.get<std::string>().c_str(), nullptr, 16);
+    if (j.is_number_unsigned()) return j.get<uint64_t>();
+    return 0;
 }
 
 json ObjectToJson(const GameObject& o)
@@ -128,18 +177,6 @@ GameObject* ObjectFromJson(World& world, const json& j, GameObject* parent, bool
     if (auto it = j.find("children"); it != j.end() && it->is_array())
         for (const json& cj : *it) ObjectFromJson(world, cj, o, newIds);
     return o;
-}
-
-bool WriteTextFile(const std::string& path, const std::string& text)
-{
-    SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "wb");
-    if (!io) {
-        CE_LOG_ERROR("파일 쓰기 실패 %s: %s", path.c_str(), SDL_GetError());
-        return false;
-    }
-    const bool ok = SDL_WriteIO(io, text.data(), text.size()) == text.size();
-    SDL_CloseIO(io);
-    return ok;
 }
 
 } // namespace
@@ -191,15 +228,12 @@ bool SaveWorld(const World& world, const std::string& path)
 
 bool LoadWorld(World& world, const std::string& path, std::string* error)
 {
-    size_t size = 0;
-    void* data = SDL_LoadFile(path.c_str(), &size);
-    if (!data) {
+    std::string text;
+    if (!ReadTextFile(path, text)) {
         if (error) *error = SDL_GetError();
         CE_LOG_ERROR("씬 읽기 실패 %s: %s", path.c_str(), SDL_GetError());
         return false;
     }
-    const std::string text(static_cast<const char*>(data), size);
-    SDL_free(data);
     std::string err;
     if (!WorldFromString(world, text, &err)) {
         if (error) *error = err;

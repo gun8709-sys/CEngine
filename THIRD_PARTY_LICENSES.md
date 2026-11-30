@@ -9,7 +9,8 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | SDL3 | 3.4.20 | 창·입력·오디오·SDL_GPU 렌더링 | zlib | 정적 링크 |
 | Dear ImGui (docking) | 1.93.1 | 에디터 UI | MIT | 에디터만 |
 | ImGuizmo | 5b473bc (2026-11-24) | 뷰포트 이동/회전/스케일 기즈모 | MIT | 에디터만 |
-| nlohmann/json | 3.11.3 | 씬(.scene) 직렬화 | MIT | 정적 (헤더) |
+| nlohmann/json | 3.11.3 | 씬·애셋 직렬화 | MIT | 정적 (헤더) |
+| ufbx | 0.23.1 | FBX 가져오기 (메시·스켈레톤·애니메이션) | MIT 또는 Public Domain (선택) | 에디터만 |
 | DirectXShaderCompiler (dxc) | tools/dxc | 빌드 시 HLSL → DXIL/SPIR-V | LLVM Release License (NCSA) + MIT, dxil.dll 은 MS 재배포 허용 | 빌드 도구 (게임에 미포함) |
 
 새 의존성을 추가할 때는 이 표에 먼저 기록한다.
@@ -17,5 +18,4 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 ## 예정 (검토 완료)
 | 라이브러리 | 용도 | 라이선스 | 비고 |
 |---|---|---|---|
-| ufbx | FBX 가져오기 (메시·스켈레톤·애니메이션) | MIT 또는 Public Domain | Autodesk FBX SDK(상용 라이선스)는 사용하지 않음 |
-| miniaudio 또는 SDL3 오디오 + dr_wav/stb_vorbis | 사운드 재생·디코딩 | MIT-0 / Public Domain | |
+| OGG 디코더 (stb_vorbis 등) | 압축 사운드 | Public Domain / MIT | 현재는 WAV 만 (SDL3 내장) |

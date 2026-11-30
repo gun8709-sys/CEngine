@@ -1,0 +1,6 @@
+# stdio <-> HTTP MCP 중계기 (stdio 전용 MCP 클라이언트용)
+add_executable(ce_mcp_bridge main.cpp)
+if(MSVC)
+    target_compile_options(ce_mcp_bridge PRIVATE /W4 /utf-8)
+endif()
+set_target_properties(ce_mcp_bridge PROPERTIES FOLDER Tools)

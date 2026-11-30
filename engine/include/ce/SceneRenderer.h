@@ -1,6 +1,9 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 
 #include "ce/Camera.h"
 #include "ce/DebugDraw.h"
@@ -9,6 +12,7 @@ namespace ce {
 
 class GpuContext;
 class World;
+class MeshAsset;
 
 struct RenderOptions
 {
@@ -39,6 +43,11 @@ private:
     SDL_GPUGraphicsPipeline* CreateMeshPipeline(SDL_GPUTextureFormat colorFormat);
     SDL_GPUGraphicsPipeline* CreateLinePipeline(SDL_GPUTextureFormat colorFormat, bool depthTest);
     void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
+    SDL_GPUGraphicsPipeline* CreateSkinnedPipeline(SDL_GPUTextureFormat colorFormat);
+    SDL_GPUGraphicsPipeline* CreateParticlePipeline(SDL_GPUTextureFormat colorFormat, bool additive);
+    struct GpuMesh;
+    GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
+    void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
 
     struct MeshRange { uint32_t first = 0, count = 0; };
 
@@ -54,6 +63,25 @@ private:
     SDL_GPUBuffer*           m_lineBuffer = nullptr;   // 프레임마다 다시 채우는 보조선
     SDL_GPUTransferBuffer*   m_lineTransfer = nullptr;
     uint32_t                 m_lineCapacity = 0;       // 정점 수
+
+    // FBX 모델 (스키닝)
+    SDL_GPUGraphicsPipeline* m_skinnedPipeline = nullptr;
+    struct GpuMesh
+    {
+        std::weak_ptr<MeshAsset> source;
+        SDL_GPUBuffer*           vb = nullptr;
+        SDL_GPUBuffer*           ib = nullptr;
+    };
+    std::unordered_map<const MeshAsset*, GpuMesh> m_meshes; // 애셋별 GPU 버퍼 캐시
+
+    // 파티클 (반투명 / 더하기)
+    SDL_GPUGraphicsPipeline* m_particleAlpha = nullptr;
+    SDL_GPUGraphicsPipeline* m_particleAdd = nullptr;
+    SDL_GPUBuffer*           m_particleBuffer = nullptr;
+    SDL_GPUTransferBuffer*   m_particleTransfer = nullptr;
+    uint32_t                 m_particleCapacity = 0;   // 정점 수
+    uint32_t                 m_particleAlphaCount = 0; // 이번 프레임 정점 수
+    uint32_t                 m_particleAddCount = 0;
 };
 
 } // namespace ce
