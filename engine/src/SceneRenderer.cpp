@@ -3,11 +3,14 @@
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
 #include "ce/GpuContext.h"
+#include "ce/JobSystem.h"
 #include "ce/Log.h"
 #include "ce/Profiler.h"
 #include "ce/World.h"
 
 #include <algorithm>
+#include <atomic>
+#include <string>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -479,6 +482,36 @@ bool UploadDynamic(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer*& 
     SDL_EndGPUCopyPass(copy);
     return true;
 }
+// 업로드 버퍼를 매핑해 호출자가 직접 채우게 한다 (중간 복사 없이 병렬로 쓰기). capacity 는 원소 수
+void* MapDynamic(SDL_GPUDevice* d, SDL_GPUBuffer*& buffer, SDL_GPUTransferBuffer*& transfer, uint32_t& capacity, uint32_t count, uint32_t elemSize,
+                 SDL_GPUBufferUsageFlags usage)
+{
+    if (count == 0) return nullptr;
+    if (count > capacity) {
+        if (buffer) SDL_ReleaseGPUBuffer(d, buffer);
+        if (transfer) SDL_ReleaseGPUTransferBuffer(d, transfer);
+        capacity = count + count / 2 + 256;
+        SDL_GPUBufferCreateInfo bi{};
+        bi.usage = usage;
+        bi.size = capacity * elemSize;
+        buffer = SDL_CreateGPUBuffer(d, &bi);
+        SDL_GPUTransferBufferCreateInfo ti{};
+        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        ti.size = bi.size;
+        transfer = SDL_CreateGPUTransferBuffer(d, &ti);
+    }
+    if (!buffer || !transfer) return nullptr;
+    return SDL_MapGPUTransferBuffer(d, transfer, true);
+}
+void UnmapAndUpload(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer* buffer, SDL_GPUTransferBuffer* transfer, uint32_t bytes)
+{
+    SDL_UnmapGPUTransferBuffer(d, transfer);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src{ transfer, 0 };
+    SDL_GPUBufferRegion region{ buffer, 0, bytes };
+    SDL_UploadToGPUBuffer(copy, &src, &region, true);
+    SDL_EndGPUCopyPass(copy);
+}
 } // namespace
 
 void SceneRenderer::UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines)
@@ -563,106 +596,121 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     BuildAndUploadParticles(cmd, world, camera);
 
     CE_PROFILE_SCOPE("렌더/전체");
-    // ── 그릴 것 모으기 ──
-    struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; };
+    // 렌더 앞단(수집·컬링·머티리얼·인스턴스 채우기)은 잡 시스템으로 병렬 처리한다.
+    // 병렬 구간에서는 SDL_GPU·AssetManager·Profiler 를 부르지 않는다 (그런 일은 앞뒤 직렬 구간에서).
+    struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true, needsAsset = false; };
     struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; };
-    std::vector<PrimDraw> prims;
-    std::vector<ModelDraw> models;
-    prims.reserve(m_lastPrimCount);
-    const DirectionalLight* sun = nullptr;
     struct PointDraw { const PointLight* l; Vec3 pos; float dist; };
+    struct ModelCand { ModelRenderer* mr; Mat4 model; };
+    struct GatherOut { std::vector<PrimDraw> prims; std::vector<ModelCand> models; std::vector<PointDraw> points; const DirectionalLight* sun; };
+    struct GatherTask { GameObject* obj; Mat4 parent; bool recurse; };
+    static std::vector<PrimDraw> prims;
+    static std::vector<GatherOut> s_gatherOut;
+    static std::vector<GatherTask> s_tasks, s_tasks2;
+    std::vector<ModelDraw> models;
     std::vector<PointDraw> points;
+    const DirectionalLight* sun = nullptr;
     const Vec3 eye = camera.Position();
-    // 계층을 한 번 내려가며 월드 행렬을 누적 (오브젝트마다 부모를 거슬러 올라가는 재계산 제거)
-    std::function<void(GameObject&, const Mat4&)> gather = [&](GameObject& o, const Mat4& parentWorld) {
-        if (!o.active) return;
-        const Mat4 wm = parentWorld * o.LocalMatrix();
-        for (const auto& c : o.Components()) {
-            if (!c->enabled) continue;
-            if (auto* mr = c->Cast<MeshRenderer>()) {
-                if (static_cast<int>(mr->shape) < 0 || static_cast<int>(mr->shape) >= 4) continue;
-                PrimDraw d{ mr, wm, {}, {} };
-                Vec3 lmn, lmx;
-                mr->LocalBounds(lmn, lmx);
-                TransformAabb(wm, lmn, lmx, d.mn, d.mx);
-                prims.push_back(d);
-            } else if (auto* md = c->Cast<ModelRenderer>()) {
-                if (GpuMesh* gm = GetGpuMesh(md->Mesh())) {
-                    ModelDraw d{ md, gm, wm, {}, {} };
+
+    // ── 1) 수집: 계층을 내려가며 월드 행렬 누적. 루트가 적으면 몇 단계 펼쳐 작업 조각을 만든 뒤 병렬로 ──
+    {
+        CE_PROFILE_SCOPE("렌더/수집");
+        s_tasks.clear();
+        for (const auto& r : world.Roots()) s_tasks.push_back({ r.get(), Mat4::Identity(), true });
+        const size_t wantTasks = (Jobs::WorkerCount() + 1) * 8;
+        for (int round = 0; round < 4 && s_tasks.size() < wantTasks; ++round) {
+            s_tasks2.clear();
+            bool expanded = false;
+            for (const GatherTask& t : s_tasks) {
+                if (!t.recurse || t.obj->Children().empty() || !t.obj->active) {
+                    s_tasks2.push_back(t);
+                    continue;
+                }
+                // 자기 컴포넌트는 따로, 자식은 각각 작업으로 (깊이 우선 순서 유지 → 첫 방향광 선택이 같다)
+                expanded = true;
+                s_tasks2.push_back({ t.obj, t.parent, false });
+                const Mat4 wm = t.parent * t.obj->LocalMatrix();
+                for (const auto& ch : t.obj->Children()) s_tasks2.push_back({ ch.get(), wm, true });
+            }
+            s_tasks.swap(s_tasks2);
+            if (!expanded) break;
+        }
+        const uint32_t nTasks = static_cast<uint32_t>(s_tasks.size());
+        const uint32_t grain = Jobs::PickGrain(nTasks, 1);
+        const uint32_t nChunks = Jobs::ChunkCount(nTasks, grain);
+        if (s_gatherOut.size() < nChunks) s_gatherOut.resize(nChunks);
+        Jobs::ParallelFor(nTasks, grain, [&](uint32_t begin, uint32_t end) {
+            GatherOut& out = s_gatherOut[begin / grain];
+            out.prims.clear();
+            out.models.clear();
+            out.points.clear();
+            out.sun = nullptr;
+            // 재귀 대신 명시적 스택 (std::function 재귀 호출 비용 제거)
+            struct Item { GameObject* o; Mat4 parent; };
+            thread_local std::vector<Item> stack;
+            for (uint32_t ti = begin; ti < end; ++ti) {
+                const GatherTask& t = s_tasks[ti];
+                stack.clear();
+                stack.push_back({ t.obj, t.parent });
+                while (!stack.empty()) {
+                    const Item it = stack.back();
+                    stack.pop_back();
+                    GameObject& o = *it.o;
+                    if (!o.active) continue;
+                    const Mat4 wm = it.parent * o.LocalMatrix();
+                    for (const auto& c : o.Components()) {
+                        if (!c->enabled) continue;
+                        if (auto* mr = c->Cast<MeshRenderer>()) {
+                            if (static_cast<int>(mr->shape) < 0 || static_cast<int>(mr->shape) >= 4) continue;
+                            PrimDraw d{ mr, wm, {}, {} };
+                            Vec3 lmn, lmx;
+                            mr->LocalBounds(lmn, lmx);
+                            TransformAabb(wm, lmn, lmx, d.mn, d.mx);
+                            d.needsAsset = mr->material.IsSet();
+                            out.prims.push_back(d);
+                        } else if (auto* md = c->Cast<ModelRenderer>()) {
+                            out.models.push_back({ md, wm });
+                        } else if (auto* dl = c->Cast<DirectionalLight>()) {
+                            if (!out.sun) out.sun = dl;
+                        } else if (auto* pl = c->Cast<PointLight>()) {
+                            const Vec3 p = wm.GetTranslation();
+                            out.points.push_back({ pl, p, Length(p - eye) - pl->range });
+                        }
+                    }
+                    if (!t.recurse) continue; // 펼쳐진 노드: 자식은 별도 작업
+                    const auto& children = o.Children();
+                    for (size_t k = children.size(); k-- > 0;) stack.push_back({ children[k].get(), wm }); // 역순 push → 앞 자식부터
+                }
+            }
+        });
+        // 조각 순서대로 합치기 (prims 는 병렬 복사)
+        static std::vector<uint32_t> s_offsets;
+        s_offsets.assign(nChunks + 1, 0);
+        for (uint32_t c = 0; c < nChunks; ++c) {
+            s_offsets[c + 1] = s_offsets[c] + static_cast<uint32_t>(s_gatherOut[c].prims.size());
+            for (const ModelCand& mc : s_gatherOut[c].models) {
+                if (GpuMesh* gm = GetGpuMesh(mc.mr->Mesh())) {
+                    ModelDraw d{ mc.mr, gm, mc.model, {}, {} };
                     Vec3 lmn, lmx;
-                    md->LocalBounds(lmn, lmx);
-                    TransformAabb(wm, lmn, lmx, d.mn, d.mx);
+                    mc.mr->LocalBounds(lmn, lmx);
+                    TransformAabb(mc.model, lmn, lmx, d.mn, d.mx);
                     models.push_back(d);
                 }
-            } else if (auto* dl = c->Cast<DirectionalLight>()) {
-                if (!sun) sun = dl;
-            } else if (auto* pl = c->Cast<PointLight>()) {
-                const Vec3 p = wm.GetTranslation();
-                points.push_back({ pl, p, Length(p - eye) - pl->range });
             }
+            points.insert(points.end(), s_gatherOut[c].points.begin(), s_gatherOut[c].points.end());
+            if (!sun) sun = s_gatherOut[c].sun;
         }
-        for (const auto& ch : o.Children()) gather(*ch, wm);
-    };
-    for (const auto& r : world.Roots()) gather(*r, Mat4::Identity());
-    m_lastPrimCount = prims.size();
+        prims.resize(s_offsets[nChunks]);
+        Jobs::ParallelFor(nChunks, 1, [&](uint32_t begin, uint32_t end) {
+            for (uint32_t c = begin; c < end; ++c)
+                if (!s_gatherOut[c].prims.empty())
+                    std::memcpy(static_cast<void*>(prims.data() + s_offsets[c]), s_gatherOut[c].prims.data(), s_gatherOut[c].prims.size() * sizeof(PrimDraw));
+        });
+    }
     m_stats.objects = static_cast<uint32_t>(prims.size() + models.size());
     std::sort(points.begin(), points.end(), [](const PointDraw& a, const PointDraw& b) { return a.dist < b.dist; });
     if (points.size() > kMaxPointLights) points.resize(kMaxPointLights);
     m_stats.pointLights = static_cast<uint32_t>(points.size());
-
-    // ── 절두체 컬링: 카메라 밖 오브젝트는 머티리얼 준비·그리기 모두 건너뜀 ──
-    {
-        CE_PROFILE_SCOPE("렌더/컬링");
-        const Frustum camFrustum = Frustum::FromViewProj(camera.ViewProjMatrix(aspect));
-        for (PrimDraw& p : prims)
-            if (!(p.vis = camFrustum.IntersectsAabb(p.mn, p.mx))) ++m_stats.culled;
-        for (ModelDraw& md : models)
-            if (!(md.vis = camFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.culled;
-        // 화면 크기 기반 LOD 선택 (경계 구 반지름 / (거리 · tan(시야각/2)) = 화면 높이 대비 크기)
-        const float tanHalf = std::tan(camera.fovY * 0.5f);
-        for (ModelDraw& md : models) {
-            if (!md.vis) continue;
-            auto mesh = md.gm->source.lock();
-            if (!mesh || mesh->lods.empty() || !ws.lodEnabled) continue;
-            const Vec3 c = (md.mn + md.mx) * 0.5f;
-            const float radius = Length(md.mx - md.mn) * 0.5f;
-            const float dist = std::max(Length(c - eye), 1e-3f);
-            const float screen = radius * std::max(ws.lodDistanceScale, 0.01f) / (dist * tanHalf);
-            for (size_t i = 0; i < mesh->lods.size(); ++i)
-                if (screen < mesh->lods[i].screenSize) md.lod = static_cast<uint32_t>(i + 1);
-        }
-    }
-
-    // 머티리얼·텍스처 준비 (텍스처 업로드는 렌더 패스 밖에서)
-    std::vector<MaterialBinding> primMats;
-    primMats.reserve(prims.size());
-    for (const PrimDraw& p : prims) {
-        if (!p.vis) {
-            primMats.push_back({});
-            continue;
-        }
-        auto mat = AssetManager::Get<MaterialAsset>(p.mr->material);
-        primMats.push_back(ResolveMaterial(mat.get(), p.mr->color, p.mr->metallic, p.mr->roughness, p.mr->emissive, p.mr->emissiveIntensity));
-    }
-    std::vector<std::vector<MaterialBinding>> modelMats(models.size());
-    for (size_t mi = 0; mi < models.size(); ++mi) {
-        if (!models[mi].vis) continue;
-        auto mesh = models[mi].gm->source.lock();
-        if (!mesh) continue;
-        const ModelRenderer* mr = models[mi].mr;
-        auto over = AssetManager::Get<MaterialAsset>(mr->materialOverride);
-        for (const SubMesh& sm : mesh->submeshes) {
-            auto mat = over ? over : AssetManager::Get<MaterialAsset>(AssetRef{ sm.material });
-            const Color c{ sm.color.r * mr->tint.r, sm.color.g * mr->tint.g, sm.color.b * mr->tint.b, sm.color.a * mr->tint.a };
-            MaterialBinding mb = ResolveMaterial(mat.get(), c, mr->metallic, mr->roughness, { 0, 0, 0, 1 }, 0.0f);
-            if (mat) { // 머티리얼 색에도 틴트 곱하기
-                mb.uniforms[0] *= mr->tint.r;
-                mb.uniforms[1] *= mr->tint.g;
-                mb.uniforms[2] *= mr->tint.b;
-            }
-            modelMats[mi].push_back(mb);
-        }
-    }
 
     const Mat4 viewProj = camera.ViewProjMatrix(aspect);
     const Vec3 lightDir = sun ? sun->Direction() : Normalize(Vec3{ -0.4f, -1.0f, -0.3f });
@@ -684,66 +732,175 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         shadowVP.m[12] += std::round(o.x * half) / half - o.x;
         shadowVP.m[13] += std::round(o.y * half) / half - o.y;
         shadowTexelWorld = 2.0f * radius / static_cast<float>(m_shadowSize);
-        // 그림자 범위(직교 절두체) 밖 캐스터는 그림자 패스에서 제외
-        const Frustum shadowFrustum = Frustum::FromViewProj(shadowVP);
-        for (PrimDraw& p : prims)
-            if (!(p.shadowVis = shadowFrustum.IntersectsAabb(p.mn, p.mx))) ++m_stats.shadowCulled;
-        for (ModelDraw& md : models)
-            if (!(md.shadowVis = shadowFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.shadowCulled;
     }
 
-    // ── 인스턴싱 묶음: 기본 도형을 (도형, 텍스처 4장) 별로 정렬·묶어 한 번의 드로콜로 그린다 ──
+    // ── 2) 절두체 컬링(메인·그림자) + 단색 머티리얼 계산: 병렬 ──
+    static std::vector<MaterialBinding> primMats;
+    primMats.resize(prims.size());
+    {
+        CE_PROFILE_SCOPE("렌더/컬링");
+        const Frustum camFrustum = Frustum::FromViewProj(viewProj);
+        const Frustum shadowFrustum = Frustum::FromViewProj(shadowVP);
+        std::atomic<uint32_t> culled{ 0 }, shadowCulled{ 0 };
+        const uint32_t n = static_cast<uint32_t>(prims.size());
+        Jobs::ParallelFor(n, Jobs::PickGrain(n, 512), [&](uint32_t begin, uint32_t end) {
+            uint32_t c = 0, sc = 0;
+            for (uint32_t i = begin; i < end; ++i) {
+                PrimDraw& p = prims[i];
+                if (!(p.vis = camFrustum.IntersectsAabb(p.mn, p.mx))) ++c;
+                if (shadowsOn && !(p.shadowVis = shadowFrustum.IntersectsAabb(p.mn, p.mx))) ++sc;
+                // 머티리얼 애셋이 없으면 색 값만으로 정해진다 (sRGB→선형 pow 가 비싸서 병렬로)
+                if (p.vis && !p.needsAsset)
+                    primMats[i] = ResolveMaterial(nullptr, p.mr->color, p.mr->metallic, p.mr->roughness, p.mr->emissive, p.mr->emissiveIntensity);
+            }
+            culled += c;
+            shadowCulled += sc;
+        });
+        m_stats.culled = culled;
+        m_stats.shadowCulled = shadowCulled;
+        for (ModelDraw& md : models) {
+            if (!(md.vis = camFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.culled;
+            if (shadowsOn && !(md.shadowVis = shadowFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.shadowCulled;
+        }
+        // 화면 크기 기반 LOD 선택 (경계 구 반지름 / (거리 · tan(시야각/2)) = 화면 높이 대비 크기)
+        const float tanHalf = std::tan(camera.fovY * 0.5f);
+        for (ModelDraw& md : models) {
+            if (!md.vis) continue;
+            auto mesh = md.gm->source.lock();
+            if (!mesh || mesh->lods.empty() || !ws.lodEnabled) continue;
+            const Vec3 c = (md.mn + md.mx) * 0.5f;
+            const float radius = Length(md.mx - md.mn) * 0.5f;
+            const float dist = std::max(Length(c - eye), 1e-3f);
+            const float screen = radius * std::max(ws.lodDistanceScale, 0.01f) / (dist * tanHalf);
+            for (size_t i = 0; i < mesh->lods.size(); ++i)
+                if (screen < mesh->lods[i].screenSize) md.lod = static_cast<uint32_t>(i + 1);
+        }
+    }
+
+    // 머티리얼 애셋을 쓰는 것은 직렬 (애셋 로드·텍스처 업로드). 같은 GUID 는 한 번만 푼다
+    {
+        CE_PROFILE_SCOPE("렌더/머티리얼");
+        const std::string* lastGuid = nullptr;
+        MaterialBinding lastMb{};
+        for (size_t i = 0; i < prims.size(); ++i) {
+            const PrimDraw& p = prims[i];
+            if (!p.vis || !p.needsAsset) continue;
+            if (!lastGuid || *lastGuid != p.mr->material.guid) {
+                auto mat = AssetManager::Get<MaterialAsset>(p.mr->material);
+                lastMb = ResolveMaterial(mat.get(), p.mr->color, p.mr->metallic, p.mr->roughness, p.mr->emissive, p.mr->emissiveIntensity);
+                lastGuid = mat ? &p.mr->material.guid : nullptr; // 애셋이 없으면 색 값이 오브젝트마다 다르다
+            }
+            primMats[i] = lastMb;
+        }
+    }
+    std::vector<std::vector<MaterialBinding>> modelMats(models.size());
+    for (size_t mi = 0; mi < models.size(); ++mi) {
+        if (!models[mi].vis) continue;
+        auto mesh = models[mi].gm->source.lock();
+        if (!mesh) continue;
+        const ModelRenderer* mr = models[mi].mr;
+        auto over = AssetManager::Get<MaterialAsset>(mr->materialOverride);
+        for (const SubMesh& sm : mesh->submeshes) {
+            auto mat = over ? over : AssetManager::Get<MaterialAsset>(AssetRef{ sm.material });
+            const Color c{ sm.color.r * mr->tint.r, sm.color.g * mr->tint.g, sm.color.b * mr->tint.b, sm.color.a * mr->tint.a };
+            MaterialBinding mb = ResolveMaterial(mat.get(), c, mr->metallic, mr->roughness, { 0, 0, 0, 1 }, 0.0f);
+            if (mat) { // 머티리얼 색에도 틴트 곱하기
+                mb.uniforms[0] *= mr->tint.r;
+                mb.uniforms[1] *= mr->tint.g;
+                mb.uniforms[2] *= mr->tint.b;
+            }
+            modelMats[mi].push_back(mb);
+        }
+    }
+
+    // ── 3) 인스턴싱 묶음: 기본 도형을 (도형, 텍스처 4장) 묶음별로 계수 정렬(O(n), 안정) 후
+    //       인스턴스 데이터를 업로드 버퍼에 직접 병렬로 쓴다 ──
     struct InstanceData { float model[16]; float normal[16]; float u[16]; }; // mesh_inst.vert.hlsl Instance 와 같은 배치 (192B)
     struct Batch { int shape; SDL_GPUTexture* tex[4]; uint32_t first, count; };
     std::vector<Batch> mainBatches, shadowBatches;
     {
         CE_PROFILE_SCOPE("렌더/인스턴스");
-        static std::vector<InstanceData> s_inst;
-        static std::vector<uint32_t> s_order;
-        s_inst.clear();
-        s_order.clear();
-        for (uint32_t i = 0; i < prims.size(); ++i)
-            if (prims[i].vis) s_order.push_back(i);
-        auto less = [&](uint32_t a, uint32_t b) {
-            const int sa = static_cast<int>(prims[a].mr->shape), sb = static_cast<int>(prims[b].mr->shape);
-            if (sa != sb) return sa < sb;
-            return std::memcmp(primMats[a].textures, primMats[b].textures, sizeof(primMats[a].textures)) < 0;
-        };
-        std::sort(s_order.begin(), s_order.end(), less);
-        for (uint32_t i : s_order) {
-            const PrimDraw& p = prims[i];
+        static std::vector<uint32_t> s_group, s_dst, s_shadowDst;
+        const uint32_t n = static_cast<uint32_t>(prims.size());
+        s_group.resize(n);
+        s_dst.assign(n, UINT32_MAX);
+        s_shadowDst.assign(n, UINT32_MAX);
+        // 묶음 찾기 (묶음 수는 적다: 직전 묶음 먼저 비교)
+        struct Group { int shape; SDL_GPUTexture* tex[4]; uint32_t count, first, cursor; };
+        std::vector<Group> groups;
+        uint32_t last = UINT32_MAX;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!prims[i].vis) continue;
+            const int shape = static_cast<int>(prims[i].mr->shape);
             const MaterialBinding& mb = primMats[i];
-            InstanceData d;
-            std::memcpy(d.model, p.model.m, sizeof(d.model));
-            std::memcpy(d.normal, NormalMatrixTRS(p.model).m, sizeof(d.normal));
-            std::memcpy(d.u, mb.uniforms, sizeof(d.u));
-            const int shape = static_cast<int>(p.mr->shape);
-            if (mainBatches.empty() || mainBatches.back().shape != shape ||
-                std::memcmp(mainBatches.back().tex, mb.textures, sizeof(mb.textures)) != 0)
-                mainBatches.push_back({ shape, { mb.textures[0], mb.textures[1], mb.textures[2], mb.textures[3] }, static_cast<uint32_t>(s_inst.size()), 0 });
-            ++mainBatches.back().count;
-            s_inst.push_back(d);
-            m_stats.triangles += m_shapes[shape].count / 3;
+            auto same = [&](const Group& g) { return g.shape == shape && std::memcmp(g.tex, mb.textures, sizeof(g.tex)) == 0; };
+            if (last == UINT32_MAX || !same(groups[last])) {
+                last = UINT32_MAX;
+                for (uint32_t g = 0; g < groups.size(); ++g)
+                    if (same(groups[g])) { last = g; break; }
+                if (last == UINT32_MAX) {
+                    groups.push_back({ shape, { mb.textures[0], mb.textures[1], mb.textures[2], mb.textures[3] }, 0, 0, 0 });
+                    last = static_cast<uint32_t>(groups.size() - 1);
+                }
+            }
+            s_group[i] = last;
+            ++groups[last].count;
         }
+        // 묶음 순서: 도형 → 텍스처 주소 (이전 정렬 기준과 같다)
+        std::vector<uint32_t> gorder(groups.size());
+        for (uint32_t g = 0; g < gorder.size(); ++g) gorder[g] = g;
+        std::sort(gorder.begin(), gorder.end(), [&](uint32_t a, uint32_t b) {
+            if (groups[a].shape != groups[b].shape) return groups[a].shape < groups[b].shape;
+            return std::memcmp(groups[a].tex, groups[b].tex, sizeof(groups[a].tex)) < 0;
+        });
+        uint32_t total = 0;
+        for (uint32_t g : gorder) {
+            Group& gr = groups[g];
+            gr.first = gr.cursor = total;
+            mainBatches.push_back({ gr.shape, { gr.tex[0], gr.tex[1], gr.tex[2], gr.tex[3] }, gr.first, gr.count });
+            m_stats.triangles += m_shapes[gr.shape].count / 3 * gr.count;
+            total += gr.count;
+        }
+        for (uint32_t i = 0; i < n; ++i)
+            if (prims[i].vis) s_dst[i] = groups[s_group[i]].cursor++;
+        // 그림자 캐스터: 도형별 (바닥 평면은 그림자를 받기만)
         if (shadowsOn) {
-            s_order.clear();
-            for (uint32_t i = 0; i < prims.size(); ++i)
-                if (prims[i].shadowVis && prims[i].mr->shape != MeshShape::Plane) s_order.push_back(i); // 바닥 평면은 그림자를 받기만
-            std::sort(s_order.begin(), s_order.end(), [&](uint32_t a, uint32_t b) { return prims[a].mr->shape < prims[b].mr->shape; });
-            for (uint32_t i : s_order) {
-                InstanceData d{};
-                std::memcpy(d.model, prims[i].model.m, sizeof(d.model));
-                const int shape = static_cast<int>(prims[i].mr->shape);
-                if (shadowBatches.empty() || shadowBatches.back().shape != shape)
-                    shadowBatches.push_back({ shape, {}, static_cast<uint32_t>(s_inst.size()), 0 });
-                ++shadowBatches.back().count;
-                s_inst.push_back(d);
-                ++m_stats.shadowCasters;
+            uint32_t shapeCount[4] = {}, shapeCursor[4];
+            for (uint32_t i = 0; i < n; ++i)
+                if (prims[i].shadowVis && prims[i].mr->shape != MeshShape::Plane) ++shapeCount[static_cast<int>(prims[i].mr->shape)];
+            for (int s = 0; s < 4; ++s) {
+                shapeCursor[s] = total;
+                if (shapeCount[s]) shadowBatches.push_back({ s, {}, total, shapeCount[s] });
+                total += shapeCount[s];
+                m_stats.shadowCasters += shapeCount[s];
+            }
+            for (uint32_t i = 0; i < n; ++i)
+                if (prims[i].shadowVis && prims[i].mr->shape != MeshShape::Plane) s_shadowDst[i] = shapeCursor[static_cast<int>(prims[i].mr->shape)]++;
+        }
+        if (total) {
+            if (auto* dst = static_cast<InstanceData*>(MapDynamic(m_gpu->Device(), m_instanceBuffer, m_instanceTransfer, m_instanceCapacity, total, sizeof(InstanceData),
+                                                                 SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ))) {
+                Jobs::ParallelFor(n, Jobs::PickGrain(n, 512), [&](uint32_t begin, uint32_t end) {
+                    for (uint32_t i = begin; i < end; ++i) {
+                        const PrimDraw& p = prims[i];
+                        if (s_dst[i] != UINT32_MAX) {
+                            InstanceData& d = dst[s_dst[i]];
+                            std::memcpy(d.model, p.model.m, sizeof(d.model));
+                            std::memcpy(d.normal, NormalMatrixTRS(p.model).m, sizeof(d.normal));
+                            std::memcpy(d.u, primMats[i].uniforms, sizeof(d.u));
+                        }
+                        if (s_shadowDst[i] != UINT32_MAX) {
+                            InstanceData& d = dst[s_shadowDst[i]];
+                            std::memcpy(d.model, p.model.m, sizeof(d.model)); // 그림자는 모델 행렬만 쓴다
+                        }
+                    }
+                });
+                UnmapAndUpload(m_gpu->Device(), cmd, m_instanceBuffer, m_instanceTransfer, total * static_cast<uint32_t>(sizeof(InstanceData)));
+            } else {
+                mainBatches.clear();
+                shadowBatches.clear();
             }
         }
-        if (!s_inst.empty())
-            UploadDynamic<InstanceData>(m_gpu->Device(), cmd, m_instanceBuffer, m_instanceTransfer, m_instanceCapacity, s_inst.data(), s_inst.size(),
-                                        nullptr, 0, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
     }
     struct InstFrame { float viewProj[16]; uint32_t offset[4]; };
 
