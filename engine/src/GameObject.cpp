@@ -1,0 +1,83 @@
+#include "ce/GameObject.h"
+#include "ce/World.h"
+
+#include <algorithm>
+
+namespace ce {
+
+CE_IMPLEMENT_CLASS(Component, "컴포넌트")
+{
+    type.hiddenInEditor = true;
+    type.Property(&Component::enabled, "enabled", "사용");
+}
+
+CE_IMPLEMENT_CLASS(GameObject, "게임 오브젝트")
+{
+    type.hiddenInEditor = true;
+    // name·active 는 Details 상단 헤더에서 따로 그린다. 직렬화는 리플렉션으로 일괄 처리
+    type.Property(&GameObject::name, "name", "이름");
+    type.Property(&GameObject::active, "active", "활성");
+    type.Property(&GameObject::position, "position", "위치").Category("Transform").Speed(0.05f);
+    type.Property(&GameObject::rotation, "rotation", "회전").Category("Transform").Speed(0.5f);
+    type.Property(&GameObject::scale, "scale", "스케일").Category("Transform").Speed(0.02f);
+}
+
+World* Component::GetWorld() const { return m_owner ? m_owner->GetWorld() : nullptr; }
+
+bool GameObject::IsActiveInHierarchy() const
+{
+    for (const GameObject* o = this; o; o = o->m_parent)
+        if (!o->active) return false;
+    return true;
+}
+
+bool GameObject::IsDescendantOf(const GameObject* other) const
+{
+    for (const GameObject* o = m_parent; o; o = o->m_parent)
+        if (o == other) return true;
+    return false;
+}
+
+Mat4 GameObject::WorldMatrix() const
+{
+    const Mat4 local = LocalMatrix();
+    return m_parent ? m_parent->WorldMatrix() * local : local;
+}
+
+void GameObject::SetWorldMatrix(const Mat4& world)
+{
+    const Mat4 local = m_parent ? m_parent->WorldMatrix().Inverse() * world : world;
+    local.Decompose(position, rotation, scale);
+}
+
+Component* GameObject::AddComponent(const TypeInfo& type)
+{
+    if (!type.factory || !type.IsA(Component::StaticType())) return nullptr;
+    std::unique_ptr<Component> c(static_cast<Component*>(type.factory()));
+    c->m_owner = this;
+    Component* raw = c.get();
+    m_components.push_back(std::move(c));
+    // 플레이 중에 붙인 컴포넌트는 바로 BeginPlay (Unity AddComponent 동작)
+    if (m_world && m_world->IsPlaying() && m_begunPlay && raw->enabled) raw->BeginPlay();
+    return raw;
+}
+
+void GameObject::RemoveComponent(Component* component)
+{
+    auto it = std::find_if(m_components.begin(), m_components.end(), [&](const auto& c) { return c.get() == component; });
+    if (it == m_components.end()) return;
+    if (m_world && m_world->IsPlaying() && m_begunPlay) (*it)->EndPlay();
+    m_components.erase(it);
+}
+
+void GameObject::MoveComponent(Component* component, int newIndex)
+{
+    auto it = std::find_if(m_components.begin(), m_components.end(), [&](const auto& c) { return c.get() == component; });
+    if (it == m_components.end()) return;
+    std::unique_ptr<Component> c = std::move(*it);
+    m_components.erase(it);
+    newIndex = std::clamp(newIndex, 0, static_cast<int>(m_components.size()));
+    m_components.insert(m_components.begin() + newIndex, std::move(c));
+}
+
+} // namespace ce

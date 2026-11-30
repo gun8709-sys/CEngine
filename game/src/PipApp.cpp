@@ -1,4 +1,7 @@
 #include "PipApp.h"
+#include "GameApp.h" // LoadSceneFromArgs
+#include "ce/DemoScene.h"
+#include "ce/Input.h"
 #include "ce/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -315,6 +318,7 @@ bool PipApp::Init(int argc, char** argv)
         if (SDL_strcmp(argv[i], "--lock-size") == 0) m_resizeLocked = true;
         if (i + 1 < argc && SDL_strcmp(argv[i], "--frames") == 0) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--pip-buttons-left") == 0) m_buttonsLeft = true;
+        if (SDL_strcmp(argv[i], "--pip-orbit") == 0) m_orbit = true;
         if (i + 1 < argc && SDL_strcmp(argv[i], "--pip-buttons") == 0) {
             const char* v = argv[i + 1];
             m_buttons = 0;
@@ -390,10 +394,12 @@ bool PipApp::Init(int argc, char** argv)
 #endif
     if (!m_gpu.Init(nullptr, gpuDebug)) return false;
 
-    Scene scene;
-    scene.gridHalfExtent = 0; // 격자 없이 큐브만
-    scene.boxes = { { { 0, 0, 0 }, { 0.75f, 0.75f, 0.75f }, { 0.4f, 0.8f, 0.4f } } };
-    if (!m_renderer.Init(m_gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, scene)) return false;
+    if (!m_renderer.Init(m_gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)) return false;
+    // --scene 이 있으면 그 씬(에디터에서 PIP 로 플레이), 없으면 회전하는 녹색 큐브 데모
+    RegisterEngineTypes();
+    LoadSceneFromArgs(m_world, argc, argv, BuildPipDemoWorld);
+    Input::SetEnabled(false);
+    m_world.BeginPlay();
     if (!CreateTargets(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph))) return false;
 
     SDL_ShowWindow(m_window);
@@ -773,22 +779,30 @@ SDL_AppResult PipApp::Tick()
     }
     UpdateHover(static_cast<float>(frameStart - m_lastTicks) * 1e-9f);
     if (m_buttonsDirty) BuildButtons();
+    const float dt = std::min(static_cast<float>(frameStart - m_lastTicks) * 1e-9f, 0.05f);
     m_lastTicks = frameStart;
 
-    // 큐브 주위를 천천히 도는 카메라
-    const float t = static_cast<float>(frameStart - m_startTicks) * 1e-9f;
-    const float a = t * kOrbitSpeed;
-    m_camera.pos[0] = std::sin(a) * std::cos(kOrbitElevation) * kOrbitDistance;
-    m_camera.pos[1] = std::sin(kOrbitElevation) * kOrbitDistance;
-    m_camera.pos[2] = std::cos(a) * std::cos(kOrbitElevation) * kOrbitDistance;
-    const float origin[3] = { 0, 0, 0 };
-    m_camera.LookAt(origin);
-    float viewProj[16];
-    m_camera.ViewProj(static_cast<float>(m_width) / static_cast<float>(m_height), viewProj);
+    // 게임 로직 진행 (PIP 창은 마우스를 창 이동·크기 조절에 쓰므로 게임 입력은 꺼 둔다)
+    m_world.Tick(dt);
+
+    if (m_orbit || !m_world.GetActiveCamera(m_camera)) {
+        // 원점 주위를 천천히 도는 카메라
+        const float t = static_cast<float>(frameStart - m_startTicks) * 1e-9f;
+        const float a = t * kOrbitSpeed;
+        m_camera = Camera{};
+        m_camera.pos[0] = std::sin(a) * std::cos(kOrbitElevation) * kOrbitDistance;
+        m_camera.pos[1] = std::sin(kOrbitElevation) * kOrbitDistance;
+        m_camera.pos[2] = std::cos(a) * std::cos(kOrbitElevation) * kOrbitDistance;
+        const float origin[3] = { 0, 0, 0 };
+        m_camera.LookAt(origin);
+    }
 
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(m_gpu.Device());
     if (!cmd) return SDL_APP_FAILURE;
-    m_renderer.Render(cmd, m_color, m_depth, viewProj, kTransparent);
+    RenderOptions ro;
+    ro.useWorldBackground = false; // 하늘은 투명 → 바탕화면이 비친다
+    ro.clearColor = kTransparent;
+    m_renderer.Render(cmd, m_color, m_depth, m_world, m_camera, static_cast<float>(m_width) / static_cast<float>(m_height), ro);
 
     const uint32_t rw = m_width * m_superSample, rh = m_height * m_superSample;
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);

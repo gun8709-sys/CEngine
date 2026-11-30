@@ -1,0 +1,518 @@
+#include "EditorContext.h"
+#include "ce/Components.h"
+#include "ce/DemoScene.h"
+#include "ce/Input.h"
+#include "ce/Log.h"
+#include "ce/Serialization.h"
+
+#include <algorithm>
+
+namespace ce::editor {
+
+namespace {
+constexpr size_t kMaxUndo = 200;
+
+std::string WithSceneExt(std::string p)
+{
+    if (p.size() < 6 || p.compare(p.size() - 6, 6, ".scene") != 0) p += ".scene";
+    return p;
+}
+
+std::string FileStem(const std::string& path)
+{
+    size_t s = path.find_last_of("/\\");
+    std::string f = s == std::string::npos ? path : path.substr(s + 1);
+    size_t d = f.find_last_of('.');
+    return d == std::string::npos ? f : f.substr(0, d);
+}
+
+// "Cube" → "Cube (1)", "Cube (1)" → "Cube (2)" — 형제 중 겹치지 않는 이름
+std::string UniqueSiblingName(World& world, GameObject* parent, const std::string& name)
+{
+    std::string base = name;
+    if (size_t p = base.rfind(" ("); p != std::string::npos && !base.empty() && base.back() == ')') base = base.substr(0, p);
+    const auto& siblings = parent ? parent->Children() : world.Roots();
+    for (int n = 1;; ++n) {
+        std::string candidate = base + " (" + std::to_string(n) + ")";
+        bool used = false;
+        for (const auto& s : siblings)
+            if (s->name == candidate) used = true;
+        if (!used) return candidate;
+    }
+}
+
+void CopyProperties(const Object& src, Object& dst)
+{
+    if (&src.GetType() != &dst.GetType()) return;
+    src.GetType().ForEachProperty([&](const PropertyInfo& p) {
+        switch (p.type) {
+        case PropertyType::Bool:   p.Get<bool>(&dst) = p.Get<bool>(&src); break;
+        case PropertyType::Int:
+        case PropertyType::Enum:   p.Get<int>(&dst) = p.Get<int>(&src); break;
+        case PropertyType::Float:  p.Get<float>(&dst) = p.Get<float>(&src); break;
+        case PropertyType::Vec3:   p.Get<Vec3>(&dst) = p.Get<Vec3>(&src); break;
+        case PropertyType::Color:  p.Get<Color>(&dst) = p.Get<Color>(&src); break;
+        case PropertyType::String: p.Get<std::string>(&dst) = p.Get<std::string>(&src); break;
+        }
+    });
+}
+} // namespace
+
+const char* PlayModeName(PlayMode m)
+{
+    switch (m) {
+    case PlayMode::Viewport:   return "뷰포트 (PIE)";
+    case PlayMode::Standalone: return "독립 창 (Standalone)";
+    case PlayMode::Pip:        return "PIP 모드";
+    case PlayMode::Tray:       return "트레이 모드";
+    }
+    return "?";
+}
+
+EditorContext::EditorContext() : m_editorWorld(std::make_unique<World>()) {}
+
+EditorContext::~EditorContext()
+{
+    StopAll();
+}
+
+GameObject* EditorContext::Selected() { return ActiveWorld().Find(m_selectedId); }
+
+// ─── 실행 취소 ──────────────────────────────────────────────────────────────
+
+std::string EditorContext::MakeSnapshot() const { return Serialization::WorldToString(*m_editorWorld, false); }
+
+void EditorContext::BeginChange()
+{
+    if (IsPlayingInEditor()) return;
+    m_undo.push_back({ MakeSnapshot(), m_selectedId });
+    if (m_undo.size() > kMaxUndo) m_undo.erase(m_undo.begin());
+    m_redo.clear();
+    m_dirty = true;
+}
+
+void EditorContext::RestoreSnapshot(const std::string& snapshot)
+{
+    Serialization::WorldFromString(*m_editorWorld, snapshot);
+}
+
+void EditorContext::Undo()
+{
+    if (!CanUndo()) return;
+    m_redo.push_back({ MakeSnapshot(), m_selectedId });
+    Snapshot s = std::move(m_undo.back());
+    m_undo.pop_back();
+    RestoreSnapshot(s.world);
+    m_selectedId = s.selected;
+    m_dirty = true;
+    m_activeEditId = 0;
+}
+
+void EditorContext::Redo()
+{
+    if (!CanRedo()) return;
+    m_undo.push_back({ MakeSnapshot(), m_selectedId });
+    Snapshot s = std::move(m_redo.back());
+    m_redo.pop_back();
+    RestoreSnapshot(s.world);
+    m_selectedId = s.selected;
+    m_dirty = true;
+    m_activeEditId = 0;
+}
+
+void EditorContext::ClearHistory()
+{
+    m_undo.clear();
+    m_redo.clear();
+    m_activeEditId = 0;
+}
+
+// ─── 씬 파일 ────────────────────────────────────────────────────────────────
+
+std::string EditorContext::DefaultSceneDir() const { return std::string(CE_CONTENT_DIR) + "/scenes"; }
+
+void EditorContext::NewScene(bool demo)
+{
+    StopAll();
+    if (demo) BuildDemoWorld(*m_editorWorld);
+    else {
+        m_editorWorld->Clear();
+        m_editorWorld->name = "Untitled";
+        // 빈 씬도 빛과 카메라는 있어야 플레이 시 무언가 보인다 (Unity 새 씬과 같음)
+        GameObject* light = m_editorWorld->CreateGameObject("Directional Light");
+        light->position = { 0, 5, 0 };
+        light->rotation = { -50, -30, 0 };
+        light->AddComponent<DirectionalLight>();
+        GameObject* cam = m_editorWorld->CreateGameObject("Main Camera");
+        cam->position = { 0, 2, 8 };
+        cam->rotation = { -10, 0, 0 };
+        cam->AddComponent<CameraComponent>();
+    }
+    m_scenePath.clear();
+    m_selectedId = 0;
+    m_dirty = false;
+    ClearHistory();
+    CE_LOG_INFO("새 씬 (%s)", demo ? "데모" : "빈 씬");
+}
+
+bool EditorContext::OpenScene(const std::string& path)
+{
+    StopAll();
+    auto w = std::make_unique<World>();
+    std::string err;
+    if (!Serialization::LoadWorld(*w, path, &err)) return false;
+    m_editorWorld = std::move(w);
+    m_scenePath = path;
+    m_selectedId = 0;
+    m_dirty = false;
+    ClearHistory();
+    return true;
+}
+
+bool EditorContext::SaveScene()
+{
+    if (m_scenePath.empty()) return false;
+    if (!Serialization::SaveWorld(*m_editorWorld, m_scenePath)) return false;
+    m_dirty = false;
+    return true;
+}
+
+bool EditorContext::SaveSceneAs(const std::string& path)
+{
+    const std::string p = WithSceneExt(path);
+    if (m_editorWorld->name.empty() || m_editorWorld->name == "Untitled") m_editorWorld->name = FileStem(p);
+    if (!Serialization::SaveWorld(*m_editorWorld, p)) return false;
+    m_scenePath = p;
+    m_dirty = false;
+    return true;
+}
+
+namespace {
+const SDL_DialogFileFilter kSceneFilter[] = { { "CustomEngine 씬 (*.scene)", "scene" } };
+
+struct DialogRequest { EditorContext* ctx; EditorContext::DialogAction action; };
+} // namespace
+
+void EditorContext::ShowOpenDialog(SDL_Window* parent)
+{
+    std::string dir = DefaultSceneDir();
+    std::replace(dir.begin(), dir.end(), '/', '\\');
+    auto* req = new DialogRequest{ this, DialogAction::Open };
+    SDL_ShowOpenFileDialog(
+        [](void* ud, const char* const* files, int) {
+            auto* r = static_cast<DialogRequest*>(ud);
+            if (files && files[0]) {
+                std::lock_guard<std::mutex> lock(r->ctx->m_dialogMutex);
+                r->ctx->m_dialogAction = r->action;
+                r->ctx->m_dialogPath = files[0];
+            }
+            delete r;
+        },
+        req, parent, kSceneFilter, 1, dir.c_str(), false);
+}
+
+void EditorContext::ShowSaveAsDialog(SDL_Window* parent)
+{
+    std::string dir = m_scenePath.empty() ? DefaultSceneDir() + "/" + m_editorWorld->name + ".scene" : m_scenePath;
+    std::replace(dir.begin(), dir.end(), '/', '\\');
+    auto* req = new DialogRequest{ this, DialogAction::SaveAs };
+    SDL_ShowSaveFileDialog(
+        [](void* ud, const char* const* files, int) {
+            auto* r = static_cast<DialogRequest*>(ud);
+            if (files && files[0]) {
+                std::lock_guard<std::mutex> lock(r->ctx->m_dialogMutex);
+                r->ctx->m_dialogAction = r->action;
+                r->ctx->m_dialogPath = files[0];
+            }
+            delete r;
+        },
+        req, parent, kSceneFilter, 1, dir.c_str());
+}
+
+void EditorContext::PollDialogResult()
+{
+    DialogAction action;
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(m_dialogMutex);
+        action = m_dialogAction;
+        path = m_dialogPath;
+        m_dialogAction = DialogAction::None;
+    }
+    if (action == DialogAction::Open) OpenScene(path);
+    else if (action == DialogAction::SaveAs) SaveSceneAs(path);
+}
+
+// ─── 플레이 ─────────────────────────────────────────────────────────────────
+
+void EditorContext::Play()
+{
+    if (play.mode == PlayMode::Viewport) StartPIE();
+    else LaunchExternal(play.mode);
+}
+
+void EditorContext::StartPIE()
+{
+    if (m_playWorld) return;
+    // 에디터 월드를 직렬화→역직렬화해 복제 (UE 의 PIE 월드 복제와 같은 개념). 에디터 월드는 건드리지 않는다
+    auto w = std::make_unique<World>();
+    if (!Serialization::WorldFromString(*w, Serialization::WorldToString(*m_editorWorld, false))) {
+        CE_LOG_ERROR("PIE 월드 복제 실패");
+        return;
+    }
+    m_playWorld = std::move(w);
+    m_paused = false;
+    m_activeEditId = 0;
+    Input::SetEnabled(false);
+    CE_LOG_INFO("▶ 뷰포트에서 플레이 시작 (PIE)");
+    pendingPieCapture = capturePieOnStart;
+    m_playWorld->BeginPlay();
+}
+
+void EditorContext::StopPIE()
+{
+    if (!m_playWorld) return;
+    ReleasePieMouse();
+    m_playWorld->EndPlay();
+    m_playWorld.reset();
+    m_paused = false;
+    m_activeEditId = 0;
+    Input::SetEnabled(false);
+    CE_LOG_INFO("■ 플레이 정지 — 에디터 월드로 복귀");
+}
+
+void EditorContext::StopAll()
+{
+    StopPIE();
+    for (SDL_Process* p : m_processes) {
+        SDL_KillProcess(p, true);
+        SDL_WaitProcess(p, true, nullptr);
+        SDL_DestroyProcess(p);
+    }
+    if (!m_processes.empty()) CE_LOG_INFO("외부 실행 %zu개 종료", m_processes.size());
+    m_processes.clear();
+}
+
+void EditorContext::TickPlay(float dt)
+{
+    if (m_playWorld && (!m_paused || m_stepOnce)) m_playWorld->Tick(m_stepOnce && m_paused ? 1.0f / 60.0f : dt);
+    m_stepOnce = false;
+    Input::EndFrame();
+}
+
+void EditorContext::CapturePieMouse(SDL_Window* window)
+{
+    if (!m_playWorld || !window || m_pieCaptured) return;
+    if (!SDL_SetWindowRelativeMouseMode(window, true)) CE_LOG_WARN("마우스 잡기 실패: %s", SDL_GetError());
+    CE_LOG_INFO("PIE 마우스 잡음 (Shift+F1 로 놓기)");
+    m_pieCaptured = window;
+    Input::SetEnabled(true);
+}
+
+void EditorContext::ReleasePieMouse()
+{
+    if (m_pieCaptured) SDL_SetWindowRelativeMouseMode(m_pieCaptured, false);
+    m_pieCaptured = nullptr;
+    Input::SetEnabled(false);
+}
+
+bool EditorContext::LaunchExternal(PlayMode mode)
+{
+    const char* base = SDL_GetBasePath();
+    if (!base) return false;
+    const std::string exe = std::string(base) + "ce_game.exe";
+    if (!SDL_GetPathInfo(exe.c_str(), nullptr)) {
+        CE_LOG_ERROR("ce_game.exe 를 찾지 못했습니다: %s", exe.c_str());
+        return false;
+    }
+    // 저장하지 않은 편집도 그대로 플레이되도록 현재 에디터 월드를 임시 씬으로 저장해 넘긴다
+    const std::string savedDir = std::string(base) + "Saved";
+    SDL_CreateDirectory(savedDir.c_str());
+    const char* tag = mode == PlayMode::Pip ? "Pip" : mode == PlayMode::Tray ? "Tray" : "Standalone";
+    const std::string scene = savedDir + "/PlayTemp_" + tag + ".scene";
+    if (!Serialization::SaveWorld(*m_editorWorld, scene)) return false;
+
+    std::vector<std::string> args = { exe, "--scene", scene };
+    if (mode == PlayMode::Standalone) {
+        args.push_back("--res");
+        args.push_back(std::to_string(play.resW) + "x" + std::to_string(play.resH));
+        if (play.fullscreen) args.push_back("--fullscreen");
+        args.push_back("--title");
+        args.push_back("CustomEngine Game (Standalone)");
+    } else {
+        args.push_back(mode == PlayMode::Pip ? "--pip" : "--tray");
+        if (play.pipLockSize) args.push_back("--lock-size");
+        std::string buttons;
+        if (play.pipMinimizeButton) buttons += "min";
+        if (play.pipCloseButton) buttons += buttons.empty() ? "close" : ",close";
+        args.push_back("--pip-buttons");
+        args.push_back(buttons.empty() ? "none" : buttons);
+        if (play.pipButtonsLeft) args.push_back("--pip-buttons-left");
+        if (play.pipOrbitCamera) args.push_back("--pip-orbit");
+    }
+    std::vector<const char*> argv;
+    for (const std::string& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    SDL_Process* p = SDL_CreateProcess(argv.data(), false);
+    if (!p) {
+        CE_LOG_ERROR("%s 실행 실패: %s", PlayModeName(mode), SDL_GetError());
+        return false;
+    }
+    m_processes.push_back(p);
+    CE_LOG_INFO("▶ %s 실행 (씬 %s)", PlayModeName(mode), scene.c_str());
+    return true;
+}
+
+void EditorContext::PollExternalProcesses()
+{
+    for (size_t i = 0; i < m_processes.size();) {
+        int code = 0;
+        if (SDL_WaitProcess(m_processes[i], false, &code)) {
+            CE_LOG_INFO("외부 실행 종료 (코드 %d)", code);
+            SDL_DestroyProcess(m_processes[i]);
+            m_processes.erase(m_processes.begin() + static_cast<long>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+bool EditorContext::KeepPlayChanges(GameObject* playObj)
+{
+    if (!m_playWorld || !playObj) return false;
+    GameObject* edObj = m_editorWorld->Find(playObj->Id());
+    if (!edObj) {
+        CE_LOG_WARN("'%s' 는 플레이 중 생성된 오브젝트라 에디터 월드에 없습니다", playObj->name.c_str());
+        return false;
+    }
+    m_undo.push_back({ MakeSnapshot(), m_selectedId });
+    m_redo.clear();
+    CopyProperties(*playObj, *edObj);
+    const auto& pc = playObj->Components();
+    const auto& ec = edObj->Components();
+    for (size_t i = 0; i < pc.size() && i < ec.size(); ++i) CopyProperties(*pc[i], *ec[i]);
+    m_dirty = true;
+    CE_LOG_INFO("'%s' 플레이 중 값 → 에디터 월드에 반영", playObj->name.c_str());
+    return true;
+}
+
+// ─── 편집 동작 ──────────────────────────────────────────────────────────────
+
+GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
+{
+    World& w = ActiveWorld();
+    BeginChange();
+    const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player" };
+    GameObject* o = w.CreateGameObject(names[static_cast<int>(kind)], parent);
+    if (!parent) o->position = spawnPoint;
+
+    auto addMesh = [&](MeshShape shape) {
+        o->AddComponent<MeshRenderer>()->shape = shape;
+        auto* col = o->AddComponent<BoxCollider>();
+        if (shape == MeshShape::Plane) {
+            col->center = { 0, -0.5f, 0 };
+            o->scale = { 10, 1, 10 };
+        } else if (!parent) {
+            o->position.y += 0.5f; // 바닥 위에 놓이게
+        }
+    };
+    switch (kind) {
+    case CreateKind::Empty: break;
+    case CreateKind::Cube: addMesh(MeshShape::Cube); break;
+    case CreateKind::Sphere: addMesh(MeshShape::Sphere); break;
+    case CreateKind::Plane: addMesh(MeshShape::Plane); break;
+    case CreateKind::Cylinder: addMesh(MeshShape::Cylinder); break;
+    case CreateKind::Light:
+        o->AddComponent<DirectionalLight>();
+        o->rotation = { -50, -30, 0 };
+        if (!parent) o->position.y += 4.0f;
+        break;
+    case CreateKind::Camera:
+        o->AddComponent<CameraComponent>();
+        if (!parent) o->position.y += 1.5f;
+        break;
+    case CreateKind::Player: {
+        o->AddComponent<FirstPersonController>();
+        GameObject* cam = w.CreateGameObject("Main Camera", o);
+        cam->position = { 0, 1.7f, 0 };
+        cam->AddComponent<CameraComponent>();
+        break;
+    }
+    }
+    // 이름이 겹치면 번호를 붙인다
+    const auto& siblings = parent ? parent->Children() : w.Roots();
+    for (const auto& s : siblings)
+        if (s.get() != o && s->name == o->name) {
+            o->name = UniqueSiblingName(w, parent, o->name);
+            break;
+        }
+    Select(o);
+    MarkDirty();
+    return o;
+}
+
+void EditorContext::DeleteSelected()
+{
+    GameObject* sel = Selected();
+    if (!sel) return;
+    BeginChange();
+    CE_LOG_INFO("삭제: %s", sel->name.c_str());
+    ActiveWorld().Destroy(sel);
+    m_selectedId = 0;
+    MarkDirty();
+}
+
+void EditorContext::DuplicateSelected()
+{
+    GameObject* sel = Selected();
+    if (!sel) return;
+    World& w = ActiveWorld();
+    BeginChange();
+    const std::string text = Serialization::ObjectsToString({ sel });
+    GameObject* parent = sel->Parent();
+    const int index = w.SiblingIndex(sel);
+    auto created = Serialization::ObjectsFromString(w, text, parent, true);
+    if (created.empty()) return;
+    GameObject* dup = created.front();
+    dup->name = UniqueSiblingName(w, parent, sel->name);
+    w.SetParent(dup, parent, index + 1, false);
+    Select(dup);
+    MarkDirty();
+}
+
+void EditorContext::CopySelected()
+{
+    if (GameObject* sel = Selected()) {
+        m_clipboard = Serialization::ObjectsToString({ sel });
+        SDL_SetClipboardText(m_clipboard.c_str()); // 다른 에디터 인스턴스로도 붙여 넣을 수 있게
+    }
+}
+
+void EditorContext::Paste()
+{
+    std::string text = m_clipboard;
+    if (char* sys = SDL_GetClipboardText()) {
+        if (SDL_strstr(sys, "CustomEngine.Objects")) text = sys;
+        SDL_free(sys);
+    }
+    if (text.empty()) return;
+    World& w = ActiveWorld();
+    BeginChange();
+    GameObject* sel = Selected();
+    GameObject* parent = sel ? sel->Parent() : nullptr;
+    auto created = Serialization::ObjectsFromString(w, text, parent, true);
+    if (created.empty()) return;
+    if (sel) w.SetParent(created.front(), parent, w.SiblingIndex(sel) + 1, false);
+    Select(created.front());
+    MarkDirty();
+}
+
+void EditorContext::Reparent(GameObject* obj, GameObject* parent, int index)
+{
+    if (!obj || obj == parent || (parent && parent->IsDescendantOf(obj))) return;
+    BeginChange();
+    ActiveWorld().SetParent(obj, parent, index, true);
+    MarkDirty();
+}
+
+} // namespace ce::editor

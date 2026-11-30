@@ -1,0 +1,163 @@
+#pragma once
+#include <SDL3/SDL.h>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "ce/World.h"
+
+namespace ce::editor {
+
+// 플레이 방식 (UE 플레이 버튼 옆 드롭다운 대응)
+enum class PlayMode : int
+{
+    Viewport = 0,   // 에디터 Viewport 안에서 플레이 (PIE) — 1차 목표
+    Standalone = 1, // ce_game.exe 독립 창
+    Pip = 2,        // ce_game.exe --pip (투명 오버레이 창)
+    Tray = 3,       // ce_game.exe --tray (트레이 상주, Ctrl+좌우 클릭 드래그로 PIP)
+};
+const char* PlayModeName(PlayMode m);
+
+struct PlaySettings
+{
+    PlayMode mode = PlayMode::Viewport;
+    // Standalone
+    int  resW = 1280, resH = 720;
+    bool fullscreen = false;
+    // PIP / 트레이
+    bool pipLockSize = false;
+    bool pipMinimizeButton = true;
+    bool pipCloseButton = true;
+    bool pipButtonsLeft = false;
+    bool pipOrbitCamera = false; // 씬 카메라 대신 원점 주위를 도는 카메라
+};
+
+enum class GizmoOp : int { Translate, Rotate, Scale };
+
+// 새로 만들 오브젝트 종류 ("게임 오브젝트" 메뉴, Hierarchy + 버튼)
+enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player };
+
+// 에디터 상태 한곳 모음 (UE UEditorEngine 의 월드·선택·트랜잭션·PIE 부분 대응).
+// 패널들은 이 객체만 보고 그린다.
+class EditorContext
+{
+public:
+    EditorContext();
+    ~EditorContext();
+
+    // ─── 월드 ───
+    World&       EditorWorld() { return *m_editorWorld; }
+    World*       PlayWorld() { return m_playWorld.get(); }
+    // 지금 보여 줄 월드: PIE 중이면 플레이 월드, 아니면 에디터 월드
+    World&       ActiveWorld() { return m_playWorld ? *m_playWorld : *m_editorWorld; }
+    bool         IsPlayingInEditor() const { return m_playWorld != nullptr; }
+    bool         IsPaused() const { return m_paused; }
+
+    // ─── 선택 (ID 로 기억 → PIE 복제 월드에서도 같은 오브젝트가 선택된다) ───
+    GameObject*  Selected();
+    uint64_t     SelectedId() const { return m_selectedId; }
+    void         Select(GameObject* obj) { m_selectedId = obj ? obj->Id() : 0; }
+    void         SelectId(uint64_t id) { m_selectedId = id; }
+
+    // ─── 실행 취소 (월드 스냅샷 방식 트랜잭션) ───
+    // 바뀌기 직전 상태를 저장한다. PIE 중에는 아무것도 안 함 (플레이 월드 변경은 정지 시 사라짐)
+    void BeginChange();
+    void Undo();
+    void Redo();
+    bool CanUndo() const { return !m_undo.empty() && !IsPlayingInEditor(); }
+    bool CanRedo() const { return !m_redo.empty() && !IsPlayingInEditor(); }
+    void MarkDirty() { if (!IsPlayingInEditor()) m_dirty = true; }
+    bool IsDirty() const { return m_dirty; }
+    // 속성 위젯 하나를 드래그하는 동안 스냅샷을 한 번만 찍기 위한 활성 위젯 ID
+    unsigned int ActiveEditId() const { return m_activeEditId; }
+    void         SetActiveEditId(unsigned int id) { m_activeEditId = id; }
+
+    // ─── 씬 파일 ───
+    const std::string& ScenePath() const { return m_scenePath; }
+    void NewScene(bool demo);
+    bool OpenScene(const std::string& path);
+    bool SaveScene(); // 경로가 없으면 false (호출 측이 다른 이름으로 저장 대화상자를 띄움)
+    bool SaveSceneAs(const std::string& path);
+    std::string DefaultSceneDir() const;
+
+    // 파일 대화상자(SDL, 다른 스레드에서 콜백)의 결과를 다음 프레임에 처리
+    enum class DialogAction { None, Open, SaveAs };
+    void ShowOpenDialog(SDL_Window* parent);
+    void ShowSaveAsDialog(SDL_Window* parent);
+    void PollDialogResult();
+
+    // ─── 플레이 ───
+    PlaySettings play;
+    void Play();          // play.mode 에 따라 PIE 또는 외부 실행
+    void StartPIE();
+    void StopPIE();
+    void StopAll();       // PIE + 외부 실행 프로세스 모두
+    void SetPaused(bool p) { m_paused = p; }
+    void StepFrame() { m_stepOnce = true; }
+    void TickPlay(float dt);
+    bool LaunchExternal(PlayMode mode);
+    int  ExternalProcessCount() const { return static_cast<int>(m_processes.size()); }
+    void PollExternalProcesses();
+    // PIE 마우스 잡기 (Viewport 클릭 시 잡고, Shift+F1·Esc·포커스 상실 시 놓는다)
+    void CapturePieMouse(SDL_Window* window);
+    void ReleasePieMouse();
+    bool IsPieMouseCaptured() const { return m_pieCaptured != nullptr; }
+    // PIE 중 선택 오브젝트의 현재 값을 에디터 월드에 반영 (UE "변경 유지" 대응)
+    bool KeepPlayChanges(GameObject* playObj);
+
+    // ─── 편집 동작 ───
+    GameObject* CreateObject(CreateKind kind, GameObject* parent);
+    void DeleteSelected();
+    void DuplicateSelected();
+    void CopySelected();
+    void Paste();
+    bool HasClipboard() const { return !m_clipboard.empty(); }
+    // 오브젝트를 다른 부모/위치로 (Hierarchy 드래그 앤 드롭). parent=nullptr 이면 루트
+    void Reparent(GameObject* obj, GameObject* parent, int index);
+
+    // ─── 뷰포트 관련 요청 ───
+    GizmoOp gizmoOp = GizmoOp::Translate;
+    bool    gizmoLocal = false;
+    bool    snapEnabled = false;
+    float   snapTranslate = 0.5f;
+    float   snapRotate = 15.0f;
+    float   snapScale = 0.1f;
+    bool    showGrid = true;
+    bool    showGizmoIcons = true;
+    bool    focusRequested = false; // 선택 오브젝트로 카메라 이동 (F, 더블클릭)
+    bool    capturePieOnStart = true; // PIE 시작 즉시 게임이 마우스를 잡는다 (UE 기본 동작)
+    bool    pendingPieCapture = false;  // Viewport 패널이 다음 프레임에 처리
+    uint64_t renameRequestId = 0;   // Hierarchy 에서 이름 바꾸기 시작 (F2)
+    Vec3    spawnPoint{ 0, 0, 0 };  // 새 오브젝트 놓을 자리 (Viewport 가 매 프레임 카메라 앞 바닥 지점으로 갱신)
+
+private:
+    void RestoreSnapshot(const std::string& snapshot);
+    std::string MakeSnapshot() const;
+    void ClearHistory();
+
+    std::unique_ptr<World> m_editorWorld;
+    std::unique_ptr<World> m_playWorld;
+    bool                   m_paused = false;
+    bool                   m_stepOnce = false;
+    uint64_t               m_selectedId = 0;
+    SDL_Window*            m_pieCaptured = nullptr;
+
+    struct Snapshot { std::string world; uint64_t selected; };
+    std::vector<Snapshot>  m_undo;
+    std::vector<Snapshot>  m_redo;
+    bool                   m_dirty = false;
+    unsigned int           m_activeEditId = 0;
+
+    std::string            m_scenePath;
+    std::string            m_clipboard;
+
+    std::mutex             m_dialogMutex;
+    DialogAction           m_dialogAction = DialogAction::None;
+    std::string            m_dialogPath;
+
+    std::vector<SDL_Process*> m_processes;
+};
+
+} // namespace ce::editor

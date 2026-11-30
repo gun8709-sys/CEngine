@@ -1,5 +1,6 @@
 // CustomEngine 독립 실행 게임 진입점. 에디터 없이 씬만 띄운다 (SDL3 메인 콜백 방식).
-//   ce_game.exe           : 일반 창 게임 (1인칭 이동)
+//   ce_game.exe           : 일반 창 게임 (씬을 읽어 플레이)
+//   공통: --scene <경로.scene> (에디터가 Standalone/PIP/트레이 실행 시 현재 씬을 임시 저장해 넘긴다)
 //   ce_game.exe --pip     : 테두리 없는 투명 오버레이 창에 녹색 큐브만 (PIP 모드)
 //   ce_game.exe --tray    : 트레이 아이콘으로 상주, Ctrl+좌+우 클릭 드래그 후 떼면 그 지점에 PIP
 //   PIP 옵션: --lock-size (크기 잠금), --pip-buttons min,close|min|close|none (창 버튼), --pip-buttons-left (버튼 왼쪽 위)

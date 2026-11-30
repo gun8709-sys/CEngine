@@ -1,6 +1,9 @@
 # HLSL 단일 소스 → DXIL(D3D12) + SPIR-V(Vulkan) 오프라인 컴파일.
 # 파일명 규칙: <이름>.vert.hlsl / <이름>.frag.hlsl / <이름>.comp.hlsl, 진입점은 main.
 # MSL(iOS/macOS Metal)은 이후 SPIRV-Cross 또는 SDL_shadercross 단계로 추가 예정.
+#
+#   ce_add_shaders(<파일...>)  : 루트에서 한 번. ce_shaders 타깃이 build/shaders 에 컴파일
+#   ce_use_shaders(<타깃>)     : 실행 파일이 ce_shaders 에 의존하고, 빌드 후 실행 파일 옆 shaders/ 로 복사
 
 find_program(CE_DXC dxc
     HINTS ${CMAKE_SOURCE_DIR}/tools/dxc/bin/x64
@@ -9,8 +12,9 @@ if(NOT CE_DXC)
     message(FATAL_ERROR "dxc를 찾지 못했습니다. tools/dxc 에 공식 DXC 릴리스를 풀어 두세요 (SPIR-V 지원 빌드 필요).")
 endif()
 
-function(ce_compile_shaders target)
-    set(out_dir ${CMAKE_BINARY_DIR}/shaders)
+set(CE_SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
+
+function(ce_add_shaders)
     set(outputs)
     foreach(src ${ARGN})
         get_filename_component(abs ${src} ABSOLUTE)
@@ -25,11 +29,11 @@ function(ce_compile_shaders target)
         else()
             message(FATAL_ERROR "셰이더 스테이지를 알 수 없음: ${fname}")
         endif()
-        set(dxil ${out_dir}/${base}.dxil)
-        set(spv  ${out_dir}/${base}.spv)
+        set(dxil ${CE_SHADER_OUT_DIR}/${base}.dxil)
+        set(spv  ${CE_SHADER_OUT_DIR}/${base}.spv)
         add_custom_command(
             OUTPUT ${dxil} ${spv}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${out_dir}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CE_SHADER_OUT_DIR}
             COMMAND ${CE_DXC} -nologo -T ${profile} -E main -Fo ${dxil} ${abs}
             COMMAND ${CE_DXC} -nologo -T ${profile} -E main -spirv -fspv-target-env=vulkan1.0 -Fo ${spv} ${abs}
             DEPENDS ${abs}
@@ -37,10 +41,15 @@ function(ce_compile_shaders target)
             VERBATIM)
         list(APPEND outputs ${dxil} ${spv})
     endforeach()
-    add_custom_target(${target}_shaders DEPENDS ${outputs})
-    add_dependencies(${target} ${target}_shaders)
-    # 실행 파일 옆 shaders/ 로 복사
+    # .hlsl 을 VS 프로젝트에 보이게 하되 VS 기본 FXC 컴파일은 끈다 (DXC 로 직접 컴파일)
+    set_source_files_properties(${ARGN} PROPERTIES VS_TOOL_OVERRIDE "None")
+    add_custom_target(ce_shaders DEPENDS ${outputs} SOURCES ${ARGN})
+    set_target_properties(ce_shaders PROPERTIES FOLDER Engine)
+endfunction()
+
+function(ce_use_shaders target)
+    add_dependencies(${target} ce_shaders)
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${out_dir} $<TARGET_FILE_DIR:${target}>/shaders
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_SHADER_OUT_DIR} $<TARGET_FILE_DIR:${target}>/shaders
         VERBATIM)
 endfunction()

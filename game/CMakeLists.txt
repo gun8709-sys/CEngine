@@ -14,6 +14,4 @@ target_link_libraries(ce_game PRIVATE ce_engine)
 if(MSVC)
     target_compile_options(ce_game PRIVATE /W4 /utf-8)
 endif()
-ce_compile_shaders(ce_game
-    ${CMAKE_SOURCE_DIR}/shaders/triangle.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/triangle.frag.hlsl)
+ce_use_shaders(ce_game)

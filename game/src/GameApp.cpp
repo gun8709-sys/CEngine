@@ -1,23 +1,26 @@
 #include "GameApp.h"
+#include "ce/DemoScene.h"
+#include "ce/Input.h"
 #include "ce/Log.h"
+#include "ce/Serialization.h"
+
 #include <algorithm>
-#include <cmath>
 
 namespace ce::game {
 
-namespace {
-
-constexpr float kEyeHeight = 1.7f;
-constexpr float kPlayerHeight = 1.8f;
-constexpr float kPlayerRadius = 0.3f;  // 충돌용 반 폭 (XZ 정사각형으로 근사)
-constexpr float kWalkSpeed = 4.5f;     // m/s
-constexpr float kRunMultiplier = 2.0f;
-constexpr float kJumpSpeed = 6.5f;     // 약 1.2m 점프
-constexpr float kGravity = 18.0f;      // m/s², 게임 감각용으로 실제보다 크게
-constexpr float kLookSensitivity = 0.0025f; // 라디안/픽셀
-constexpr float kMaxPitch = 1.5533f;   // 89도
-constexpr float kSkin = 0.001f;
-} // namespace
+void LoadSceneFromArgs(World& world, int argc, char** argv, void (*fallback)(World&))
+{
+    std::string path;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (SDL_strcmp(argv[i], "--scene") == 0) path = argv[i + 1];
+    if (path.empty()) {
+        const std::string def = std::string(CE_CONTENT_DIR) + "/scenes/Main.scene";
+        if (SDL_GetPathInfo(def.c_str(), nullptr)) path = def;
+    }
+    if (!path.empty() && Serialization::LoadWorld(world, path)) return;
+    if (!path.empty()) CE_LOG_WARN("씬을 읽지 못해 기본 씬으로 시작합니다: %s", path.c_str());
+    fallback(world);
+}
 
 bool GameApp::Init(int argc, char** argv)
 {
@@ -27,6 +30,7 @@ bool GameApp::Init(int argc, char** argv)
         if (SDL_strcmp(argv[i], "--frames") == 0 && i + 1 < argc) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
         if (SDL_strcmp(argv[i], "--res") == 0 && i + 1 < argc) SDL_sscanf(argv[i + 1], "%dx%d", &reqW, &reqH);
+        if (SDL_strcmp(argv[i], "--title") == 0 && i + 1 < argc) m_title = argv[i + 1];
     }
 
     SDL_SetAppMetadata("CustomEngine Game", "0.1", "dev.customengine.game");
@@ -34,13 +38,14 @@ bool GameApp::Init(int argc, char** argv)
         CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
+    RegisterEngineTypes();
 
     // --res 는 논리 크기(DPI 배율 적용 전)
     const float dpi = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     const float scale = dpi > 0.0f ? dpi : 1.0f;
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN; // 모드 미지정 = 테두리 없는 데스크톱 전체 화면
-    m_window = SDL_CreateWindow("CustomEngine Game", static_cast<int>(reqW * scale), static_cast<int>(reqH * scale), flags);
+    m_window = SDL_CreateWindow(m_title.c_str(), static_cast<int>(reqW * scale), static_cast<int>(reqH * scale), flags);
     if (!m_window) {
         CE_LOG_ERROR("SDL_CreateWindow 실패: %s", SDL_GetError());
         return false;
@@ -54,14 +59,14 @@ bool GameApp::Init(int argc, char** argv)
     const bool gpuDebug = true;
 #endif
     if (!m_gpu.Init(m_window, gpuDebug)) return false;
-    SDL_SetGPUSwapchainParameters(m_gpu.Device(), m_window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+    if (!m_renderer.Init(m_gpu, m_gpu.SwapchainFormat())) return false;
 
-    m_scene = MakeDemoScene();
-    if (!m_renderer.Init(m_gpu, m_gpu.SwapchainFormat(), m_scene)) return false;
+    LoadSceneFromArgs(m_world, argc, argv, BuildDemoWorld);
+    m_world.BeginPlay();
 
     SetMouseCaptured(true);
     m_lastTicks = SDL_GetTicksNS();
-    CE_LOG_INFO("게임 초기화 완료 (백엔드 %s)", m_gpu.BackendName());
+    CE_LOG_INFO("게임 초기화 완료 (씬 '%s', 백엔드 %s)", m_world.name.c_str(), m_gpu.BackendName());
     return true;
 }
 
@@ -70,11 +75,12 @@ void GameApp::SetMouseCaptured(bool captured)
     // 상대 마우스 모드: 커서를 숨기고 창 안에 가둔 채 이동량만 받는다 (FPS 시점)
     SDL_SetWindowRelativeMouseMode(m_window, captured);
     m_mouseCaptured = captured;
-    m_mouseDX = m_mouseDY = 0.0f;
+    Input::SetEnabled(captured);
 }
 
 SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
 {
+    Input::ProcessEvent(e);
     switch (e.type) {
     case SDL_EVENT_QUIT:
         return SDL_APP_SUCCESS;
@@ -83,16 +89,6 @@ SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
         if (!e.key.repeat && (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
             const bool fs = (SDL_GetWindowFlags(m_window) & SDL_WINDOW_FULLSCREEN) != 0;
             SDL_SetWindowFullscreen(m_window, !fs);
-        }
-        if (!e.key.repeat && e.key.key == SDLK_SPACE && m_player.onGround) {
-            m_player.velY = kJumpSpeed;
-            m_player.onGround = false;
-        }
-        break;
-    case SDL_EVENT_MOUSE_MOTION:
-        if (m_mouseCaptured) {
-            m_mouseDX += e.motion.xrel;
-            m_mouseDY += e.motion.yrel;
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -107,82 +103,13 @@ SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
     return SDL_APP_CONTINUE;
 }
 
-bool GameApp::Overlaps(const SceneBox& b) const
-{
-    const float* p = m_player.pos;
-    return p[0] + kPlayerRadius > b.center[0] - b.half[0] && p[0] - kPlayerRadius < b.center[0] + b.half[0] &&
-           p[1] + kPlayerHeight > b.center[1] - b.half[1] && p[1] < b.center[1] + b.half[1] &&
-           p[2] + kPlayerRadius > b.center[2] - b.half[2] && p[2] - kPlayerRadius < b.center[2] + b.half[2];
-}
-
-// 축 하나씩 움직이고 겹친 상자 면에 붙인다 (축 분리 AABB 충돌)
-void GameApp::MoveAxis(int axis, float delta)
-{
-    if (delta == 0.0f) return;
-    float& p = m_player.pos[axis];
-    p += delta;
-    const float extentMin = axis == 1 ? 0.0f : kPlayerRadius;          // 위치 → 플레이어 AABB 최솟값까지
-    const float extentMax = axis == 1 ? kPlayerHeight : kPlayerRadius; // 위치 → 최댓값까지
-    for (const SceneBox& b : m_scene.boxes) {
-        if (!Overlaps(b)) continue;
-        if (delta > 0.0f) {
-            p = b.center[axis] - b.half[axis] - extentMax - kSkin;
-            if (axis == 1) m_player.velY = 0.0f; // 머리 부딪힘
-        } else {
-            p = b.center[axis] + b.half[axis] + extentMin + kSkin;
-            if (axis == 1) { m_player.velY = 0.0f; m_player.onGround = true; } // 상자 위에 착지
-        }
-    }
-}
-
-void GameApp::UpdatePlayer(float dt)
-{
-    Player& pl = m_player;
-    pl.yaw += m_mouseDX * kLookSensitivity;
-    pl.pitch = std::clamp(pl.pitch - m_mouseDY * kLookSensitivity, -kMaxPitch, kMaxPitch);
-    m_mouseDX = m_mouseDY = 0.0f;
-
-    const bool* keys = SDL_GetKeyboardState(nullptr);
-    const float fw = (keys[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (keys[SDL_SCANCODE_S] ? 1.0f : 0.0f);
-    const float rt = (keys[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (keys[SDL_SCANCODE_A] ? 1.0f : 0.0f);
-    float mx = std::sin(pl.yaw) * fw + std::cos(pl.yaw) * rt; // 수평 이동만 (위를 봐도 날지 않음)
-    float mz = -std::cos(pl.yaw) * fw + std::sin(pl.yaw) * rt;
-    const float len = std::sqrt(mx * mx + mz * mz);
-    if (len > 1.0f) { mx /= len; mz /= len; }
-    const bool run = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
-    const float speed = kWalkSpeed * (run ? kRunMultiplier : 1.0f);
-
-    MoveAxis(0, mx * speed * dt);
-    MoveAxis(2, mz * speed * dt);
-
-    pl.velY -= kGravity * dt;
-    pl.onGround = false;
-    MoveAxis(1, pl.velY * dt);
-    if (pl.pos[1] <= 0.0f) { // 바닥면
-        pl.pos[1] = 0.0f;
-        pl.velY = 0.0f;
-        pl.onGround = true;
-    }
-
-    // 격자 밖으로 나가지 않게
-    const float lim = static_cast<float>(m_scene.gridHalfExtent) - kPlayerRadius;
-    pl.pos[0] = std::clamp(pl.pos[0], -lim, lim);
-    pl.pos[2] = std::clamp(pl.pos[2], -lim, lim);
-
-    m_camera.pos[0] = pl.pos[0];
-    m_camera.pos[1] = pl.pos[1] + kEyeHeight;
-    m_camera.pos[2] = pl.pos[2];
-    m_camera.yaw = pl.yaw;
-    m_camera.pitch = pl.pitch;
-}
-
 void GameApp::UpdateTitle(float dt)
 {
     m_titleTimer += dt;
     ++m_titleFrames;
     if (m_titleTimer < 0.5f) return;
-    char title[128];
-    SDL_snprintf(title, sizeof(title), "CustomEngine Game - %.0f FPS (%s)",
+    char title[256];
+    SDL_snprintf(title, sizeof(title), "%s - %s - %.0f FPS (%s)", m_title.c_str(), m_world.name.c_str(),
                  static_cast<double>(m_titleFrames / m_titleTimer), m_gpu.BackendName());
     SDL_SetWindowTitle(m_window, title);
     m_titleTimer = 0.0f;
@@ -200,8 +127,15 @@ SDL_AppResult GameApp::Tick()
         return SDL_APP_CONTINUE;
     }
 
-    UpdatePlayer(dt);
+    m_world.Tick(dt);
+    Input::EndFrame();
     UpdateTitle(dt);
+    if (!m_world.GetActiveCamera(m_camera)) {
+        // 카메라가 없으면 원점을 내려다보는 기본 시점
+        const float origin[3] = { 0, 0, 0 };
+        m_camera = Camera{};
+        m_camera.LookAt(origin);
+    }
 
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(m_gpu.Device());
     if (!cmd) return SDL_APP_FAILURE;
@@ -220,9 +154,7 @@ SDL_AppResult GameApp::Tick()
             m_depthW = w;
             m_depthH = h;
         }
-        float viewProj[16];
-        m_camera.ViewProj(h ? static_cast<float>(w) / static_cast<float>(h) : 1.0f, viewProj);
-        m_renderer.Render(cmd, swapchain, m_depth, viewProj);
+        m_renderer.Render(cmd, swapchain, m_depth, m_world, m_camera, h ? static_cast<float>(w) / static_cast<float>(h) : 1.0f);
     }
     SDL_SubmitGPUCommandBuffer(cmd);
 
@@ -236,9 +168,9 @@ SDL_AppResult GameApp::Tick()
 
 void GameApp::Shutdown()
 {
-    CE_LOG_INFO("종료 시 플레이어 위치 (%.2f, %.2f, %.2f), yaw %.2f",
-                static_cast<double>(m_player.pos[0]), static_cast<double>(m_player.pos[1]),
-                static_cast<double>(m_player.pos[2]), static_cast<double>(m_player.yaw));
+    if (m_world.IsPlaying()) m_world.EndPlay();
+    CE_LOG_INFO("종료 시 카메라 위치 (%.2f, %.2f, %.2f)", static_cast<double>(m_camera.pos[0]),
+                static_cast<double>(m_camera.pos[1]), static_cast<double>(m_camera.pos[2]));
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
         if (m_depth) SDL_ReleaseGPUTexture(m_gpu.Device(), m_depth);

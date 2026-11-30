@@ -1,7 +1,7 @@
 #include "ViewportRenderer.h"
 #include "ce/GpuContext.h"
 #include "ce/Log.h"
-#include "ce/Scene.h"
+#include "ce/World.h"
 
 namespace ce::editor {
 
@@ -12,7 +12,7 @@ constexpr SDL_GPUTextureFormat kColorFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNO
 bool ViewportRenderer::Init(GpuContext& gpu)
 {
     m_gpu = &gpu;
-    if (!m_scene.Init(gpu, kColorFormat, MakeDemoScene())) return false;
+    if (!m_scene.Init(gpu, kColorFormat)) return false;
     Resize(640, 360);
     return m_color != nullptr && m_depth != nullptr;
 }
@@ -46,7 +46,7 @@ void ViewportRenderer::Resize(uint32_t width, uint32_t height)
     ti.layer_count_or_depth = 1;
     ti.num_levels = 1;
     // D3D12: 생성 시 최적 클리어 값을 알려 주지 않으면 매 프레임 성능 경고가 난다
-    const SDL_FColor clear = SceneRenderer::kClearColor;
+    const SDL_FColor clear = { 0.36f, 0.48f, 0.64f, 1.0f }; // 기본 하늘색 (월드 배경색 기본값)
     ti.props = SDL_CreateProperties();
     SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_R_FLOAT, clear.r);
     SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_G_FLOAT, clear.g);
@@ -61,9 +61,9 @@ void ViewportRenderer::Resize(uint32_t width, uint32_t height)
     m_height = height;
 }
 
-void ViewportRenderer::Render(SDL_GPUCommandBuffer* cmd, const float viewProj[16])
+void ViewportRenderer::Render(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera, const RenderOptions& options)
 {
-    m_scene.Render(cmd, m_color, m_depth, viewProj);
+    m_scene.Render(cmd, m_color, m_depth, world, camera, Aspect(), options);
 }
 
 } // namespace ce::editor

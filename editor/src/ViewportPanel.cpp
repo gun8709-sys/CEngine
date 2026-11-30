@@ -1,0 +1,346 @@
+#include "Panels.h"
+#include "EditorContext.h"
+#include "EditorViewportClient.h"
+#include "ViewportRenderer.h"
+#include "ce/Components.h"
+#include "ce/Log.h"
+
+#include "imgui.h"
+#include "ImGuizmo.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace ce::editor {
+
+namespace {
+
+// ─── 피킹: 마우스 광선과 오브젝트 경계 상자 교차 ────────────────────────────
+
+bool RayAabb(const Vec3& o, const Vec3& d, const Vec3& mn, const Vec3& mx, float& tHit)
+{
+    float t0 = 0.0f, t1 = 1e30f;
+    for (int i = 0; i < 3; ++i) {
+        if (std::fabs(d[i]) < 1e-12f) {
+            if (o[i] < mn[i] || o[i] > mx[i]) return false;
+            continue;
+        }
+        float a = (mn[i] - o[i]) / d[i], b = (mx[i] - o[i]) / d[i];
+        if (a > b) std::swap(a, b);
+        t0 = std::max(t0, a);
+        t1 = std::min(t1, b);
+        if (t0 > t1) return false;
+    }
+    tHit = t0;
+    return true;
+}
+
+// 메시가 없는 오브젝트(빛·카메라·빈 오브젝트)도 아이콘 크기만큼 집을 수 있게
+void PickBounds(const GameObject& o, Vec3& mn, Vec3& mx, bool& localSpace)
+{
+    if (auto* mr = o.GetComponent<MeshRenderer>(); mr && mr->enabled) {
+        mr->LocalBounds(mn, mx);
+        localSpace = true;
+        return;
+    }
+    localSpace = false;
+    const Vec3 p = o.WorldPosition();
+    if (auto* fpc = o.GetComponent<FirstPersonController>()) {
+        mn = p - Vec3{ fpc->radius, 0, fpc->radius };
+        mx = p + Vec3{ fpc->radius, fpc->height, fpc->radius };
+        return;
+    }
+    const float r = 0.35f;
+    mn = p - Vec3{ r, r, r };
+    mx = p + Vec3{ r, r, r };
+}
+
+GameObject* Pick(World& world, const Camera& cam, float aspect, float u, float v)
+{
+    const float x = u * 2.0f - 1.0f, y = 1.0f - v * 2.0f;
+    const Mat4 inv = cam.ViewProjMatrix(aspect).Inverse();
+    const Vec3 nearP = inv.TransformPoint({ x, y, 0.0f });
+    const Vec3 farP = inv.TransformPoint({ x, y, 1.0f });
+    const Vec3 dir = Normalize(farP - nearP);
+
+    GameObject* best = nullptr;
+    float bestT = 1e30f;
+    world.ForEach([&](GameObject& o) {
+        if (!o.active) return false;
+        Vec3 mn, mx;
+        bool local = false;
+        PickBounds(o, mn, mx, local);
+        float t = 0.0f;
+        bool hit;
+        if (local) {
+            // 광선을 로컬 공간으로 옮겨 검사 (방향은 정규화하지 않아 t 가 월드 거리와 같다)
+            const Mat4 invM = o.WorldMatrix().Inverse();
+            hit = RayAabb(invM.TransformPoint(nearP), invM.TransformDir(dir), mn, mx, t);
+        } else {
+            hit = RayAabb(nearP, dir, mn, mx, t);
+            t += 0.01f; // 같은 거리면 메시 우선
+        }
+        if (hit && t < bestT) {
+            bestT = t;
+            best = &o;
+        }
+        return true;
+    });
+    return best;
+}
+
+// 화면 중앙 광선이 바닥(y=0)과 만나는 점 — 새 오브젝트 놓을 자리
+Vec3 ComputeSpawnPoint(const Camera& cam)
+{
+    const Vec3 p = cam.Position(), f = cam.ForwardVec();
+    if (f.y < -0.05f) {
+        const float t = -p.y / f.y;
+        if (t > 0.0f && t < 40.0f) return p + f * t;
+    }
+    Vec3 q = p + f * 8.0f;
+    q.y = std::max(q.y, 0.0f);
+    return q;
+}
+
+// 툴바 토글 버튼 (선택 상태면 강조색)
+bool ToolButton(const char* label, bool active, const char* tooltip = nullptr)
+{
+    if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    const bool pressed = ImGui::Button(label);
+    if (active) ImGui::PopStyleColor();
+    if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tooltip);
+    return pressed;
+}
+
+void DrawToolbar(EditorContext& ctx)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 4));
+    if (ToolButton("이동", ctx.gizmoOp == GizmoOp::Translate, "이동 기즈모 (W)")) ctx.gizmoOp = GizmoOp::Translate;
+    ImGui::SameLine();
+    if (ToolButton("회전", ctx.gizmoOp == GizmoOp::Rotate, "회전 기즈모 (E)")) ctx.gizmoOp = GizmoOp::Rotate;
+    ImGui::SameLine();
+    if (ToolButton("스케일", ctx.gizmoOp == GizmoOp::Scale, "스케일 기즈모 (R)")) ctx.gizmoOp = GizmoOp::Scale;
+    ImGui::SameLine();
+    if (ToolButton(ctx.gizmoLocal ? "로컬" : "월드", false, "기즈모 좌표계 전환 (로컬/월드)")) ctx.gizmoLocal = !ctx.gizmoLocal;
+    ImGui::SameLine();
+    if (ToolButton("스냅", ctx.snapEnabled, "격자 스냅 켜기/끄기 (우클릭: 간격 설정)")) ctx.snapEnabled = !ctx.snapEnabled;
+    if (ImGui::BeginPopupContextItem("##SnapSettings")) {
+        ImGui::SetNextItemWidth(120);
+        ImGui::DragFloat("이동 간격(m)", &ctx.snapTranslate, 0.05f, 0.01f, 100.0f, "%.2f");
+        ImGui::SetNextItemWidth(120);
+        ImGui::DragFloat("회전 간격(도)", &ctx.snapRotate, 0.5f, 1.0f, 180.0f, "%.0f");
+        ImGui::SetNextItemWidth(120);
+        ImGui::DragFloat("스케일 간격", &ctx.snapScale, 0.01f, 0.01f, 10.0f, "%.2f");
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (ToolButton("격자", ctx.showGrid, "바닥 격자 표시")) ctx.showGrid = !ctx.showGrid;
+    ImGui::SameLine();
+    if (ToolButton("아이콘", ctx.showGizmoIcons, "빛·카메라·충돌체 등 보조선 표시")) ctx.showGizmoIcons = !ctx.showGizmoIcons;
+
+    // 가운데: 플레이 컨트롤
+    const float playWidth = 330.0f * ImGui::GetStyle().FontScaleDpi;
+    const float center = (ImGui::GetWindowContentRegionMax().x - playWidth) * 0.5f;
+    ImGui::SameLine(std::max(center, ImGui::GetCursorPosX() + 16.0f));
+    DrawPlayControls(ctx);
+    ImGui::PopStyleVar();
+}
+
+} // namespace
+
+void DrawPlayControls(EditorContext& ctx)
+{
+    const bool pie = ctx.IsPlayingInEditor();
+    const bool external = ctx.ExternalProcessCount() > 0;
+
+    if (!pie) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.42f, 0.18f, 1));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.55f, 0.24f, 1));
+        if (ImGui::Button("▶ 플레이")) ctx.Play();
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("%s 로 플레이 (Alt+P)\n오른쪽 ▼ 에서 플레이 방식 선택", PlayModeName(ctx.play.mode));
+    } else {
+        if (ToolButton(ctx.IsPaused() ? "▶ 계속" : "Ⅱ 일시정지", ctx.IsPaused(), "일시정지/계속 (Pause)")) ctx.SetPaused(!ctx.IsPaused());
+        if (ctx.IsPaused()) {
+            ImGui::SameLine();
+            if (ImGui::Button("한 프레임")) ctx.StepFrame();
+        }
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!pie && !external);
+    ImGui::PushStyleColor(ImGuiCol_Button, (pie || external) ? ImVec4(0.55f, 0.16f, 0.14f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
+    if (ImGui::Button("■ 정지")) ctx.StopAll();
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("플레이 정지 (Esc) — 외부 실행 창(Standalone/PIP/트레이)도 닫는다");
+    ImGui::EndDisabled();
+
+    ImGui::SameLine();
+    char modeLabel[96];
+    SDL_snprintf(modeLabel, sizeof(modeLabel), "%s ▼###PlayMode", PlayModeName(ctx.play.mode));
+    if (ImGui::Button(modeLabel)) ImGui::OpenPopup("##PlayModePopup");
+    if (ImGui::BeginPopup("##PlayModePopup")) {
+        ImGui::TextDisabled("플레이 방식");
+        for (int m = 0; m < 4; ++m) {
+            const PlayMode pm = static_cast<PlayMode>(m);
+            if (ImGui::RadioButton(PlayModeName(pm), ctx.play.mode == pm)) ctx.play.mode = pm;
+        }
+        ImGui::Checkbox("PIE 시작 시 마우스 잡기", &ctx.capturePieOnStart);
+        ImGui::Separator();
+        ImGui::TextDisabled("독립 창 (Standalone)");
+        ImGui::SetNextItemWidth(150);
+        ImGui::InputInt2("해상도", &ctx.play.resW);
+        ImGui::Checkbox("전체 화면", &ctx.play.fullscreen);
+        ImGui::Separator();
+        ImGui::TextDisabled("PIP / 트레이");
+        ImGui::Checkbox("크기 조절 잠금", &ctx.play.pipLockSize);
+        ImGui::Checkbox("최소화(_) 버튼", &ctx.play.pipMinimizeButton);
+        ImGui::Checkbox("닫기(X) 버튼", &ctx.play.pipCloseButton);
+        ImGui::Checkbox("버튼을 왼쪽 위에", &ctx.play.pipButtonsLeft);
+        ImGui::Checkbox("궤도 카메라 (씬 카메라 대신)", &ctx.play.pipOrbitCamera);
+        ImGui::Separator();
+        ImGui::TextDisabled("외부 실행은 현재 씬을 임시 저장해 ce_game.exe 로 띄웁니다");
+        if (ImGui::MenuItem("지금 이 방식으로 실행")) {
+            ImGui::CloseCurrentPopup();
+            ctx.Play();
+        }
+        ImGui::EndPopup();
+    }
+    if (external) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.5f, 1), "외부 실행 %d", ctx.ExternalProcessCount());
+    }
+}
+
+void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    const bool visible = ImGui::Begin(kViewportWindow, open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    frame.visible = visible;
+    EditorViewportClient& client = *frame.client;
+    const bool pie = ctx.IsPlayingInEditor();
+
+    if (!visible) {
+        client.StopNavigation(); // 패널이 가려지면 커서 잠금 해제
+        ImGui::End();
+        return;
+    }
+
+    // --- 툴바 ---
+    ImGui::SetCursorPos(ImVec2(6, ImGui::GetCursorPosY() + 4)); // 탭 막대 아래부터
+    ImGui::BeginGroup();
+    DrawToolbar(ctx);
+    ImGui::EndGroup();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2);
+
+    // --- 씬 이미지 ---
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    // 렌더 타깃은 프레임버퍼 픽셀 기준 (고DPI 화면에서 흐려지지 않게)
+    const ImVec2 fb = ImGui::GetWindowViewport()->FramebufferScale;
+    frame.wantW = static_cast<uint32_t>(std::lround(std::max(avail.x, 1.0f) * (fb.x > 0 ? fb.x : 1.0f)));
+    frame.wantH = static_cast<uint32_t>(std::lround(std::max(avail.y, 1.0f) * (fb.y > 0 ? fb.y : 1.0f)));
+    const float aspect = avail.y > 0 ? avail.x / avail.y : 1.0f;
+
+    // 이번 프레임 카메라: PIE 면 씬의 활성 카메라, 아니면 에디터 카메라
+    World& world = ctx.ActiveWorld();
+    frame.usingGameCamera = pie && world.GetActiveCamera(frame.camera);
+    if (!frame.usingGameCamera) frame.camera = client.Camera();
+    ctx.spawnPoint = ComputeSpawnPoint(client.Camera());
+
+    if (!frame.renderer->Texture() || avail.x <= 0 || avail.y <= 0) {
+        ImGui::End();
+        return;
+    }
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(frame.renderer->Texture())), avail);
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // 에디터 카메라 조작 (PIE 중에는 쉰다)
+    client.Tick(pie ? EditorMode::Play : EditorMode::Edit, hovered, ImGui::GetIO().DeltaTime);
+
+    // --- 기즈모 (선택 오브젝트). PIE 중에도 마우스를 놓은 상태(Shift+F1)면 움직일 수 있다 ---
+    static bool s_gizmoWasUsing = false;
+    GameObject* sel = ctx.Selected();
+    bool gizmoHot = false;
+    // 게임 카메라 화면(PIE)에는 기즈모를 띄우지 않는다 — 편집은 Hierarchy/Details 로
+    if (sel && !frame.usingGameCamera && !(pie && ctx.IsPieMouseCaptured()) && !client.IsBusy()) {
+        ImGuizmo::SetOrthographic(false);
+        ImGuizmo::SetDrawlist(dl);
+        ImGuizmo::SetRect(origin.x, origin.y, avail.x, avail.y);
+        const Mat4 view = frame.camera.ViewMatrix();
+        const Mat4 proj = frame.camera.ProjMatrix(aspect);
+        Mat4 m = sel->WorldMatrix();
+        const ImGuizmo::OPERATION op = ctx.gizmoOp == GizmoOp::Translate ? ImGuizmo::TRANSLATE
+                                     : ctx.gizmoOp == GizmoOp::Rotate    ? ImGuizmo::ROTATE
+                                                                         : ImGuizmo::SCALE;
+        // 스케일은 항상 로컬 축
+        const ImGuizmo::MODE mode = (ctx.gizmoLocal || ctx.gizmoOp == GizmoOp::Scale) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
+        float snap[3] = {};
+        const float s = ctx.gizmoOp == GizmoOp::Translate ? ctx.snapTranslate : ctx.gizmoOp == GizmoOp::Rotate ? ctx.snapRotate : ctx.snapScale;
+        snap[0] = snap[1] = snap[2] = s;
+        const bool snapping = ctx.snapEnabled != ImGui::GetIO().KeyCtrl; // Ctrl 누르면 반대로
+        const Vec3 oldP = sel->position, oldR = sel->rotation, oldS = sel->scale;
+        if (ImGuizmo::Manipulate(view.m, proj.m, op, mode, m.m, nullptr, snapping ? snap : nullptr)) {
+            sel->SetWorldMatrix(m);
+            if (!s_gizmoWasUsing) {
+                // 바뀌기 전 값으로 스냅샷을 남기고 다시 적용 (실행 취소 단위 = 한 번의 끌기)
+                const Vec3 nP = sel->position, nR = sel->rotation, nS = sel->scale;
+                sel->position = oldP; sel->rotation = oldR; sel->scale = oldS;
+                ctx.BeginChange();
+                sel->position = nP; sel->rotation = nR; sel->scale = nS;
+            }
+            ctx.MarkDirty();
+        }
+        s_gizmoWasUsing = ImGuizmo::IsUsing();
+        gizmoHot = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
+    } else {
+        s_gizmoWasUsing = false;
+    }
+
+    // PIE 시작 직후 자동 마우스 잡기
+    if (pie && ctx.pendingPieCapture) {
+        ctx.pendingPieCapture = false;
+        const ImGuiViewport* vp = ImGui::GetWindowViewport();
+        ctx.CapturePieMouse(SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(vp->PlatformHandle))));
+    }
+    // --- 클릭: 편집 중이면 선택, PIE 중이면 마우스 잡기 ---
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !gizmoHot && !client.IsBusy() && !ImGui::GetIO().KeyAlt) {
+        if (pie) {
+            const ImGuiViewport* vp = ImGui::GetWindowViewport();
+            ctx.CapturePieMouse(SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(vp->PlatformHandle))));
+        } else {
+            const ImVec2 mp = ImGui::GetMousePos();
+            ctx.Select(Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y));
+        }
+    }
+    if (hovered && !pie && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ctx.Selected()) ctx.focusRequested = true;
+
+    // --- 오버레이 ---
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    char info[160];
+    SDL_snprintf(info, sizeof(info), "%s | %s | %ux%u%s", pie ? (frame.usingGameCamera ? "게임 카메라" : "에디터 카메라 (씬에 카메라 없음)") : "원근",
+                 frame.backendName, frame.renderer->Width(), frame.renderer->Height(), ctx.IsPaused() ? " | 일시정지" : "");
+    dl->AddText(ImVec2(origin.x + 8, origin.y + 6), IM_COL32(230, 230, 230, 200), info);
+    if (pie) {
+        // UE PIE 처럼 뷰포트 테두리 강조 + 조작 안내
+        dl->AddRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), IM_COL32(255, 150, 30, 255), 0.0f, 0, 3.0f);
+        const char* hint = ctx.IsPieMouseCaptured() ? "플레이 중 — WASD 이동 · 마우스 시점 · Space 점프 · Shift+F1 마우스 놓기 · Esc 정지"
+                                                    : "플레이 중 — 뷰포트를 클릭하면 조작 시작 · Esc 정지 (변경 사항은 정지하면 사라집니다)";
+        const ImVec2 ts = ImGui::CalcTextSize(hint);
+        const ImVec2 p(origin.x + (avail.x - ts.x) * 0.5f, origin.y + avail.y - line - 8);
+        dl->AddRectFilled(ImVec2(p.x - 8, p.y - 3), ImVec2(p.x + ts.x + 8, p.y + ts.y + 3), IM_COL32(0, 0, 0, 150), 4.0f);
+        dl->AddText(p, IM_COL32(255, 200, 120, 255), hint);
+    } else {
+        char help[200];
+        SDL_snprintf(help, sizeof(help), "우클릭+WASD 비행 · 휠 앞뒤 · 가운데 끌기 팬 · Alt+왼쪽 궤도 · F 초점 | 속도 %.1f m/s",
+                     static_cast<double>(client.Speed()));
+        dl->AddText(ImVec2(origin.x + 8, origin.y + avail.y - line - 4), IM_COL32(220, 220, 220, 150), help);
+    }
+    ImGui::End();
+}
+
+} // namespace ce::editor

@@ -1,28 +1,67 @@
 #include "EditorApp.h"
+#include "EditorLog.h"
 #include "EditorStyle.h"
+#include "ce/Components.h"
+#include "ce/Input.h"
 #include "ce/Log.h"
+#include "ce/Serialization.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // DockBuilder API
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlgpu3.h"
+#include "ImGuizmo.h"
+
+#include <algorithm>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+namespace {
+// Alt+문자 단축키(Alt+P 등)를 누르면 Windows 가 창 메뉴 니모닉 검색(SC_KEYMENU)으로 경고음을 내는 것을 막는다.
+// (Alt+Space 시스템 메뉴는 그대로 둔다)
+WNDPROC g_prevWndProc = nullptr;
+LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_KEYMENU && lp != ' ') return 0;
+    return CallWindowProcW(g_prevWndProc, hwnd, msg, wp, lp);
+}
+void DisableAltMenuMode(SDL_Window* window)
+{
+    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return;
+    g_prevWndProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditorWndProc)));
+}
+} // namespace
+#endif
 
 namespace ce::editor {
 
 bool EditorApp::Init(int argc, char** argv)
 {
     bool resetLayoutArg = false;
+    std::string sceneArg;
     for (int i = 1; i < argc; ++i) {
         if (SDL_strcmp(argv[i], "--frames") == 0 && i + 1 < argc) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--reset-layout") == 0) resetLayoutArg = true;
+        if (SDL_strcmp(argv[i], "--scene") == 0 && i + 1 < argc) sceneArg = argv[i + 1];
+        if (SDL_strcmp(argv[i], "--autoplay") == 0) m_autoPlay = true;
+        if (SDL_strcmp(argv[i], "--autolaunch") == 0 && i + 1 < argc) m_autoLaunch = argv[i + 1]; // standalone|pip|tray
     }
 
     ce::InitLog(false);
+    EditorLog::Install();
     SDL_SetAppMetadata("CustomEngine Editor", "0.1", "dev.customengine.editor");
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"); // 다른 창에서 돌아올 때 첫 클릭도 에디터가 받는다
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
+    RegisterEngineTypes();
 
     const float dpi = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     const float scale = dpi > 0.0f ? dpi : 1.0f;
@@ -34,6 +73,9 @@ bool EditorApp::Init(int argc, char** argv)
     }
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_ShowWindow(m_window);
+#ifdef _WIN32
+    DisableAltMenuMode(m_window);
+#endif
 
 #ifdef NDEBUG
     const bool gpuDebug = false;
@@ -42,8 +84,21 @@ bool EditorApp::Init(int argc, char** argv)
 #endif
     if (!m_gpu.Init(m_window, gpuDebug)) return false;
     if (!m_viewport.Init(m_gpu)) return false;
-    const float origin[3] = { 0, 0, 0 };
-    m_viewportClient.Camera().LookAt(origin);
+
+    // --- 시작 씬: --scene > content/scenes/Main.scene > 데모 씬(Main.scene 으로 저장) ---
+    const std::string mainScene = m_ctx.DefaultSceneDir() + "/Main.scene";
+    const std::string startScene = !sceneArg.empty() ? sceneArg : mainScene;
+    if (!SDL_GetPathInfo(startScene.c_str(), nullptr) || !m_ctx.OpenScene(startScene)) {
+        m_ctx.NewScene(true);
+        SDL_CreateDirectory(m_ctx.DefaultSceneDir().c_str());
+        m_ctx.SaveSceneAs(sceneArg.empty() ? mainScene : sceneArg);
+    }
+    EditorCamera& cam = m_viewportClient.Camera();
+    cam.pos[0] = 9.0f;
+    cam.pos[1] = 7.0f;
+    cam.pos[2] = 12.0f;
+    const float origin[3] = { 0, 0.5f, 0 };
+    cam.LookAt(origin);
 
     // --- ImGui ---
     IMGUI_CHECKVERSION();
@@ -54,8 +109,8 @@ bool EditorApp::Init(int argc, char** argv)
     io.ConfigDpiScaleViewports = true;
     io.ConfigWindowsMoveFromTitleBarOnly = true; // Viewport 안 드래그가 창 이동이 되지 않게
 
-    // 레이아웃은 실행 파일 옆 editor_layout.ini 에 저장 (UE의 EditorLayout.ini 대응)
-    m_iniPath = std::string(SDL_GetBasePath()) + "editor_layout.ini";
+    // 레이아웃은 실행 파일 옆에 저장 (UE의 EditorLayout.ini 대응). 패널 구성이 바뀌면 파일 이름의 버전을 올린다
+    m_iniPath = std::string(SDL_GetBasePath()) + "editor_layout_v2.ini";
     if (resetLayoutArg) SDL_RemovePath(m_iniPath.c_str());
     io.IniFilename = m_iniPath.c_str();
 
@@ -71,8 +126,13 @@ bool EditorApp::Init(int argc, char** argv)
     init.PresentMode = SDL_GPU_PRESENTMODE_VSYNC;
     ImGui_ImplSDLGPU3_Init(&init);
 
-    m_startTicks = SDL_GetTicksNS();
-    CE_LOG_INFO("에디터 초기화 완료 (백엔드 %s, 배율 %.2f)", m_gpu.BackendName(), static_cast<double>(scale));
+    m_frame.renderer = &m_viewport;
+    m_frame.client = &m_viewportClient;
+    m_frame.backendName = m_gpu.BackendName();
+    Input::SetEnabled(false);
+    m_lastTicks = SDL_GetTicksNS();
+    CE_LOG_INFO("에디터 초기화 완료 (백엔드 %s, 배율 %.2f, 씬 '%s')", m_gpu.BackendName(), static_cast<double>(scale),
+                m_ctx.EditorWorld().name.c_str());
     return true;
 }
 
@@ -80,48 +140,224 @@ SDL_AppResult EditorApp::HandleEvent(const SDL_Event& event)
 {
     ImGui_ImplSDL3_ProcessEvent(&event);
     m_viewportClient.OnSdlEvent(event);
-    if (event.type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS;
-    if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(m_window))
-        return SDL_APP_SUCCESS;
+
+    if (m_ctx.IsPlayingInEditor()) {
+        if (m_ctx.IsPieMouseCaptured()) Input::ProcessEvent(event);
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+            // UE PIE 단축키: Esc 정지, Shift+F1 마우스 놓기
+            if (event.key.key == SDLK_ESCAPE) m_ctx.StopPIE();
+            else if (event.key.key == SDLK_F1 && (event.key.mod & SDL_KMOD_SHIFT)) m_ctx.ReleasePieMouse();
+        }
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) m_ctx.ReleasePieMouse();
+    }
+
+    if (event.type == SDL_EVENT_QUIT ||
+        (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(m_window)))
+        RequestAction(PendingAction::Quit);
     return SDL_APP_CONTINUE;
 }
+
+// ─── 파일 동작 ──────────────────────────────────────────────────────────────
+
+void EditorApp::RequestAction(PendingAction a)
+{
+    if (m_ctx.IsDirty() && m_maxFrames == 0) {
+        m_pending = a;
+        m_openUnsavedModal = true;
+        return;
+    }
+    RunAction(a);
+}
+
+void EditorApp::RunAction(PendingAction a)
+{
+    switch (a) {
+    case PendingAction::Quit: m_quit = true; break;
+    case PendingAction::NewEmpty: m_ctx.NewScene(false); break;
+    case PendingAction::NewDemo: m_ctx.NewScene(true); break;
+    case PendingAction::Open: m_ctx.ShowOpenDialog(m_window); break;
+    case PendingAction::None: break;
+    }
+}
+
+void EditorApp::Save(bool saveAs)
+{
+    if (m_ctx.IsPlayingInEditor()) {
+        CE_LOG_WARN("플레이 중에는 저장할 수 없습니다 (정지 후 저장)");
+        return;
+    }
+    if (saveAs || !m_ctx.SaveScene()) m_ctx.ShowSaveAsDialog(m_window);
+}
+
+void EditorApp::DrawUnsavedChangesModal()
+{
+    if (m_openUnsavedModal) {
+        ImGui::OpenPopup("저장하지 않은 변경 사항");
+        m_openUnsavedModal = false;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("저장하지 않은 변경 사항", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("'%s' 씬에 저장하지 않은 변경 사항이 있습니다. 저장할까요?", m_ctx.EditorWorld().name.c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("저장", ImVec2(120, 0))) {
+            m_ctx.StopPIE();
+            if (m_ctx.SaveScene()) RunAction(m_pending);
+            else m_ctx.ShowSaveAsDialog(m_window);
+            m_pending = PendingAction::None;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("저장 안 함", ImVec2(120, 0))) {
+            RunAction(m_pending);
+            m_pending = PendingAction::None;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("취소", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            m_pending = PendingAction::None;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+// ─── 메뉴·단축키 ────────────────────────────────────────────────────────────
 
 void EditorApp::DrawMainMenu()
 {
     if (!ImGui::BeginMainMenuBar()) return;
+    const bool pie = m_ctx.IsPlayingInEditor();
     if (ImGui::BeginMenu("파일")) {
-        ImGui::MenuItem("새 레벨", "Ctrl+N", false, false);
-        ImGui::MenuItem("레벨 열기...", "Ctrl+O", false, false);
-        ImGui::MenuItem("저장", "Ctrl+S", false, false);
+        if (ImGui::MenuItem("새 씬", "Ctrl+N")) RequestAction(PendingAction::NewEmpty);
+        if (ImGui::MenuItem("새 씬 (데모 내용)")) RequestAction(PendingAction::NewDemo);
+        if (ImGui::MenuItem("씬 열기...", "Ctrl+O")) RequestAction(PendingAction::Open);
         ImGui::Separator();
-        if (ImGui::MenuItem("종료", "Alt+F4")) m_quit = true;
+        if (ImGui::MenuItem("저장", "Ctrl+S", false, !pie)) Save(false);
+        if (ImGui::MenuItem("다른 이름으로 저장...", "Ctrl+Shift+S", false, !pie)) Save(true);
+        ImGui::Separator();
+        if (ImGui::MenuItem("종료", "Alt+F4")) RequestAction(PendingAction::Quit);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("편집")) {
-        ImGui::MenuItem("실행 취소", "Ctrl+Z", false, false);
-        ImGui::MenuItem("다시 실행", "Ctrl+Y", false, false);
+        if (ImGui::MenuItem("실행 취소", "Ctrl+Z", false, m_ctx.CanUndo())) m_ctx.Undo();
+        if (ImGui::MenuItem("다시 실행", "Ctrl+Y", false, m_ctx.CanRedo())) m_ctx.Redo();
+        ImGui::Separator();
+        const bool sel = m_ctx.Selected() != nullptr;
+        if (ImGui::MenuItem("복사", "Ctrl+C", false, sel)) m_ctx.CopySelected();
+        if (ImGui::MenuItem("붙여넣기", "Ctrl+V", false, m_ctx.HasClipboard())) m_ctx.Paste();
+        if (ImGui::MenuItem("복제", "Ctrl+D", false, sel)) m_ctx.DuplicateSelected();
+        if (ImGui::MenuItem("삭제", "Delete", false, sel)) m_ctx.DeleteSelected();
+        if (ImGui::MenuItem("이름 바꾸기", "F2", false, sel)) m_ctx.renameRequestId = m_ctx.SelectedId();
+        ImGui::Separator();
+        if (ImGui::MenuItem("선택에 초점", "F", false, sel)) m_ctx.focusRequested = true;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("게임 오브젝트")) {
+        DrawCreateObjectMenuItems(m_ctx, nullptr);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("플레이")) {
+        if (!pie && ImGui::MenuItem("플레이", "Alt+P")) m_ctx.Play();
+        if (pie && ImGui::MenuItem(m_ctx.IsPaused() ? "계속" : "일시정지", "Pause")) m_ctx.SetPaused(!m_ctx.IsPaused());
+        if (ImGui::MenuItem("정지", "Esc", false, pie || m_ctx.ExternalProcessCount() > 0)) m_ctx.StopAll();
+        ImGui::Separator();
+        ImGui::TextDisabled("플레이 방식");
+        for (int m = 0; m < 4; ++m) {
+            const PlayMode pm = static_cast<PlayMode>(m);
+            if (ImGui::MenuItem(PlayModeName(pm), nullptr, m_ctx.play.mode == pm)) m_ctx.play.mode = pm;
+        }
+        ImGui::Separator();
+        for (int m = 1; m < 4; ++m) {
+            const PlayMode pm = static_cast<PlayMode>(m);
+            char label[64];
+            SDL_snprintf(label, sizeof(label), "지금 %s 로 실행", PlayModeName(pm));
+            if (ImGui::MenuItem(label)) m_ctx.LaunchExternal(pm);
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("창")) {
         ImGui::MenuItem(kViewportWindow, nullptr, &m_panels.viewport);
-        ImGui::MenuItem(kOutlinerWindow, nullptr, &m_panels.outliner);
+        ImGui::MenuItem(kHierarchyWindow, nullptr, &m_panels.hierarchy);
         ImGui::MenuItem(kDetailsWindow, nullptr, &m_panels.details);
+        ImGui::MenuItem(kOutputLogWindow, nullptr, &m_panels.outputLog);
         ImGui::Separator();
         if (ImGui::MenuItem("레이아웃 초기화")) m_resetLayout = true;
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("도움말")) {
+        ImGui::MenuItem("조작법", "F1", &m_showHelp);
         ImGui::MenuItem("ImGui 데모 창 (스타일 편집기 포함)", nullptr, &m_showDemo);
         ImGui::EndMenu();
     }
-    char fps[32];
-    SDL_snprintf(fps, sizeof(fps), "%.0f FPS", static_cast<double>(ImGui::GetIO().Framerate));
-    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(fps).x - 16.0f);
-    ImGui::TextDisabled("%s", fps);
+
+    // 오른쪽: 씬 경로 · FPS
+    char right[256];
+    SDL_snprintf(right, sizeof(right), "%s%s   %.0f FPS", m_ctx.ScenePath().empty() ? "(저장 안 된 씬)" : m_ctx.ScenePath().c_str(),
+                 m_ctx.IsDirty() ? " *" : "", static_cast<double>(ImGui::GetIO().Framerate));
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 20.0f, ImGui::GetWindowWidth() - ImGui::CalcTextSize(right).x - 16.0f));
+    ImGui::TextDisabled("%s", right);
     ImGui::EndMainMenuBar();
 }
 
-// UE 기본 배치 근사: 가운데 Viewport, 오른쪽 위 Outliner, 오른쪽 아래 Details
+void EditorApp::HandleShortcuts()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    const bool pieCaptured = m_ctx.IsPieMouseCaptured();
+    if (pieCaptured) return; // 게임이 키보드를 쓰는 중
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+
+    // 텍스트 입력 중에도 동작하는 것
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) Save(false);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) Save(true);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) RequestAction(PendingAction::Open);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N)) RequestAction(PendingAction::NewEmpty);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_P) && !m_ctx.IsPlayingInEditor()) m_ctx.Play();
+    if (ImGui::IsKeyPressed(ImGuiKey_Pause) && m_ctx.IsPlayingInEditor()) m_ctx.SetPaused(!m_ctx.IsPaused());
+    if (ImGui::IsKeyPressed(ImGuiKey_F1, false) && !io.KeyShift) m_showHelp = !m_showHelp;
+    if (io.WantTextInput) return;
+
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) m_ctx.Undo();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
+        m_ctx.Redo();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D)) m_ctx.DuplicateSelected();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) m_ctx.CopySelected();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) m_ctx.Paste();
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) m_ctx.DeleteSelected();
+    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && m_ctx.Selected()) m_ctx.renameRequestId = m_ctx.SelectedId();
+
+    // 뷰포트 조작 키 (우클릭 비행 중에는 WASD/QE 가 카메라 이동이므로 제외)
+    if (m_viewportClient.IsBusy() || io.KeyCtrl || io.KeyAlt) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false) && m_ctx.Selected()) m_ctx.focusRequested = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_W, false)) m_ctx.gizmoOp = GizmoOp::Translate;
+    if (ImGui::IsKeyPressed(ImGuiKey_E, false)) m_ctx.gizmoOp = GizmoOp::Rotate;
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false)) m_ctx.gizmoOp = GizmoOp::Scale;
+}
+
+void EditorApp::DrawControlsHelp()
+{
+    if (!m_showHelp) return;
+    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("조작법", &m_showHelp, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::SeparatorText("Viewport (편집)");
+        ImGui::BulletText("왼쪽 클릭: 선택 · 더블클릭/F: 초점");
+        ImGui::BulletText("우클릭 유지 + WASD/QE: 비행 · 우클릭 중 휠: 속도 · Shift: 가속");
+        ImGui::BulletText("휠: 앞뒤 이동 · 가운데 버튼 끌기: 팬 · Alt+왼쪽 끌기: 궤도 회전");
+        ImGui::BulletText("W/E/R: 이동/회전/스케일 기즈모 · Ctrl 누른 채 끌기: 스냅 반전");
+        ImGui::SeparatorText("편집");
+        ImGui::BulletText("Ctrl+Z/Y: 실행 취소/다시 · Ctrl+D 복제 · Ctrl+C/V 복사/붙여넣기 · Delete 삭제 · F2 이름");
+        ImGui::BulletText("Hierarchy 드래그: 가운데에 놓으면 자식, 위/아래 가장자리에 놓으면 순서 변경");
+        ImGui::BulletText("Ctrl+S 저장 · Ctrl+Shift+S 다른 이름 · Ctrl+O 열기 · Ctrl+N 새 씬");
+        ImGui::SeparatorText("플레이");
+        ImGui::BulletText("Alt+P 또는 ▶: 선택한 플레이 방식으로 실행 (뷰포트/독립 창/PIP/트레이)");
+        ImGui::BulletText("PIE: 뷰포트 클릭 → 조작 시작 · Shift+F1 마우스 놓기 · Esc 정지 · Pause 일시정지");
+        ImGui::BulletText("PIE 중 Details 수정은 정지하면 사라짐 ('값을 에디터에 유지' 버튼으로 반영 가능)");
+    }
+    ImGui::End();
+}
+
+// ─── 레이아웃 ───────────────────────────────────────────────────────────────
+
+// Unity 배치 근사: 왼쪽 Hierarchy, 가운데 Viewport, 오른쪽 Details, 아래 Output Log
 void EditorApp::BuildDefaultLayout(unsigned int dockspaceId)
 {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -130,13 +366,14 @@ void EditorApp::BuildDefaultLayout(unsigned int dockspaceId)
     ImGui::DockBuilderSetNodeSize(dockspaceId, vp->WorkSize);
 
     ImGuiID center = dockspaceId;
-    const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.22f, nullptr, &center);
-    ImGuiID rightBottom = 0;
-    const ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.45f, nullptr, &rightBottom);
+    const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.25f, nullptr, &center);
+    const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.22f, nullptr, &center);
+    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.24f, nullptr, &center);
 
     ImGui::DockBuilderDockWindow(kViewportWindow, center);
-    ImGui::DockBuilderDockWindow(kOutlinerWindow, rightTop);
-    ImGui::DockBuilderDockWindow(kDetailsWindow, rightBottom);
+    ImGui::DockBuilderDockWindow(kHierarchyWindow, left);
+    ImGui::DockBuilderDockWindow(kDetailsWindow, right);
+    ImGui::DockBuilderDockWindow(kOutputLogWindow, bottom);
     ImGui::DockBuilderFinish(dockspaceId);
 }
 
@@ -153,27 +390,131 @@ void EditorApp::DrawDockSpace()
     ImGui::DockSpaceOverViewport(id, ImGui::GetMainViewport());
 }
 
+// ─── 뷰포트 보조 ────────────────────────────────────────────────────────────
+
+void EditorApp::FocusSelected()
+{
+    GameObject* o = m_ctx.Selected();
+    if (!o) return;
+    Vec3 mn, mx;
+    if (auto* mr = o->GetComponent<MeshRenderer>()) {
+        mr->LocalBounds(mn, mx);
+        const Mat4 m = o->WorldMatrix();
+        Vec3 wmn{ 1e30f, 1e30f, 1e30f }, wmx{ -1e30f, -1e30f, -1e30f };
+        for (int i = 0; i < 8; ++i) {
+            const Vec3 p = m.TransformPoint({ (i & 1) ? mx.x : mn.x, (i & 2) ? mx.y : mn.y, (i & 4) ? mx.z : mn.z });
+            for (int k = 0; k < 3; ++k) {
+                wmn[k] = std::min(wmn[k], p[k]);
+                wmx[k] = std::max(wmx[k], p[k]);
+            }
+        }
+        m_viewportClient.Focus((wmn + wmx) * 0.5f, Length(wmx - wmn) * 0.5f);
+    } else {
+        m_viewportClient.Focus(o->WorldPosition(), 1.0f);
+    }
+}
+
+void EditorApp::BuildEditorLines()
+{
+    m_lines.Clear();
+    if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) return; // 게임 화면에는 에디터 보조선 없음
+    World& world = m_ctx.ActiveWorld();
+    const uint64_t selId = m_ctx.SelectedId();
+    if (m_ctx.showGizmoIcons) {
+        world.ForEach([&](GameObject& o) {
+            if (!o.active) return false;
+            const bool selected = o.Id() == selId;
+            for (const auto& c : o.Components())
+                if (c->enabled) c->DrawGizmos(m_lines, selected);
+            return true;
+        });
+    }
+    // 선택 외곽선 (항상 위에, UE 주황색)
+    if (GameObject* sel = m_ctx.Selected()) {
+        const Color orange{ 1.0f, 0.6f, 0.1f, 1.0f };
+        if (auto* mr = sel->GetComponent<MeshRenderer>()) {
+            Vec3 mn, mx;
+            mr->LocalBounds(mn, mx);
+            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true);
+        } else {
+            const Vec3 p = sel->WorldPosition();
+            m_lines.Box(Mat4::Identity(), p - Vec3{ 0.2f, 0.2f, 0.2f }, p + Vec3{ 0.2f, 0.2f, 0.2f }, orange, true);
+        }
+        // 자식들은 옅게
+        const Color childCol{ 1.0f, 0.6f, 0.1f, 0.35f };
+        std::function<void(const GameObject&)> drawChildren = [&](const GameObject& g) {
+            for (const auto& ch : g.Children()) {
+                if (!ch->active) continue;
+                if (auto* mr = ch->GetComponent<MeshRenderer>()) {
+                    Vec3 mn, mx;
+                    mr->LocalBounds(mn, mx);
+                    m_lines.Box(ch->WorldMatrix(), mn, mx, childCol, true);
+                }
+                drawChildren(*ch);
+            }
+        };
+        drawChildren(*sel);
+    }
+}
+
+void EditorApp::UpdateTitle()
+{
+    const bool pie = m_ctx.IsPlayingInEditor();
+    std::string t = "CustomEngine Editor - " + m_ctx.EditorWorld().name + (m_ctx.IsDirty() ? "*" : "");
+    if (pie) t += m_ctx.IsPaused() ? "  [일시정지]" : "  [플레이 중]";
+    if (t != m_lastTitle) {
+        SDL_SetWindowTitle(m_window, t.c_str());
+        m_lastTitle = t;
+    }
+}
+
+// ─── 프레임 ─────────────────────────────────────────────────────────────────
+
 SDL_AppResult EditorApp::Tick()
 {
     if (m_quit) return SDL_APP_SUCCESS;
+    const Uint64 now = SDL_GetTicksNS();
+    const float dt = std::min(static_cast<float>(now - m_lastTicks) * 1e-9f, 0.1f);
+    m_lastTicks = now;
+
+    m_ctx.PollDialogResult();
+    m_ctx.PollExternalProcesses();
+    if (m_autoPlay && m_frameCount == 2) m_ctx.StartPIE();
+    if (!m_autoLaunch.empty() && m_frameCount == 2)
+        m_ctx.LaunchExternal(m_autoLaunch == "pip" ? PlayMode::Pip : m_autoLaunch == "tray" ? PlayMode::Tray : PlayMode::Standalone);
+
+    // 게임 진행 (PIE). UI 보다 먼저 돌려 이번 프레임 Details 가 최신 값을 보이게
+    m_ctx.TickPlay(dt);
+
     if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) {
         SDL_Delay(10);
         return SDL_APP_CONTINUE;
     }
 
     // 지난 프레임에 Viewport 패널이 요청한 크기로 렌더 타깃 갱신 (UI 그리기 전에)
-    if (m_wantViewportW && m_wantViewportH) m_viewport.Resize(m_wantViewportW, m_wantViewportH);
+    if (m_frame.wantW && m_frame.wantH) m_viewport.Resize(m_frame.wantW, m_frame.wantH);
 
     ImGui_ImplSDLGPU3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+    ImGuizmo::BeginFrame();
 
+    HandleShortcuts();
+    if (m_ctx.focusRequested) {
+        FocusSelected();
+        m_ctx.focusRequested = false;
+    }
     DrawMainMenu();
     DrawDockSpace();
-    if (m_panels.viewport) DrawViewportPanel(&m_panels.viewport, m_viewport, m_viewportClient, m_mode, m_gpu.BackendName(), m_wantViewportW, m_wantViewportH);
-    if (m_panels.outliner) DrawOutlinerPanel(&m_panels.outliner);
-    if (m_panels.details)  DrawDetailsPanel(&m_panels.details);
+    if (m_panels.viewport) DrawViewportPanel(&m_panels.viewport, m_ctx, m_frame);
+    else m_frame.visible = false;
+    if (m_panels.hierarchy) DrawHierarchyPanel(&m_panels.hierarchy, m_ctx);
+    if (m_panels.details) DrawDetailsPanel(&m_panels.details, m_ctx);
+    if (m_panels.outputLog) DrawOutputLogPanel(&m_panels.outputLog);
+    DrawControlsHelp();
+    DrawUnsavedChangesModal();
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
+    UpdateTitle();
 
     ImGui::Render();
     ImDrawData* drawData = ImGui::GetDrawData();
@@ -182,11 +523,13 @@ SDL_AppResult EditorApp::Tick()
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(m_gpu.Device());
     if (!cmd) return SDL_APP_FAILURE;
 
-    // 1) 씬 → Viewport 오프스크린 텍스처
-    if (m_panels.viewport) {
-        float viewProj[16];
-        m_viewportClient.Camera().ViewProj(m_viewport.Aspect(), viewProj);
-        m_viewport.Render(cmd, viewProj);
+    // 1) 월드 → Viewport 오프스크린 텍스처
+    if (m_frame.visible) {
+        BuildEditorLines();
+        RenderOptions ro;
+        ro.drawGrid = m_ctx.showGrid && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
+        ro.lines = &m_lines;
+        m_viewport.Render(cmd, m_ctx.ActiveWorld(), m_frame.camera, ro);
     } else {
         m_viewportClient.StopNavigation();
     }
@@ -219,8 +562,8 @@ SDL_AppResult EditorApp::Tick()
 
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
-        CE_LOG_INFO("%llu 프레임 완료, 종료 (Viewport %ux%u)", static_cast<unsigned long long>(m_frameCount),
-                    m_viewport.Width(), m_viewport.Height());
+        CE_LOG_INFO("%llu 프레임 완료, 종료 (Viewport %ux%u, PIE %s)", static_cast<unsigned long long>(m_frameCount),
+                    m_viewport.Width(), m_viewport.Height(), m_ctx.IsPlayingInEditor() ? "진행 중" : "아님");
         return SDL_APP_SUCCESS;
     }
     return SDL_APP_CONTINUE;
@@ -228,6 +571,7 @@ SDL_AppResult EditorApp::Tick()
 
 void EditorApp::Shutdown()
 {
+    m_ctx.StopAll();
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
         if (ImGui::GetCurrentContext()) {
@@ -241,6 +585,7 @@ void EditorApp::Shutdown()
     m_gpu.Shutdown();
     if (m_window) SDL_DestroyWindow(m_window);
     m_window = nullptr;
+    EditorLog::Uninstall();
 }
 
 } // namespace ce::editor

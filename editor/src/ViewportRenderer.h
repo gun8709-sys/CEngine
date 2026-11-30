@@ -4,12 +4,12 @@
 
 #include "ce/SceneRenderer.h"
 
-namespace ce { class GpuContext; }
+namespace ce { class GpuContext; class World; struct Camera; }
 
 namespace ce::editor {
 
 // 에디터 Viewport 패널용 오프스크린 렌더 타깃.
-// 엔진 SceneRenderer 로 씬을 텍스처에 그린 뒤 ImGui::Image 로 표시한다 (UE의 SceneViewport 대응).
+// 엔진 SceneRenderer 로 월드를 텍스처에 그린 뒤 ImGui::Image 로 표시한다 (UE의 SceneViewport 대응).
 class ViewportRenderer
 {
 public:
@@ -19,8 +19,8 @@ public:
     // 패널 크기가 바뀌면 다음 프레임 전에 호출. 크기가 같으면 아무것도 안 함
     void Resize(uint32_t width, uint32_t height);
 
-    // ImGui 렌더 패스보다 먼저 같은 커맨드 버퍼에 기록. viewProj = 열 우선 4x4
-    void Render(SDL_GPUCommandBuffer* cmd, const float viewProj[16]);
+    // ImGui 렌더 패스보다 먼저 같은 커맨드 버퍼에 기록
+    void Render(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera, const RenderOptions& options);
 
     SDL_GPUTexture* Texture() const { return m_color; }
     uint32_t Width() const { return m_width; }

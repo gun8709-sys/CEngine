@@ -1,36 +1,17 @@
 #include "ce/Camera.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace ce {
 
-namespace {
-float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-void Cross(const float a[3], const float b[3], float o[3])
-{
-    o[0] = a[1] * b[2] - a[2] * b[1];
-    o[1] = a[2] * b[0] - a[0] * b[2];
-    o[2] = a[0] * b[1] - a[1] * b[0];
-}
-// 열 우선: m[col*4 + row]
-void Mul(const float a[16], const float b[16], float o[16])
-{
-    for (int c = 0; c < 4; ++c)
-        for (int r = 0; r < 4; ++r) {
-            float s = 0.0f;
-            for (int k = 0; k < 4; ++k) s += a[k * 4 + r] * b[c * 4 + k];
-            o[c * 4 + r] = s;
-        }
-}
-} // namespace
-
 void Camera::LookAt(const float target[3])
 {
-    float d[3] = { target[0] - pos[0], target[1] - pos[1], target[2] - pos[2] };
-    const float len = std::sqrt(Dot(d, d));
+    const Vec3 d = Vec3{ target[0], target[1], target[2] } - Position();
+    const float len = Length(d);
     if (len < 1e-5f) return;
-    pitch = std::asin(std::clamp(d[1] / len, -1.0f, 1.0f));
-    yaw = std::atan2(d[0], -d[2]);
+    pitch = std::asin(std::clamp(d.y / len, -1.0f, 1.0f));
+    yaw = std::atan2(d.x, -d.z);
 }
 
 void Camera::Forward(float o[3]) const
@@ -48,28 +29,55 @@ void Camera::Right(float o[3]) const
     o[2] = std::sin(yaw);
 }
 
-void Camera::ViewProj(float aspect, float out[16]) const
+void Camera::SetFromMatrix(const Mat4& world)
 {
-    float f[3], r[3], u[3];
-    Forward(f);
-    Right(r);
-    Cross(r, f, u);
+    const Vec3 t = world.GetTranslation();
+    pos[0] = t.x;
+    pos[1] = t.y;
+    pos[2] = t.z;
+    const Vec3 f = Normalize(-world.GetAxis(2));
+    if (Length(f) < 0.5f) return;
+    pitch = std::asin(std::clamp(f.y, -1.0f, 1.0f));
+    yaw = std::atan2(f.x, -f.z);
+}
 
-    const float view[16] = {
-        r[0], u[0], -f[0], 0,
-        r[1], u[1], -f[1], 0,
-        r[2], u[2], -f[2], 0,
-        -Dot(r, pos), -Dot(u, pos), Dot(f, pos), 1,
+Mat4 Camera::ViewMatrix() const
+{
+    const Vec3 f = ForwardVec();
+    float rr[3];
+    Right(rr);
+    const Vec3 r{ rr[0], rr[1], rr[2] };
+    const Vec3 u = Cross(r, f);
+    const Vec3 p = Position();
+    Mat4 v;
+    const float m[16] = {
+        r.x, u.x, -f.x, 0,
+        r.y, u.y, -f.y, 0,
+        r.z, u.z, -f.z, 0,
+        -Dot(r, p), -Dot(u, p), Dot(f, p), 1,
     };
+    std::memcpy(v.m, m, sizeof(m));
+    return v;
+}
+
+Mat4 Camera::ProjMatrix(float aspect) const
+{
     const float t = 1.0f / std::tan(fovY * 0.5f);
     const float a = aspect > 0.0f ? aspect : 1.0f;
-    float proj[16] = {};
-    proj[0] = t / a;
-    proj[5] = t;
-    proj[10] = farZ / (nearZ - farZ);
-    proj[11] = -1.0f;
-    proj[14] = nearZ * farZ / (nearZ - farZ);
-    Mul(proj, view, out);
+    Mat4 p;
+    std::memset(p.m, 0, sizeof(p.m));
+    p.m[0] = t / a;
+    p.m[5] = t;
+    p.m[10] = farZ / (nearZ - farZ);
+    p.m[11] = -1.0f;
+    p.m[14] = nearZ * farZ / (nearZ - farZ);
+    return p;
+}
+
+void Camera::ViewProj(float aspect, float out[16]) const
+{
+    const Mat4 vp = ViewProjMatrix(aspect);
+    std::memcpy(out, vp.m, sizeof(vp.m));
 }
 
 } // namespace ce

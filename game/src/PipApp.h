@@ -7,7 +7,7 @@
 #include "IApp.h"
 #include "ce/Camera.h"
 #include "ce/GpuContext.h"
-#include "ce/Scene.h"
+#include "ce/World.h"
 #include "ce/SceneRenderer.h"
 
 namespace ce::game {
@@ -78,6 +78,8 @@ private:
     GpuContext             m_gpu;
     SceneRenderer          m_renderer;
     Camera                 m_camera;
+    World                  m_world;          // --scene 으로 읽은 씬 (없으면 녹색 큐브 데모)
+    bool                   m_orbit = false;  // 씬에 카메라가 없거나 --pip-orbit 이면 원점 주위를 도는 카메라
 
     uint32_t               m_width = 0;  // 창 픽셀 크기
     uint32_t               m_height = 0;

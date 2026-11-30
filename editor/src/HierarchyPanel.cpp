@@ -1,0 +1,309 @@
+#include "Panels.h"
+#include "EditorContext.h"
+#include "ce/Components.h"
+
+#include "imgui.h"
+#include "misc/cpp/imgui_stdlib.h"
+
+#include <string>
+
+namespace ce::editor {
+
+namespace {
+
+constexpr const char* kDragPayload = "CE_GAMEOBJECT";
+
+struct DropRequest
+{
+    GameObject* obj = nullptr;
+    GameObject* parent = nullptr;
+    int         index = -1;
+    bool        valid = false;
+};
+
+struct HierarchyState
+{
+    char        filter[128] = "";
+    uint64_t    renamingId = 0;
+    std::string renameBuffer;
+    bool        renameFocus = false;
+    DropRequest drop;              // 트리 순회가 끝난 뒤 적용 (순회 중 구조 변경 금지)
+    GameObject* contextTarget = nullptr;
+    bool        openContext = false;
+};
+
+HierarchyState g_h;
+
+bool ContainsCaseInsensitive(const std::string& hay, const char* needle)
+{
+    if (!needle || !*needle) return true;
+    std::string h = hay, n = needle;
+    for (char& c : h) c = static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+    for (char& c : n) c = static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+    return h.find(n) != std::string::npos;
+}
+
+bool SubtreeMatches(const GameObject& o, const char* filter)
+{
+    if (ContainsCaseInsensitive(o.name, filter)) return true;
+    for (const auto& c : o.Children())
+        if (SubtreeMatches(*c, filter)) return true;
+    return false;
+}
+
+// 오브젝트 종류를 한눈에 — 대표 컴포넌트로 짧은 타입 표시 (UE Outliner 의 Type 열)
+const char* TypeLabel(const GameObject& o)
+{
+    if (o.GetComponent<FirstPersonController>()) return "플레이어";
+    if (o.GetComponent<CameraComponent>()) return "카메라";
+    if (o.GetComponent<DirectionalLight>()) return "조명";
+    if (auto* mr = o.GetComponent<MeshRenderer>()) {
+        switch (mr->shape) {
+        case MeshShape::Cube: return "정육면체";
+        case MeshShape::Sphere: return "구";
+        case MeshShape::Plane: return "평면";
+        case MeshShape::Cylinder: return "원기둥";
+        }
+    }
+    return o.Children().empty() ? "빈 오브젝트" : "그룹";
+}
+
+void BeginRename(GameObject& o)
+{
+    g_h.renamingId = o.Id();
+    g_h.renameBuffer = o.name;
+    g_h.renameFocus = true;
+}
+
+void DrawNode(EditorContext& ctx, World& world, GameObject& o)
+{
+    const char* filter = g_h.filter;
+    const bool filtering = filter[0] != 0;
+    if (filtering && !SubtreeMatches(o, filter)) return;
+
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(o.Id())));
+
+    const bool selected = ctx.SelectedId() == o.Id();
+    const bool leaf = o.Children().empty();
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAllColumns |
+                               ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_NavLeftJumpsToParent;
+    if (selected) flags |= ImGuiTreeNodeFlags_Selected;
+    if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (filtering || !o.Children().empty()) ImGui::SetNextItemOpen(true, filtering ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+
+    const bool activeInHierarchy = o.IsActiveInHierarchy();
+    if (!activeInHierarchy) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+
+    const bool renaming = g_h.renamingId == o.Id();
+    const bool open = ImGui::TreeNodeEx("##node", flags, "%s", renaming ? "" : o.name.c_str());
+    const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+
+    // 선택 (펼침 화살표 클릭은 제외)
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) ctx.Select(&o);
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        ctx.Select(&o);
+        ctx.focusRequested = true;
+    }
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        ctx.Select(&o);
+        g_h.contextTarget = &o;
+        g_h.openContext = true;
+    }
+
+    // 드래그 시작
+    if (ImGui::BeginDragDropSource()) {
+        const uint64_t id = o.Id();
+        ImGui::SetDragDropPayload(kDragPayload, &id, sizeof(id));
+        ImGui::Text("%s", o.name.c_str());
+        ImGui::TextDisabled("위·아래 가장자리: 형제 순서 / 가운데: 자식으로");
+        ImGui::EndDragDropSource();
+    }
+    // 드롭: 행의 위 25% → 앞에, 아래 25% → 뒤에, 가운데 → 자식으로 (Unity 방식)
+    if (ImGui::BeginDragDropTarget()) {
+        const float y = ImGui::GetMousePos().y;
+        const float h = rowMax.y - rowMin.y;
+        const int zone = y < rowMin.y + h * 0.25f ? 0 : (y > rowMax.y - h * 0.25f ? 2 : 1);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImU32 col = ImGui::GetColorU32(ImGuiCol_DragDropTarget);
+        const float x0 = ImGui::GetWindowPos().x, x1 = x0 + ImGui::GetWindowWidth();
+        if (zone == 0) dl->AddLine(ImVec2(x0, rowMin.y), ImVec2(x1, rowMin.y), col, 2.0f);
+        else if (zone == 2) dl->AddLine(ImVec2(x0, rowMax.y), ImVec2(x1, rowMax.y), col, 2.0f);
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragPayload, zone != 1 ? ImGuiDragDropFlags_AcceptNoDrawDefaultRect : 0)) {
+            uint64_t id = 0;
+            std::memcpy(&id, p->Data, sizeof(id));
+            GameObject* dragged = world.Find(id);
+            if (dragged && dragged != &o) {
+                g_h.drop.obj = dragged;
+                if (zone == 1) {
+                    g_h.drop.parent = &o;
+                    g_h.drop.index = -1;
+                } else {
+                    g_h.drop.parent = o.Parent();
+                    g_h.drop.index = world.SiblingIndex(&o) + (zone == 2 ? 1 : 0);
+                }
+                g_h.drop.valid = true;
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    // 이름 바꾸기 (F2 / 메뉴)
+    if (renaming) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        if (g_h.renameFocus) {
+            ImGui::SetKeyboardFocusHere();
+            g_h.renameFocus = false;
+        }
+        const bool enter = ImGui::InputText("##rename", &g_h.renameBuffer, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        if (enter || (ImGui::IsItemDeactivated() && !ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+            if (!g_h.renameBuffer.empty() && g_h.renameBuffer != o.name) {
+                ctx.BeginChange();
+                o.name = g_h.renameBuffer;
+                ctx.MarkDirty();
+            }
+            g_h.renamingId = 0;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            g_h.renamingId = 0;
+        }
+    }
+
+    ImGui::TableNextColumn();
+    ImGui::TextDisabled("%s", TypeLabel(o));
+    if (!activeInHierarchy) ImGui::PopStyleColor();
+
+    if (open && !leaf) {
+        for (size_t i = 0; i < o.Children().size(); ++i) DrawNode(ctx, world, *o.Children()[i]);
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+}
+
+} // namespace
+
+void DrawCreateObjectMenuItems(EditorContext& ctx, GameObject* parent)
+{
+    if (ImGui::MenuItem("빈 오브젝트")) ctx.CreateObject(CreateKind::Empty, parent);
+    ImGui::Separator();
+    if (ImGui::MenuItem("정육면체")) ctx.CreateObject(CreateKind::Cube, parent);
+    if (ImGui::MenuItem("구")) ctx.CreateObject(CreateKind::Sphere, parent);
+    if (ImGui::MenuItem("평면")) ctx.CreateObject(CreateKind::Plane, parent);
+    if (ImGui::MenuItem("원기둥")) ctx.CreateObject(CreateKind::Cylinder, parent);
+    ImGui::Separator();
+    if (ImGui::MenuItem("방향광")) ctx.CreateObject(CreateKind::Light, parent);
+    if (ImGui::MenuItem("카메라")) ctx.CreateObject(CreateKind::Camera, parent);
+    if (ImGui::MenuItem("1인칭 플레이어")) ctx.CreateObject(CreateKind::Player, parent);
+}
+
+void DrawHierarchyPanel(bool* open, EditorContext& ctx)
+{
+    if (!ImGui::Begin(kHierarchyWindow, open)) {
+        ImGui::End();
+        return;
+    }
+    World& world = ctx.ActiveWorld();
+
+    // 상단: + 생성 / 검색
+    if (ImGui::Button("+")) ImGui::OpenPopup("##CreatePopup");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("게임 오브젝트 생성 (선택 오브젝트의 자식이 아닌 루트에 생성)");
+    if (ImGui::BeginPopup("##CreatePopup")) {
+        DrawCreateObjectMenuItems(ctx, nullptr);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##HierarchySearch", "검색...", g_h.filter, sizeof(g_h.filter));
+
+    // 씬 이름 줄 (Unity 하이어라키 맨 위 씬 항목)
+    {
+        const bool pie = ctx.IsPlayingInEditor();
+        ImGui::PushStyleColor(ImGuiCol_Text, pie ? ImVec4(1.0f, 0.7f, 0.35f, 1) : ImVec4(0.85f, 0.85f, 0.85f, 1));
+        ImGui::Text("%s%s%s", world.name.c_str(), ctx.IsDirty() && !pie ? " *" : "", pie ? "  (플레이 중)" : "");
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::TextDisabled("· 오브젝트 %zu개", world.ObjectCount());
+    }
+
+    // 이름 바꾸기 요청 (F2)
+    if (ctx.renameRequestId) {
+        if (GameObject* o = world.Find(ctx.renameRequestId)) BeginRename(*o);
+        ctx.renameRequestId = 0;
+    }
+
+    g_h.drop = {};
+    const ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY;
+    if (ImGui::BeginTable("##HierarchyTable", 2, tf, ImGui::GetContentRegionAvail())) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("이름", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("종류", ImGuiTableColumnFlags_WidthFixed, 80.0f * ImGui::GetStyle().FontScaleDpi);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < world.Roots().size(); ++i) DrawNode(ctx, world, *world.Roots()[i]);
+
+        // 빈 공간: 클릭하면 선택 해제, 드롭하면 루트 맨 뒤로, 우클릭하면 생성 메뉴
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        const float rest = std::max(ImGui::GetContentRegionAvail().y, ImGui::GetFrameHeight() * 2.0f);
+        ImGui::InvisibleButton("##empty", ImVec2(-1, rest));
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) ctx.Select(nullptr);
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragPayload)) {
+                uint64_t id = 0;
+                std::memcpy(&id, p->Data, sizeof(id));
+                if (GameObject* dragged = world.Find(id)) g_h.drop = { dragged, nullptr, -1, true };
+            }
+            ImGui::EndDragDropTarget();
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            ctx.Select(nullptr);
+            g_h.contextTarget = nullptr;
+            g_h.openContext = true;
+        }
+        ImGui::EndTable();
+    }
+
+    // 우클릭 메뉴
+    if (g_h.openContext) {
+        ImGui::OpenPopup("##HierarchyContext");
+        g_h.openContext = false;
+    }
+    if (ImGui::BeginPopup("##HierarchyContext")) {
+        GameObject* target = g_h.contextTarget ? world.Find(ctx.SelectedId()) : nullptr;
+        if (target) {
+            ImGui::TextDisabled("%s", target->name.c_str());
+            ImGui::Separator();
+            if (ImGui::BeginMenu("자식 생성")) {
+                DrawCreateObjectMenuItems(ctx, target);
+                ImGui::EndMenu();
+            }
+            if (ImGui::MenuItem("이름 바꾸기", "F2")) BeginRename(*target);
+            if (ImGui::MenuItem("복제", "Ctrl+D")) ctx.DuplicateSelected();
+            if (ImGui::MenuItem("복사", "Ctrl+C")) ctx.CopySelected();
+            if (ImGui::MenuItem("붙여넣기", "Ctrl+V", false, ctx.HasClipboard())) ctx.Paste();
+            if (ImGui::MenuItem("초점 맞추기", "F")) ctx.focusRequested = true;
+            if (ImGui::MenuItem("루트로 꺼내기", nullptr, false, target->Parent() != nullptr)) ctx.Reparent(target, nullptr, -1);
+            if (ImGui::MenuItem(target->active ? "비활성화" : "활성화")) {
+                ctx.BeginChange();
+                target->active = !target->active;
+                ctx.MarkDirty();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("삭제", "Delete")) ctx.DeleteSelected();
+        } else {
+            DrawCreateObjectMenuItems(ctx, nullptr);
+            ImGui::Separator();
+            if (ImGui::MenuItem("붙여넣기", "Ctrl+V", false, ctx.HasClipboard())) ctx.Paste();
+        }
+        ImGui::EndPopup();
+    }
+
+    // 드롭 적용 (트리 순회 후)
+    if (g_h.drop.valid) {
+        ctx.Reparent(g_h.drop.obj, g_h.drop.parent, g_h.drop.index);
+        g_h.drop = {};
+    }
+    ImGui::End();
+}
+
+} // namespace ce::editor

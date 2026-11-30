@@ -2,14 +2,18 @@
 #include <SDL3/SDL.h>
 #include <string>
 
+#include "ce/DebugDraw.h"
 #include "ce/GpuContext.h"
+#include "EditorContext.h"
+#include "EditorViewportClient.h"
 #include "Panels.h"
 #include "ViewportRenderer.h"
-#include "EditorViewportClient.h"
 
 namespace ce::editor {
 
-// 에디터 최상위 객체 (UE의 UEditorEngine + 메인 프레임 대응)
+// 에디터 최상위 객체 (UE 의 메인 프레임 + 에디터 엔진 루프 대응). 창·GPU·ImGui·메뉴·단축키·레이아웃 담당,
+// 월드/선택/PIE 같은 편집 상태는 EditorContext 가 가진다.
+//   실행 인자: --scene <경로> (열 씬) / --reset-layout / --frames N (자동 종료) / --autoplay (시작 직후 PIE)
 class EditorApp
 {
 public:
@@ -19,25 +23,42 @@ public:
     void Shutdown();
 
 private:
+    enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open };
+
     void DrawMainMenu();
     void DrawDockSpace();
     void BuildDefaultLayout(unsigned int dockspaceId);
+    void HandleShortcuts();
+    void DrawUnsavedChangesModal();
+    void DrawControlsHelp();
+    void RequestAction(PendingAction a); // 저장 안 된 변경이 있으면 먼저 물어본다
+    void RunAction(PendingAction a);
+    void Save(bool saveAs);
+    void FocusSelected();
+    void BuildEditorLines();
+    void UpdateTitle();
 
-    SDL_Window*      m_window = nullptr;
-    GpuContext       m_gpu;
-    ViewportRenderer m_viewport;
+    SDL_Window*          m_window = nullptr;
+    GpuContext           m_gpu;
+    ViewportRenderer     m_viewport;
     EditorViewportClient m_viewportClient;
-    EditorMode       m_mode = EditorMode::Edit; // 플레이(PIE) 도입 시 전환
-    PanelVisibility  m_panels;
-    std::string      m_iniPath;
-    bool             m_resetLayout = false;
-    bool             m_showDemo = false;
-    bool             m_quit = false;
-    uint32_t         m_wantViewportW = 0;
-    uint32_t         m_wantViewportH = 0;
-    Uint64           m_startTicks = 0;
-    Uint64           m_frameCount = 0;
-    Uint64           m_maxFrames = 0; // --frames N : 자동 테스트용
+    EditorContext        m_ctx;
+    ViewportFrame        m_frame;
+    DebugLines           m_lines;
+    PanelVisibility      m_panels;
+    std::string          m_iniPath;
+    std::string          m_lastTitle;
+    PendingAction        m_pending = PendingAction::None;
+    bool                 m_openUnsavedModal = false;
+    bool                 m_resetLayout = false;
+    bool                 m_showDemo = false;
+    bool                 m_showHelp = false;
+    bool                 m_quit = false;
+    bool                 m_autoPlay = false;
+    std::string          m_autoLaunch; // --autolaunch standalone|pip|tray (자동 테스트)
+    Uint64               m_lastTicks = 0;
+    Uint64               m_frameCount = 0;
+    Uint64               m_maxFrames = 0; // --frames N : 자동 테스트용
 };
 
 } // namespace ce::editor

@@ -5,6 +5,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+# 모든 실행 파일을 한 폴더(build/bin/<구성>)에 모은다 — 에디터가 옆의 ce_game.exe 를 찾아 Standalone/PIP/트레이로 띄운다
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
 include(FetchContent)
 
 # --- SDL3 (창, 입력, 오디오, SDL_GPU) ---
@@ -18,12 +21,29 @@ FetchContent_Declare(SDL3
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(SDL3)
 
+# --- nlohmann/json (씬 직렬화, 헤더 전용) ---
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(json)
+
 # --- Dear ImGui (docking 브랜치, 에디터 UI) ---
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG        v1.93.1-docking
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(imgui)
+
+# --- ImGuizmo (뷰포트 이동/회전/스케일 기즈모) ---
+FetchContent_Declare(imguizmo
+    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+    GIT_TAG        5b473bc30438dc128520b90b688745bca85c4a91 # 2026-11-24 master
+    GIT_SHALLOW    FALSE)
+FetchContent_GetProperties(imguizmo)
+if(NOT imguizmo_POPULATED)
+    FetchContent_Populate(imguizmo)
+endif()
+
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -31,8 +51,10 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp)
-target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp
+    ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
+    ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp)
+target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp ${imguizmo_SOURCE_DIR}/src)
 target_link_libraries(imgui PUBLIC SDL3::SDL3)
 set_target_properties(imgui PROPERTIES FOLDER ThirdParty)
 if(MSVC)
@@ -41,6 +63,15 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 include(Shaders)
+
+# 엔진 공용 셰이더 (각 실행 파일 옆 shaders/ 로 복사)
+set(CE_ENGINE_SHADERS
+    ${CMAKE_SOURCE_DIR}/shaders/triangle.vert.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/triangle.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/mesh.vert.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/mesh.frag.hlsl)
+
+ce_add_shaders(${CE_ENGINE_SHADERS})
 
 add_subdirectory(engine)
 add_subdirectory(sandbox)

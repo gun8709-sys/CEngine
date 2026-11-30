@@ -1,0 +1,69 @@
+#include "ce/Reflection.h"
+#include "ce/Components.h"
+#include "ce/GameObject.h"
+#include "ce/Object.h"
+
+#include <unordered_map>
+
+namespace ce {
+
+namespace {
+std::vector<TypeInfo*>& AllTypes()
+{
+    static std::vector<TypeInfo*> s;
+    return s;
+}
+std::unordered_map<std::string, TypeInfo*>& TypeMap()
+{
+    static std::unordered_map<std::string, TypeInfo*> s;
+    return s;
+}
+} // namespace
+
+void TypeRegistry::Register(TypeInfo& type)
+{
+    auto& map = TypeMap();
+    if (map.count(type.name)) return;
+    map[type.name] = &type;
+    AllTypes().push_back(&type);
+}
+
+const TypeInfo* TypeRegistry::Find(const std::string& name)
+{
+    auto& map = TypeMap();
+    auto it = map.find(name);
+    return it != map.end() ? it->second : nullptr;
+}
+
+const std::vector<TypeInfo*>& TypeRegistry::All() { return AllTypes(); }
+
+TypeInfo& Object::StaticType()
+{
+    static TypeInfo s_type = [] {
+        TypeInfo t;
+        t.name = "Object";
+        t.displayName = "오브젝트";
+        t.hiddenInEditor = true;
+        return t;
+    }();
+    static const bool s_registered = (TypeRegistry::Register(s_type), true);
+    (void)s_registered;
+    return s_type;
+}
+
+void RegisterEngineTypes()
+{
+    // StaticType() 을 한 번씩 불러 등록한다 (정적 라이브러리 링크 시 등록 코드가 빠지지 않게)
+    Object::StaticType();
+    GameObject::StaticType();
+    Component::StaticType();
+    MeshRenderer::StaticType();
+    BoxCollider::StaticType();
+    DirectionalLight::StaticType();
+    CameraComponent::StaticType();
+    FirstPersonController::StaticType();
+    Rotator::StaticType();
+    Oscillator::StaticType();
+}
+
+} // namespace ce

@@ -1,16 +1,35 @@
 add_library(ce_engine STATIC
     src/Log.cpp
+    src/Math.cpp
     src/GpuContext.cpp
     src/Camera.cpp
-    src/Scene.cpp
+    src/Reflection.cpp
+    src/GameObject.cpp
+    src/World.cpp
+    src/Components.cpp
+    src/DebugDraw.cpp
+    src/Input.cpp
+    src/Serialization.cpp
+    src/DemoScene.cpp
     src/SceneRenderer.cpp
     include/ce/Log.h
+    include/ce/Math.h
     include/ce/GpuContext.h
     include/ce/Camera.h
-    include/ce/Scene.h
+    include/ce/Reflection.h
+    include/ce/Object.h
+    include/ce/GameObject.h
+    include/ce/World.h
+    include/ce/Components.h
+    include/ce/DebugDraw.h
+    include/ce/Input.h
+    include/ce/Serialization.h
+    include/ce/DemoScene.h
     include/ce/SceneRenderer.h)
 target_include_directories(ce_engine PUBLIC include)
-target_link_libraries(ce_engine PUBLIC SDL3::SDL3)
+target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json)
+# 콘텐츠 폴더 (에디터 기본 씬 위치)
+target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content")
 if(MSVC)
     target_compile_options(ce_engine PRIVATE /W4 /utf-8)
 endif()
