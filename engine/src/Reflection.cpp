@@ -5,6 +5,7 @@
 #include "ce/MediaComponents.h"
 #include "ce/GameObject.h"
 #include "ce/Object.h"
+#include "ce/World.h"
 
 #include <unordered_map>
 
@@ -64,9 +65,11 @@ void RegisterEngineTypes()
     BoxCollider::StaticType();
     DirectionalLight::StaticType();
     CameraComponent::StaticType();
+    PointLight::StaticType();
     FirstPersonController::StaticType();
     Rotator::StaticType();
     Oscillator::StaticType();
+    WorldSettings::StaticType();
     // 애셋
     Asset::StaticType();
     MeshAsset::StaticType();

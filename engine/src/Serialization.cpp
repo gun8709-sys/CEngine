@@ -187,9 +187,9 @@ std::string WorldToString(const World& world, bool pretty)
     j["format"] = kFormat;
     j["version"] = kVersion;
     j["name"] = world.name;
-    j["settings"] = { { "backgroundColor", ColorToJson(world.backgroundColor) },
-                      { "ambientColor", ColorToJson(world.ambientColor) },
-                      { "killZ", world.killZ } };
+    json settings = json::object();
+    WriteProperties(world.settings, settings);
+    j["settings"] = std::move(settings);
     json objs = json::array();
     for (const auto& r : world.Roots()) objs.push_back(ObjectToJson(*r));
     j["objects"] = std::move(objs);
@@ -210,9 +210,8 @@ bool WorldFromString(World& world, const std::string& text, std::string* error)
     world.Clear();
     world.name = j.value("name", std::string("Untitled"));
     if (auto it = j.find("settings"); it != j.end() && it->is_object()) {
-        if (it->contains("backgroundColor")) JsonToFloats((*it)["backgroundColor"], world.backgroundColor.Data(), 4);
-        if (it->contains("ambientColor")) JsonToFloats((*it)["ambientColor"], world.ambientColor.Data(), 4);
-        world.killZ = it->value("killZ", world.killZ);
+        world.settings = WorldSettings{};
+        ReadProperties(world.settings, *it);
     }
     if (auto it = j.find("objects"); it != j.end() && it->is_array())
         for (const json& oj : *it) ObjectFromJson(world, oj, nullptr, false);

@@ -807,7 +807,7 @@ SDL_AppResult PipApp::Tick()
     RenderOptions ro;
     ro.useWorldBackground = false; // 하늘은 투명 → 바탕화면이 비친다
     ro.clearColor = kTransparent;
-    m_renderer.Render(cmd, m_color, m_depth, m_world, m_camera, static_cast<float>(m_width) / static_cast<float>(m_height), ro);
+    m_renderer.Render(cmd, m_color, m_depth, m_width * m_superSample, m_height * m_superSample, m_world, m_camera, ro);
 
     const uint32_t rw = m_width * m_superSample, rh = m_height * m_superSample;
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);

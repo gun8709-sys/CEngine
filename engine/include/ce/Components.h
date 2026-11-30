@@ -16,6 +16,11 @@ class MeshRenderer : public Component
 public:
     MeshShape shape = MeshShape::Cube;
     Color     color{ 0.8f, 0.8f, 0.8f, 1.0f };
+    // PBR 재질 (금속성·거칠기 워크플로)
+    float     metallic = 0.0f;
+    float     roughness = 0.55f;
+    Color     emissive{ 0, 0, 0, 1 };
+    float     emissiveIntensity = 0.0f;
 
     // 로컬 공간 경계 상자 (선택·피킹용)
     void LocalBounds(Vec3& mn, Vec3& mx) const;
@@ -42,6 +47,17 @@ public:
     float intensity = 1.0f;
 
     Vec3 Direction() const; // 빛이 나가는 방향 (정규화)
+    void DrawGizmos(DebugLines& lines, bool selected) const override;
+};
+
+// 점광원 (거리 감쇠, 그림자 없음). 화면에 가까운 것부터 최대 8개까지 적용
+class PointLight : public Component
+{
+    CE_CLASS(PointLight, Component)
+public:
+    Color color{ 1.0f, 0.85f, 0.6f, 1.0f };
+    float intensity = 4.0f;
+    float range = 8.0f;
     void DrawGizmos(DebugLines& lines, bool selected) const override;
 };
 

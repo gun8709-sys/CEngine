@@ -159,7 +159,7 @@ SDL_AppResult GameApp::Tick()
             m_depthW = w;
             m_depthH = h;
         }
-        m_renderer.Render(cmd, swapchain, m_depth, m_world, m_camera, h ? static_cast<float>(w) / static_cast<float>(h) : 1.0f);
+        m_renderer.Render(cmd, swapchain, m_depth, w, h, m_world, m_camera);
     }
     SDL_SubmitGPUCommandBuffer(cmd);
 

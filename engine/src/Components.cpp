@@ -15,6 +15,10 @@ CE_IMPLEMENT_CLASS(MeshRenderer, "메시 렌더러")
     type.EnumProperty(&MeshRenderer::shape, "shape", "도형",
                       { { 0, "Cube", "정육면체" }, { 1, "Sphere", "구" }, { 2, "Plane", "평면" }, { 3, "Cylinder", "원기둥" } });
     type.Property(&MeshRenderer::color, "color", "색상");
+    type.Property(&MeshRenderer::metallic, "metallic", "금속성").Range(0.0f, 1.0f).Speed(0.01f).Category("재질");
+    type.Property(&MeshRenderer::roughness, "roughness", "거칠기").Range(0.02f, 1.0f).Speed(0.01f).Category("재질");
+    type.Property(&MeshRenderer::emissive, "emissive", "발광 색").Category("재질");
+    type.Property(&MeshRenderer::emissiveIntensity, "emissiveIntensity", "발광 세기").Range(0.0f, 100.0f).Speed(0.05f).Category("재질");
 }
 
 CE_IMPLEMENT_CLASS(BoxCollider, "상자 충돌체")
@@ -27,6 +31,13 @@ CE_IMPLEMENT_CLASS(DirectionalLight, "방향광")
 {
     type.Property(&DirectionalLight::color, "color", "색상");
     type.Property(&DirectionalLight::intensity, "intensity", "세기").Range(0.0f, 10.0f).Speed(0.01f);
+}
+
+CE_IMPLEMENT_CLASS(PointLight, "점광원")
+{
+    type.Property(&PointLight::color, "color", "색상");
+    type.Property(&PointLight::intensity, "intensity", "세기").Range(0.0f, 1000.0f).Speed(0.05f);
+    type.Property(&PointLight::range, "range", "범위(m)").Range(0.1f, 500.0f).Speed(0.05f);
 }
 
 CE_IMPLEMENT_CLASS(CameraComponent, "카메라")
@@ -244,7 +255,7 @@ void FirstPersonController::Tick(float dt)
     m_onGround = false;
     MoveAxis(1, m_velY * dt);
 
-    if (m_pos.y < world->killZ) { // 떨어지면 시작 위치로
+    if (m_pos.y < world->settings.killZ) { // 떨어지면 시작 위치로
         m_pos = m_spawn;
         m_yaw = m_spawnYaw;
         m_velY = 0.0f;
@@ -294,6 +305,25 @@ void Oscillator::Tick(float dt)
 {
     m_t += dt;
     Owner()->position = m_base + amplitude * std::sin(2.0f * kPi * frequency * m_t);
+}
+
+} // namespace ce
+
+namespace ce {
+
+void PointLight::DrawGizmos(DebugLines& lines, bool selected) const
+{
+    const Vec3 p = Owner()->WorldPosition();
+    const Color c{ color.r, color.g, color.b, selected ? 1.0f : 0.7f };
+    const float r = 0.18f;
+    lines.Circle(p, { r, 0, 0 }, { 0, r, 0 }, c, 12);
+    lines.Circle(p, { r, 0, 0 }, { 0, 0, r }, c, 12);
+    lines.Circle(p, { 0, r, 0 }, { 0, 0, r }, c, 12);
+    if (selected) {
+        const Color rc{ color.r, color.g, color.b, 0.35f };
+        lines.Circle(p, { range, 0, 0 }, { 0, 0, range }, rc, 48);
+        lines.Circle(p, { range, 0, 0 }, { 0, range, 0 }, rc, 48);
+    }
 }
 
 } // namespace ce

@@ -13,75 +13,111 @@ namespace ce {
 class GpuContext;
 class World;
 class MeshAsset;
+class ModelRenderer;
 
 struct RenderOptions
 {
-    bool               useWorldBackground = true;      // false 면 clearColor 사용 (PIP 투명 배경 등)
+    bool               useWorldBackground = true;      // false 면 하늘 대신 clearColor (PIP 투명 배경 등)
     SDL_FColor         clearColor = { 0, 0, 0, 0 };
     bool               drawGrid = false;               // 에디터 바닥 격자
     const DebugLines*  lines = nullptr;                // 보조선 (기즈모 아이콘, 선택 외곽선)
 };
 
-// 월드의 MeshRenderer 들을 색/깊이 타깃에 그린다 (UE 씬 렌더러 대응).
+// 렌더 통계 (에디터 표시·최적화 단계용)
+struct RenderStats
+{
+    uint32_t drawCalls = 0;
+    uint32_t shadowCasters = 0;
+    uint32_t triangles = 0;
+    uint32_t particles = 0;
+    uint32_t pointLights = 0;
+};
+
+// 월드를 그린다 (UE 씬 렌더러 대응). 패스 구성:
+//   1) 그림자: 첫 번째 방향광 섀도맵 (카메라 주변 shadowDistance 범위, 텍셀 스냅)
+//   2) HDR(RGBA16F): 절차적 하늘 → PBR 메시·스키닝 모델 → 파티클
+//   3) 톤매핑(ACES·노출·감마) → 출력 색 타깃
+//   4) 출력 타깃 위에 격자·보조선 (같은 깊이 버퍼로 가림 처리, 톤매핑 영향 없음)
 // 에디터 Viewport(오프스크린), 독립 실행 게임(스왑체인), PIP(오프스크린→레이어드 창)가 같은 렌더러를 쓴다.
 class SceneRenderer
 {
 public:
-    // colorFormat = 그릴 대상의 색 포맷(오프스크린 텍스처 또는 스왑체인)
-    bool Init(GpuContext& gpu, SDL_GPUTextureFormat colorFormat);
+    // outputFormat = 최종 출력 색 포맷(오프스크린 텍스처 또는 스왑체인)
+    bool Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat);
     void Shutdown();
 
     SDL_GPUTextureFormat DepthFormat() const { return m_depthFormat; }
     // 이 렌더러와 맞는 깊이 텍스처 생성 (호출자가 해제)
     SDL_GPUTexture* CreateDepthTexture(uint32_t width, uint32_t height) const;
 
-    // color 를 배경색으로, depth 를 1 로 지우고 월드를 그린다. 보조선이 있으면 같은 커맨드 버퍼로 먼저 업로드
-    void Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL_GPUTexture* depth, const World& world,
-                const Camera& camera, float aspect, const RenderOptions& options = {});
+    // color(출력)·depth 는 width x height. 보조선·파티클 업로드와 그림자 패스까지 같은 커맨드 버퍼에 기록
+    void Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL_GPUTexture* depth, uint32_t width, uint32_t height,
+                const World& world, const Camera& camera, const RenderOptions& options = {});
+
+    const RenderStats& Stats() const { return m_stats; }
 
 private:
-    SDL_GPUGraphicsPipeline* CreateMeshPipeline(SDL_GPUTextureFormat colorFormat);
-    SDL_GPUGraphicsPipeline* CreateLinePipeline(SDL_GPUTextureFormat colorFormat, bool depthTest);
-    void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
-    SDL_GPUGraphicsPipeline* CreateSkinnedPipeline(SDL_GPUTextureFormat colorFormat);
-    SDL_GPUGraphicsPipeline* CreateParticlePipeline(SDL_GPUTextureFormat colorFormat, bool additive);
-    struct GpuMesh;
-    GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
-    void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
-
-    struct MeshRange { uint32_t first = 0, count = 0; };
-
-    GpuContext*              m_gpu = nullptr;
-    SDL_GPUTextureFormat     m_depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
-    SDL_GPUGraphicsPipeline* m_meshPipeline = nullptr;
-    SDL_GPUGraphicsPipeline* m_linePipeline = nullptr;
-    SDL_GPUGraphicsPipeline* m_overlayLinePipeline = nullptr;
-    SDL_GPUBuffer*           m_meshBuffer = nullptr;
-    MeshRange                m_shapes[4];
-    SDL_GPUBuffer*           m_gridBuffer = nullptr;
-    uint32_t                 m_gridVertexCount = 0;
-    SDL_GPUBuffer*           m_lineBuffer = nullptr;   // 프레임마다 다시 채우는 보조선
-    SDL_GPUTransferBuffer*   m_lineTransfer = nullptr;
-    uint32_t                 m_lineCapacity = 0;       // 정점 수
-
-    // FBX 모델 (스키닝)
-    SDL_GPUGraphicsPipeline* m_skinnedPipeline = nullptr;
     struct GpuMesh
     {
         std::weak_ptr<MeshAsset> source;
         SDL_GPUBuffer*           vb = nullptr;
         SDL_GPUBuffer*           ib = nullptr;
     };
-    std::unordered_map<const MeshAsset*, GpuMesh> m_meshes; // 애셋별 GPU 버퍼 캐시
+    struct MeshRange { uint32_t first = 0, count = 0; };
 
-    // 파티클 (반투명 / 더하기)
-    SDL_GPUGraphicsPipeline* m_particleAlpha = nullptr;
+    SDL_GPUGraphicsPipeline* CreatePipeline(const char* vs, const char* fs, uint32_t vsUniforms, uint32_t fsSamplers, uint32_t fsUniforms,
+                                            const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim, SDL_GPUTextureFormat colorFormat,
+                                            bool hasColor, bool depthTest, bool depthWrite, int blend /*0 없음 1 알파 2 더하기*/,
+                                            bool depthBias = false);
+    void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
+    GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
+    void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
+    bool EnsureHdrTarget(uint32_t width, uint32_t height);
+
+    GpuContext*              m_gpu = nullptr;
+    SDL_GPUTextureFormat     m_outputFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_GPUTextureFormat     m_hdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    SDL_GPUTextureFormat     m_depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    SDL_GPUTextureFormat     m_shadowFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+
+    // 파이프라인
+    SDL_GPUGraphicsPipeline* m_meshPipeline = nullptr;     // 기본 도형 PBR (HDR)
+    SDL_GPUGraphicsPipeline* m_skinnedPipeline = nullptr;  // FBX 모델 PBR (HDR)
+    SDL_GPUGraphicsPipeline* m_shadowMesh = nullptr;       // 그림자 깊이
+    SDL_GPUGraphicsPipeline* m_shadowSkinned = nullptr;
+    SDL_GPUGraphicsPipeline* m_skyPipeline = nullptr;      // 하늘 (HDR)
+    SDL_GPUGraphicsPipeline* m_tonemapPipeline = nullptr;  // HDR → 출력
+    SDL_GPUGraphicsPipeline* m_linePipeline = nullptr;     // 출력, 깊이 테스트
+    SDL_GPUGraphicsPipeline* m_overlayLinePipeline = nullptr;
+    SDL_GPUGraphicsPipeline* m_particleAlpha = nullptr;    // HDR
     SDL_GPUGraphicsPipeline* m_particleAdd = nullptr;
+
+    // 정적 버퍼
+    SDL_GPUBuffer*           m_meshBuffer = nullptr;
+    MeshRange                m_shapes[4];
+    SDL_GPUBuffer*           m_gridBuffer = nullptr;
+    uint32_t                 m_gridVertexCount = 0;
+
+    // 프레임마다 다시 채우는 버퍼
+    SDL_GPUBuffer*           m_lineBuffer = nullptr;
+    SDL_GPUTransferBuffer*   m_lineTransfer = nullptr;
+    uint32_t                 m_lineCapacity = 0;
     SDL_GPUBuffer*           m_particleBuffer = nullptr;
     SDL_GPUTransferBuffer*   m_particleTransfer = nullptr;
-    uint32_t                 m_particleCapacity = 0;   // 정점 수
-    uint32_t                 m_particleAlphaCount = 0; // 이번 프레임 정점 수
+    uint32_t                 m_particleCapacity = 0;
+    uint32_t                 m_particleAlphaCount = 0;
     uint32_t                 m_particleAddCount = 0;
+
+    // 렌더 타깃·샘플러
+    SDL_GPUTexture*          m_hdr = nullptr;
+    uint32_t                 m_hdrW = 0, m_hdrH = 0;
+    SDL_GPUTexture*          m_shadowMap = nullptr;
+    uint32_t                 m_shadowSize = 2048;
+    SDL_GPUSampler*          m_linearClamp = nullptr;
+    SDL_GPUSampler*          m_shadowSampler = nullptr;
+
+    std::unordered_map<const MeshAsset*, GpuMesh> m_meshes; // 애셋별 GPU 버퍼 캐시
+    RenderStats              m_stats;
 };
 
 } // namespace ce

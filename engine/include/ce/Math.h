@@ -57,6 +57,8 @@ struct Mat4
     static Mat4 Scale(const Vec3& s);
     static Mat4 RotationEulerDeg(const Vec3& deg); // Rz * Ry * Rx
     static Mat4 TRS(const Vec3& t, const Vec3& eulerDeg, const Vec3& s);
+    static Mat4 LookAt(const Vec3& eye, const Vec3& target, const Vec3& up); // 뷰 행렬 (오른손, -Z 앞)
+    static Mat4 Ortho(float left, float right, float bottom, float top, float nearZ, float farZ); // 깊이 0..1
 
     Mat4 operator*(const Mat4& o) const;
     Vec3 TransformPoint(const Vec3& p) const;

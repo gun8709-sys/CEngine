@@ -330,13 +330,8 @@ void DrawWorldSettings(EditorContext& ctx, World& w)
     ImGui::TableSetupColumn("값", ImGuiTableColumnFlags_WidthStretch, 0.62f);
     LabelCell("씬 이름", nullptr);
     Edit(ctx, w.name, [](std::string& s) { return ImGui::InputText("##name", &s); });
-    LabelCell("배경(하늘)색", nullptr);
-    Edit(ctx, w.backgroundColor, [](Color& c) { return ImGui::ColorEdit3("##bg", c.Data(), ImGuiColorEditFlags_Float); });
-    LabelCell("주변광", "그림자 쪽 밝기");
-    Edit(ctx, w.ambientColor, [](Color& c) { return ImGui::ColorEdit3("##amb", c.Data(), ImGuiColorEditFlags_Float); });
-    LabelCell("KillZ", "플레이어가 이 높이 아래로 떨어지면 시작 위치로");
-    Edit(ctx, w.killZ, [](float& f) { return ImGui::DragFloat("##killz", &f, 0.5f); });
     ImGui::EndTable();
+    DrawPropertyTable(ctx, w.settings);
 }
 
 // ─── 애셋 인스펙터 (콘텐츠 브라우저에서 애셋 선택 시) ─────────────────────────

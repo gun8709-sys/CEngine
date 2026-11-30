@@ -224,3 +224,35 @@ Transform Lerp(const Transform& a, const Transform& b, float t)
 }
 
 } // namespace ce
+
+namespace ce {
+
+Mat4 Mat4::LookAt(const Vec3& eye, const Vec3& target, const Vec3& up)
+{
+    const Vec3 f = Normalize(target - eye);
+    Vec3 r = Normalize(Cross(f, up));
+    if (Length(r) < 0.5f) r = Normalize(Cross(f, Vec3{ 1, 0, 0 }));
+    const Vec3 u = Cross(r, f);
+    Mat4 v;
+    v.m[0] = r.x; v.m[4] = r.y; v.m[8] = r.z;
+    v.m[1] = u.x; v.m[5] = u.y; v.m[9] = u.z;
+    v.m[2] = -f.x; v.m[6] = -f.y; v.m[10] = -f.z;
+    v.m[12] = -Dot(r, eye);
+    v.m[13] = -Dot(u, eye);
+    v.m[14] = Dot(f, eye);
+    return v;
+}
+
+Mat4 Mat4::Ortho(float l, float r, float b, float t, float n, float f)
+{
+    Mat4 o;
+    o.m[0] = 2.0f / (r - l);
+    o.m[5] = 2.0f / (t - b);
+    o.m[10] = 1.0f / (n - f);
+    o.m[12] = -(r + l) / (r - l);
+    o.m[13] = -(t + b) / (t - b);
+    o.m[14] = n / (n - f);
+    return o;
+}
+
+} // namespace ce

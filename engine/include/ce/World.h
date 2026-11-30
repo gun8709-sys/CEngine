@@ -11,6 +11,31 @@
 
 namespace ce {
 
+// 월드 설정 (UE World Settings + 라이팅·포스트 프로세스 기본값). 리플렉션 → Details·직렬화·MCP 자동
+class WorldSettings : public Object
+{
+    CE_CLASS(WorldSettings, Object)
+public:
+    // 하늘·주변광
+    Color skyZenith{ 0.18f, 0.34f, 0.62f, 1 };
+    Color skyHorizon{ 0.64f, 0.76f, 0.88f, 1 };
+    Color groundColor{ 0.32f, 0.30f, 0.27f, 1 };
+    float ambientIntensity = 1.0f;
+    float sunDiskSize = 1.0f;
+    // 안개
+    Color fogColor{ 0.64f, 0.76f, 0.88f, 1 };
+    float fogDensity = 0.006f;
+    // 그림자 (첫 번째 방향광)
+    bool  shadows = true;
+    float shadowDistance = 40.0f;
+    float shadowBias = 0.0012f;
+    float shadowSoftness = 1.5f;
+    // 포스트 프로세스
+    float exposure = 1.0f;
+    // 게임
+    float killZ = -50.0f; // 이 높이 아래로 떨어진 플레이어는 시작 위치로 (UE KillZ)
+};
+
 // 씬 = 월드 (Unity Scene + UE UWorld). 루트 게임 오브젝트 목록과 월드 설정을 가진다.
 // 에디터 월드를 직렬화→역직렬화해 복제한 것이 PIE 월드이며, 플레이를 멈추면 버린다.
 class World
@@ -22,10 +47,8 @@ public:
     World& operator=(const World&) = delete;
 
     // --- 월드 설정 (World Settings) ---
-    std::string name = "Untitled";
-    Color       backgroundColor{ 0.36f, 0.48f, 0.64f, 1.0f };
-    Color       ambientColor{ 0.30f, 0.32f, 0.38f, 1.0f };
-    float       killZ = -50.0f; // 이 높이 아래로 떨어진 플레이어는 시작 위치로 (UE KillZ)
+    std::string   name = "Untitled";
+    WorldSettings settings;
 
     // --- 계층 ---
     GameObject* CreateGameObject(const std::string& objName = "GameObject", GameObject* parent = nullptr);

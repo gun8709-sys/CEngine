@@ -1,30 +1,152 @@
-// 메시 픽셀 셰이더: 방향광 램버트 + 반구 앰비언트 + 약한 하이라이트
-// SDL_GPU 바인딩 규칙(HLSL): 픽셀 셰이더 uniform = b#, space3
+// PBR 픽셀 셰이더 (메탈릭·러프니스 워크플로) — 기본 도형과 FBX 모델이 함께 쓴다. 출력은 선형 HDR.
+//   직접광: GGX 법선 분포 + 높이 상관 스미스 가시성 + 슐릭 프레넬, 에너지 보존 램버트 확산
+//   간접광: 하늘/지면 반구 조도 + 근사 환경 BRDF (Karis 해석 근사)
+//   방향광 그림자: 섀도맵 비교 샘플 12탭 포아송 PCF / 점광원 최대 8개 (역제곱 + 범위 창 함수) / 거리 지수 안개
+// SDL_GPU 바인딩(HLSL): 픽셀 셰이더 텍스처·샘플러 = t#/s#, space2 / uniform = b#, space3
+Texture2D<float>       ShadowMap     : register(t0, space2);
+SamplerComparisonState ShadowSampler : register(s0, space2);
+
 cbuffer Material : register(b0, space3)
 {
-    float4 uColor;
-    float4 uLightDir;   // xyz = 빛이 나가는 방향 (정규화)
-    float4 uLightColor; // rgb = 색 * 세기
-    float4 uAmbient;    // rgb
-    float4 uEye;        // xyz = 카메라 위치
+    float4 uBaseColor; // 선형 RGB, a = 불투명도
+    float4 uParams;    // x 금속성, y 거칠기, w 1 이면 조명 없음
+    float4 uEmissive;  // 선형 RGB * 세기
+};
+
+cbuffer Frame : register(b1, space3)
+{
+    float4   uEye;
+    float4   uLightDir;     // xyz = 빛이 나가는 방향, w = 그림자 사용
+    float4   uLightColor;   // 선형 RGB * 세기
+    float4   uSkyColor;     // 하늘 쪽 주변광 (선형, 세기 포함)
+    float4   uGroundColor;  // 지면 쪽 주변광
+    float4   uFog;          // rgb 안개 색(선형), a 밀도
+    float4x4 uShadowVP;
+    float4   uShadowParams; // x 바이어스, y 텍셀 크기, z 부드러움(텍셀)
+    float4   uPointCount;
+    float4   uPointPos[8];   // xyz 위치, w 범위
+    float4   uPointColor[8]; // 선형 RGB * 세기
 };
 
 struct PSIn
 {
     float3 worldPos : TEXCOORD0;
     float3 normal   : TEXCOORD1;
+    float2 uv       : TEXCOORD2;
 };
+
+static const float PI = 3.14159265;
+
+float D_GGX(float NoH, float a)
+{
+    float a2 = a * a;
+    float d = NoH * NoH * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+float V_SmithGGXCorrelated(float NoV, float NoL, float a)
+{
+    float a2 = a * a;
+    float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
+    float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+float3 F_Schlick(float3 f0, float VoH)
+{
+    return f0 + (1.0 - f0) * pow(1.0 - VoH, 5.0);
+}
+
+float2 EnvBRDFApprox(float roughness, float NoV)
+{
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    return float2(-1.04, 1.04) * a004 + r.zw;
+}
+
+static const float2 kPoisson[12] = {
+    float2(-0.326, -0.406), float2(-0.840, -0.074), float2(-0.696, 0.457), float2(-0.203, 0.621),
+    float2(0.962, -0.195), float2(0.473, -0.480), float2(0.519, 0.767), float2(0.185, -0.893),
+    float2(0.507, 0.064), float2(0.896, 0.412), float2(-0.322, -0.933), float2(-0.792, -0.598)
+};
+
+float ShadowFactor(float3 worldPos, float3 n)
+{
+    if (uLightDir.w < 0.5) return 1.0;
+    // 법선 방향으로 살짝 밀어 그림자 여드름(acne) 감소
+    float3 p = worldPos + n * (uShadowParams.w);
+    float4 sp = mul(uShadowVP, float4(p, 1.0));
+    float3 c = sp.xyz / sp.w;
+    float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    if (any(uv < 0.0) || any(uv > 1.0) || c.z > 1.0) return 1.0;
+    float depth = c.z - uShadowParams.x;
+    float r = uShadowParams.y * uShadowParams.z;
+    float sum = 0.0;
+    [unroll] for (int i = 0; i < 12; ++i)
+        sum += ShadowMap.SampleCmpLevelZero(ShadowSampler, uv + kPoisson[i] * r, depth);
+    return sum / 12.0;
+}
+
+float3 Shade(float3 albedo, float metallic, float roughness, float3 n, float3 v, float3 l, float3 radiance)
+{
+    float NoL = saturate(dot(n, l));
+    if (NoL <= 0.0) return float3(0, 0, 0);
+    float3 h = normalize(v + l);
+    float NoV = max(dot(n, v), 1e-4);
+    float NoH = saturate(dot(n, h));
+    float VoH = saturate(dot(v, h));
+    float a = roughness * roughness;
+    float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+    float3 F = F_Schlick(f0, VoH);
+    float3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
+    float3 diff = (1.0 - F) * (1.0 - metallic) * albedo / PI;
+    return (diff + spec) * radiance * NoL;
+}
 
 float4 main(PSIn i) : SV_Target0
 {
+    float3 albedo = uBaseColor.rgb;
+    if (uParams.w > 0.5) return float4(albedo + uEmissive.rgb, uBaseColor.a);
+
     float3 n = normalize(i.normal);
-    float3 v = normalize(uEye.xyz - i.worldPos);
+    float3 toEye = uEye.xyz - i.worldPos;
+    float dist = length(toEye);
+    float3 v = toEye / max(dist, 1e-4);
     if (dot(n, v) < 0.0) n = -n; // 양면 (평면 뒷면 등)
-    float3 l = -uLightDir.xyz;
-    float ndl = saturate(dot(n, l));
-    float3 h = normalize(l + v);
-    float spec = pow(saturate(dot(n, h)), 32.0) * 0.15 * ndl;
-    float hemi = 0.65 + 0.35 * n.y;
-    float3 lit = uColor.rgb * (uAmbient.rgb * hemi + uLightColor.rgb * ndl) + uLightColor.rgb * spec;
-    return float4(lit, uColor.a);
+    float metallic = saturate(uParams.x);
+    float roughness = clamp(uParams.y, 0.03, 1.0);
+
+    // 직접광: 방향광 (세기 1 = 예전 램버트 밝기가 되도록 PI 를 곱한다)
+    float3 color = Shade(albedo, metallic, roughness, n, v, -uLightDir.xyz, uLightColor.rgb * PI) * ShadowFactor(i.worldPos, n);
+
+    // 점광원
+    int count = (int)uPointCount.x;
+    for (int k = 0; k < count; ++k) {
+        float3 d = uPointPos[k].xyz - i.worldPos;
+        float d2 = max(dot(d, d), 1e-4);
+        float range = uPointPos[k].w;
+        float win = saturate(1.0 - pow(d2 / (range * range), 2.0));
+        float att = win * win / (d2 + 1.0);
+        if (att > 0.0) color += Shade(albedo, metallic, roughness, n, v, d * rsqrt(d2), uPointColor[k].rgb * att * PI);
+    }
+
+    // 간접광: 하늘·지면 반구
+    float NoV = max(dot(n, v), 1e-4);
+    float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+    float3 irradiance = lerp(uGroundColor.rgb, uSkyColor.rgb, n.y * 0.5 + 0.5);
+    float3 r = reflect(-v, n);
+    float3 env = lerp(uGroundColor.rgb, uSkyColor.rgb, saturate(r.y * 0.5 + 0.5 + roughness * 0.25));
+    float2 ab = EnvBRDFApprox(roughness, NoV);
+    float3 specAmb = env * (f0 * ab.x + ab.y);
+    float3 diffAmb = irradiance * albedo * (1.0 - metallic);
+    float ao = lerp(0.75, 1.0, saturate(n.y * 0.5 + 0.5)); // 아래를 향한 면은 조금 어둡게
+    color += (diffAmb + specAmb) * ao;
+    color += uEmissive.rgb;
+
+    // 거리 안개
+    float fog = 1.0 - exp(-uFog.a * dist);
+    color = lerp(color, uFog.rgb, saturate(fog));
+    return float4(color, uBaseColor.a);
 }

@@ -63,7 +63,7 @@ void ViewportRenderer::Resize(uint32_t width, uint32_t height)
 
 void ViewportRenderer::Render(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera, const RenderOptions& options)
 {
-    m_scene.Render(cmd, m_color, m_depth, world, camera, Aspect(), options);
+    m_scene.Render(cmd, m_color, m_depth, m_width, m_height, world, camera, options);
 }
 
 } // namespace ce::editor

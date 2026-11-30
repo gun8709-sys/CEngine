@@ -18,6 +18,8 @@ class ModelRenderer : public Component
 public:
     AssetRef mesh;
     Color    tint{ 1, 1, 1, 1 };   // 재질 색에 곱한다
+    float    metallic = 0.0f;      // PBR (FBX 재질 공통 값)
+    float    roughness = 0.6f;
     bool     showBones = false;    // 에디터 보조선으로 뼈 표시
 
     std::shared_ptr<MeshAsset>     Mesh() const;

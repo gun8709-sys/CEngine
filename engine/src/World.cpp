@@ -240,3 +240,25 @@ bool World::GetActiveCamera(Camera& out) const
 }
 
 } // namespace ce
+
+namespace ce {
+
+CE_IMPLEMENT_CLASS(WorldSettings, "월드 설정")
+{
+    type.hiddenInEditor = true;
+    type.Property(&WorldSettings::skyZenith, "skyZenith", "하늘 위쪽 색").Category("하늘·주변광");
+    type.Property(&WorldSettings::skyHorizon, "skyHorizon", "지평선 색").Category("하늘·주변광");
+    type.Property(&WorldSettings::groundColor, "groundColor", "지면 반사색").Category("하늘·주변광");
+    type.Property(&WorldSettings::ambientIntensity, "ambientIntensity", "주변광 세기").Range(0.0f, 10.0f).Speed(0.01f).Category("하늘·주변광");
+    type.Property(&WorldSettings::sunDiskSize, "sunDiskSize", "태양 크기").Range(0.0f, 10.0f).Speed(0.01f).Category("하늘·주변광");
+    type.Property(&WorldSettings::fogColor, "fogColor", "안개 색").Category("안개");
+    type.Property(&WorldSettings::fogDensity, "fogDensity", "안개 밀도").Range(0.0f, 1.0f).Speed(0.0005f).Category("안개");
+    type.Property(&WorldSettings::shadows, "shadows", "그림자").Category("그림자");
+    type.Property(&WorldSettings::shadowDistance, "shadowDistance", "그림자 거리(m)").Range(5.0f, 500.0f).Speed(0.5f).Category("그림자");
+    type.Property(&WorldSettings::shadowBias, "shadowBias", "깊이 바이어스").Range(0.0f, 0.02f).Speed(0.0001f).Category("그림자");
+    type.Property(&WorldSettings::shadowSoftness, "shadowSoftness", "부드러움").Range(0.0f, 5.0f).Speed(0.01f).Category("그림자");
+    type.Property(&WorldSettings::exposure, "exposure", "노출").Range(0.01f, 16.0f).Speed(0.01f).Category("포스트 프로세스");
+    type.Property(&WorldSettings::killZ, "killZ", "KillZ").Speed(0.5f).Tooltip("플레이어가 이 높이 아래로 떨어지면 시작 위치로").Category("게임");
+}
+
+} // namespace ce
