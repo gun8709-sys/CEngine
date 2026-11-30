@@ -5,6 +5,16 @@
 #   ce_add_shaders(<파일...>)  : 루트에서 한 번. ce_shaders 타깃이 build/shaders 에 컴파일
 #   ce_use_shaders(<타깃>)     : 실행 파일이 ce_shaders 에 의존하고, 빌드 후 실행 파일 옆 shaders/ 로 복사
 
+# iOS 는 macOS 에서 빌드하므로 DXC(Windows 실행 파일)를 쓰지 않고, Windows 에서 미리 만든 MSL 을 번들에 넣는다
+if(IOS)
+    function(ce_add_shaders)
+        add_custom_target(ce_shaders)
+    endfunction()
+    function(ce_use_shaders target)
+    endfunction()
+    return()
+endif()
+
 find_program(CE_DXC dxc
     HINTS ${CMAKE_SOURCE_DIR}/tools/dxc/bin/x64
     NO_DEFAULT_PATH)
@@ -39,6 +49,17 @@ function(ce_add_shaders)
             DEPENDS ${abs}
             COMMENT "셰이더 컴파일: ${fname}"
             VERBATIM)
+        # iOS(Metal) 용 MSL — SDL_GPU 바인딩 규칙에 맞게 SPIR-V 바인딩 번호를 그대로 쓴다 (--msl-decoration-binding)
+        if(TARGET spirv-cross)
+            set(msl ${CE_SHADER_OUT_DIR}/${base}.msl)
+            add_custom_command(
+                OUTPUT ${msl}
+                COMMAND $<TARGET_FILE:spirv-cross> ${spv} --msl --msl-version 20100 --msl-ios --msl-decoration-binding --output ${msl}
+                DEPENDS ${spv} spirv-cross
+                COMMENT "MSL 생성: ${base}"
+                VERBATIM)
+            list(APPEND outputs ${msl})
+        endif()
         list(APPEND outputs ${dxil} ${spv})
     endforeach()
     # .hlsl 을 VS 프로젝트에 보이게 하되 VS 기본 FXC 컴파일은 끈다 (DXC 로 직접 컴파일)

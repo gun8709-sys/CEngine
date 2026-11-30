@@ -10,8 +10,10 @@
 #include <string>
 
 #include "GameApp.h"
+#ifdef _WIN32
 #include "PipApp.h"
 #include "TrayApp.h"
+#endif
 #include "ce/Log.h"
 
 using namespace ce::game;
@@ -55,9 +57,14 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 
     ce::InitLog(false);
     OpenLogFile(tray ? "tray.log" : pip ? "pip.log" : "game.log");
+#ifdef _WIN32
     IApp* app = tray ? static_cast<IApp*>(new TrayApp())
               : pip  ? static_cast<IApp*>(new PipApp())
                      : static_cast<IApp*>(new GameApp());
+#else
+    // PIP·트레이 모드는 Windows 전용 (레이어드 창·전역 입력 훅)
+    IApp* app = new GameApp();
+#endif
     *appstate = app;
     return app->Init(argc, argv) ? SDL_APP_CONTINUE : SDL_APP_FAILURE;
 }

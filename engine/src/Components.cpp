@@ -234,8 +234,8 @@ void FirstPersonController::Tick(float dt)
     m_yaw += Input::MouseDeltaX() * lookSensitivity;
     m_pitch = std::clamp(m_pitch - Input::MouseDeltaY() * lookSensitivity, -kMaxPitch, kMaxPitch);
 
-    const float fw = (Input::KeyDown(SDL_SCANCODE_W) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_S) ? 1.0f : 0.0f);
-    const float rt = (Input::KeyDown(SDL_SCANCODE_D) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_A) ? 1.0f : 0.0f);
+    const float fw = (Input::KeyDown(SDL_SCANCODE_W) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_S) ? 1.0f : 0.0f) + Input::MoveY();
+    const float rt = (Input::KeyDown(SDL_SCANCODE_D) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_A) ? 1.0f : 0.0f) + Input::MoveX(); // + 터치 스틱
     const float yr = m_yaw * kDegToRad;
     float mx = std::sin(yr) * fw + std::cos(yr) * rt; // 수평 이동만
     float mz = -std::cos(yr) * fw + std::sin(yr) * rt;

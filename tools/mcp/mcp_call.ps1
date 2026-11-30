@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$Tool,
     [string]$ArgsJson = "{}",
     [int]$Port = 8765,

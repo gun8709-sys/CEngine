@@ -1,4 +1,4 @@
-param([string]$step)
+﻿param([string]$step)
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class T {

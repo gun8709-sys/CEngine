@@ -1,4 +1,4 @@
-param([string]$mode = "pip", [string]$extra = "")
+﻿param([string]$mode = "pip", [string]$extra = "")
 # PIP 창 버튼(최소화·닫기) 시험: 오버 캡처 → 최소화 클릭 → 복원 → 닫기 클릭
 Add-Type -AssemblyName System.Drawing
 Add-Type @"

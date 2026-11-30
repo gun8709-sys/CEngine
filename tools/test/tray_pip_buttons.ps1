@@ -1,4 +1,4 @@
-# 트레이 모드에서 PIP 버튼 시험: 제스처로 열기 → 최소화(숨김) → 제스처로 다시 열기 → 닫기 (트레이는 남아야 함)
+﻿# 트레이 모드에서 PIP 버튼 시험: 제스처로 열기 → 최소화(숨김) → 제스처로 다시 열기 → 닫기 (트레이는 남아야 함)
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class T {

@@ -1,0 +1,100 @@
+param(
+    [Parameter(Mandatory = $true)][string]$GameJson,
+    [Parameter(Mandatory = $true)][string]$Manifest,
+    [ValidateSet("Debug", "Release")][string]$Config = "Debug"
+)
+# CustomEngine Android 패키징 (APK). 에디터: 파일 > 프로젝트 패키징 > Android 또는 MCP project_package android 가 호출.
+#
+# 필요한 것 (이 스크립트는 설치·라이선스 동의를 대신 하지 않는다):
+#   - JDK 17 이상            : JAVA_HOME 또는 PATH 의 java
+#   - Android SDK            : ANDROID_HOME (또는 ANDROID_SDK_ROOT, %LOCALAPPDATA%\Android\Sdk)
+#                              platforms;android-35, build-tools 설치 (sdkmanager 로 Google 라이선스 동의 필요)
+#   - Android NDK            : <SDK>\ndk\<버전> (SDL 템플릿 기준 28.x)
+#   Android Studio 를 설치하면 위 세 가지가 함께 들어온다.
+#
+# 하는 일: SDL3 android-project 템플릿 복사 → 앱 ID·이름·버전·NDK 버전 반영 → 네이티브 빌드를 CustomEngine CMake 로 연결
+#          (game → libmain.so, SDL3 → libSDL3.so) → assets 에 content·shaders(SPIR-V)·game.json → gradlew assemble → APK 복사
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+$game = Get-Content $GameJson -Raw -Encoding utf8 | ConvertFrom-Json
+$name = ($game.gameName -replace '[^A-Za-z0-9_]', '')
+if (-not $name) { $name = "Game" }
+Write-Host "[패키지] Android: $($game.gameName) ($($game.identifier)) $Config"
+
+# ── 툴체인 확인 ──
+$sdk = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$java = if ($env:JAVA_HOME -and (Test-Path "$env:JAVA_HOME\bin\java.exe")) { "$env:JAVA_HOME\bin\java.exe" } else { (Get-Command java -ErrorAction SilentlyContinue).Source }
+$ndkDir = if ($sdk) { Get-ChildItem "$sdk\ndk" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1 } else { $null }
+$missing = @()
+if (-not $java) { $missing += "JDK 17+ (JAVA_HOME)" }
+if (-not $sdk) { $missing += "Android SDK (ANDROID_HOME)" }
+if (-not $ndkDir) { $missing += "Android NDK (<SDK>\ndk\<버전>)" }
+if ($missing.Count -gt 0) {
+    Write-Host "[패키지] 오류: Android 빌드 도구가 없습니다 — $($missing -join ', ')"
+    Write-Host "[패키지] Android Studio 설치(SDK Manager 에서 Android 15 SDK + NDK) 후 다시 실행하세요. 라이선스 동의는 설치 과정에서 직접 해야 합니다."
+    exit 2
+}
+Write-Host "[패키지] SDK: $sdk / NDK: $($ndkDir.Name) / Java: $java"
+
+# ── 프로젝트 준비 ──
+$out = "$root\Packaged\Android\$name"
+$proj = "$out\project"
+if (Test-Path $proj) { Remove-Item -Recurse -Force $proj }
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item -Recurse "$root\build\_deps\sdl3-src\android-project" $proj
+# Java 측 SDL 소스(SDLActivity 등)는 템플릿이 심볼릭 링크로 가리키므로 실제 파일로 복사
+$javaSrc = "$root\build\_deps\sdl3-src\android-project\app\src\main\java"
+if (-not (Test-Path "$proj\app\src\main\java\org\libsdl\app\SDLActivity.java")) {
+    New-Item -ItemType Directory -Force "$proj\app\src\main\java\org\libsdl\app" | Out-Null
+    Copy-Item "$root\build\_deps\sdl3-src\android-project\app\src\main\java\org\libsdl\app\*" "$proj\app\src\main\java\org\libsdl\app\" -ErrorAction SilentlyContinue
+}
+
+$gradle = Get-Content "$proj\app\build.gradle" -Raw
+$gradle = $gradle -replace 'ndkVersion = "[^"]*"', "ndkVersion = `"$($ndkDir.Name)`""
+$gradle = $gradle -replace 'versionName "[^"]*"', "versionName `"$($game.version)`""
+$gradle = $gradle -replace '(defaultConfig \{)', "`$1`n        applicationId `"$($game.identifier)`""
+$gradle = $gradle -replace '"-DANDROID_STL=c\+\+_static"', '"-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"'
+Set-Content "$proj\app\build.gradle" $gradle -Encoding utf8
+
+# 네이티브: CustomEngine 루트 CMake 를 그대로 쓴다 (game → libmain.so)
+$rootCMake = $root -replace '\\', '/'
+@"
+cmake_minimum_required(VERSION 3.24)
+project(CustomEngineAndroid)
+add_subdirectory("$rootCMake" customengine)
+"@ | Set-Content "$proj\app\jni\CMakeLists.txt" -Encoding utf8
+
+# 앱 이름, 불필요한 권한 제거 (템플릿의 카메라)
+@"
+<resources>
+    <string name="app_name">$($game.gameName)</string>
+</resources>
+"@ | Set-Content "$proj\app\src\main\res\values\strings.xml" -Encoding utf8
+$manifestXml = Get-Content "$proj\app\src\main\AndroidManifest.xml" -Raw
+$manifestXml = $manifestXml -replace '\s*<uses-permission android:name="android.permission.CAMERA" />', '' -replace '\s*<uses-feature android:name="android.hardware.camera" />', ''
+Set-Content "$proj\app\src\main\AndroidManifest.xml" $manifestXml -Encoding utf8
+
+# ── 애셋: content(원본 source 제외) + SPIR-V 셰이더 + game.json + 매니페스트 ──
+$assets = "$proj\app\src\main\assets"
+New-Item -ItemType Directory -Force "$assets\shaders" | Out-Null
+robocopy "$root\content" "$assets\content" /E /XD "$root\content\source" /NFL /NDL /NJH /NJS | Out-Null
+Copy-Item "$root\build\shaders\*.spv" "$assets\shaders\"
+Copy-Item $GameJson "$assets\game.json"
+Copy-Item $Manifest "$assets\content\manifest.json"
+Copy-Item "$root\THIRD_PARTY_LICENSES.md" "$assets\THIRD_PARTY_LICENSES.md"
+"sdk.dir=$($sdk -replace '\\','\\')" | Set-Content "$proj\local.properties" -Encoding ascii
+
+# ── 빌드 ──
+if ($env:JAVA_HOME -eq $null -and $java) { $env:JAVA_HOME = Split-Path (Split-Path $java) }
+Push-Location $proj
+try {
+    $task = if ($Config -eq "Release") { "assembleRelease" } else { "assembleDebug" }
+    & .\gradlew.bat $task -PBUILD_WITH_CMAKE=1 --no-daemon
+    if ($LASTEXITCODE -ne 0) { Write-Host "[패키지] 오류: gradle 빌드 실패 ($LASTEXITCODE)"; exit 1 }
+} finally { Pop-Location }
+$apk = Get-ChildItem "$proj\app\build\outputs\apk" -Recurse -Filter *.apk | Select-Object -First 1
+if (-not $apk) { Write-Host "[패키지] 오류: APK 를 찾지 못했습니다"; exit 1 }
+Copy-Item $apk.FullName "$out\$name-$Config.apk"
+Write-Host "[패키지] 완료: $out\$name-$Config.apk  (설치: adb install -r `"$out\$name-$Config.apk`")"
+exit 0

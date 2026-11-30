@@ -1,4 +1,4 @@
-# PIP 창 가장자리 크기 조절 자동 시험: 마우스 끌기를 흉내 내고 창 사각형을 출력한다
+﻿# PIP 창 가장자리 크기 조절 자동 시험: 마우스 끌기를 흉내 내고 창 사각형을 출력한다
 param([int]$ProcId)
 Add-Type @'
 using System; using System.Runtime.InteropServices;

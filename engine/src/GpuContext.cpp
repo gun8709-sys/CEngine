@@ -58,7 +58,12 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
     else { CE_LOG_ERROR("지원하는 셰이더 포맷 없음"); return nullptr; }
 
     char path[1024];
+#if defined(__ANDROID__)
+    // Android: APK assets/shaders (SDL 이 상대 경로를 애셋으로 연다)
+    SDL_snprintf(path, sizeof(path), "shaders/%s.%s", desc.name, ext);
+#else
     SDL_snprintf(path, sizeof(path), "%sshaders/%s.%s", SDL_GetBasePath(), desc.name, ext);
+#endif
 
     size_t size = 0;
     void* code = SDL_LoadFile(path, &size);

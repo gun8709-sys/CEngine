@@ -1,4 +1,4 @@
-param([string]$out = "C:\CustomEngine\build\shots", [switch]$keep, [switch]$twice, [switch]$button, [switch]$noshot3, [switch]$nosel, [switch]$noshots, [switch]$noreset)
+﻿param([string]$out = "C:\CustomEngine\build\shots", [switch]$keep, [switch]$twice, [switch]$button, [switch]$noshot3, [switch]$nosel, [switch]$noshots, [switch]$noreset)
 # 에디터 시각 점검: 실행 → 기본 화면 → 뷰포트 클릭 선택 → PIE(Alt+P) → 뷰포트 클릭 후 W 이동 → Esc 정지
 # 각 단계 창 캡처를 $out 에 저장. -keep 이면 마지막에 에디터를 닫지 않는다.
 Add-Type -AssemblyName System.Drawing

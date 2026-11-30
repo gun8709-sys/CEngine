@@ -11,8 +11,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 include(FetchContent)
 
 # --- SDL3 (창, 입력, 오디오, SDL_GPU) ---
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
+if(ANDROID)
+    # Android SDLActivity 는 libSDL3.so 와 libmain.so 를 불러온다
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+else()
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+endif()
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(SDL3
@@ -84,6 +90,19 @@ if(MSVC)
     target_compile_options(imgui PRIVATE /utf-8)
 endif()
 
+# --- SPIRV-Cross (빌드 도구: SPIR-V → MSL, iOS/macOS Metal 셰이더 생성. Apache-2.0, 게임에 포함 안 됨) ---
+if(NOT ANDROID AND NOT IOS)
+    set(SPIRV_CROSS_CLI ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(spirv_cross
+        GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross.git
+        GIT_TAG        vulkan-sdk-1.4.363.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_MakeAvailable(spirv_cross)
+endif()
+
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 include(Shaders)
 
@@ -106,8 +125,10 @@ set(CE_ENGINE_SHADERS
 ce_add_shaders(${CE_ENGINE_SHADERS})
 
 add_subdirectory(engine)
-add_subdirectory(sandbox)
 add_subdirectory(game)
+if(NOT ANDROID AND NOT IOS)
+    add_subdirectory(sandbox)
+endif()
 
 # 에디터는 데스크톱(Windows) 전용 모듈. 모바일 빌드에서는 제외한다.
 if(NOT ANDROID AND NOT IOS)

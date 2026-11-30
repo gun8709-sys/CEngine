@@ -18,5 +18,9 @@ bool  KeyPressed(SDL_Scancode key); // 이번 프레임에 눌림
 float MouseDeltaX();                // 이번 프레임 상대 이동량 (px)
 float MouseDeltaY();
 
+// 모바일 터치: 화면 왼쪽 절반 끌기 = 가상 스틱 이동, 오른쪽 절반 끌기 = 시점, 오른쪽 탭 = 점프(Space)
+float MoveX(); // -1..1 (오른쪽 +)
+float MoveY(); // -1..1 (앞 +)
+
 } // namespace Input
 } // namespace ce
