@@ -3,6 +3,7 @@
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
 #include "ce/Project.h"
+#include "ce/Steam.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
 #include "ce/Serialization.h"
@@ -68,6 +69,10 @@ bool GameApp::Init(int argc, char** argv)
 #endif
     if (!m_gpu.Init(m_window, gpuDebug)) return false;
     if (!m_renderer.Init(m_gpu, m_gpu.SwapchainFormat())) return false;
+
+    // Steam (App ID 가 있고 steam_api64.dll 이 있으면). 패키지는 steam_appid.txt 를 패키저가 넣는다
+    Steam::SetSearchDir(Project::SteamDllDir());
+    Steam::Init(static_cast<uint32_t>(ps.steamAppId), !Project::IsPackaged());
 
     LoadSceneFromArgs(m_world, argc, argv, BuildDemoWorld);
     m_world.BeginPlay();
@@ -138,6 +143,7 @@ SDL_AppResult GameApp::Tick()
 
     m_world.Tick(dt);
     Audio::Update();
+    Steam::RunCallbacks();
     Input::EndFrame();
     UpdateTitle(dt);
     if (!m_world.GetActiveCamera(m_camera)) {
@@ -178,6 +184,7 @@ SDL_AppResult GameApp::Tick()
 
 void GameApp::Shutdown()
 {
+    Steam::Shutdown();
     if (m_world.IsPlaying()) m_world.EndPlay();
     CE_LOG_INFO("종료 시 카메라 위치 (%.2f, %.2f, %.2f)", static_cast<double>(m_camera.pos[0]),
                 static_cast<double>(m_camera.pos[1]), static_cast<double>(m_camera.pos[2]));

@@ -94,6 +94,7 @@ void RegisterEngineTypes()
     SpawnEffectTask::StaticType();
     PlaySoundTask::StaticType();
     LogEventTask::StaticType();
+    SteamAchievementTask::StaticType();
 }
 
 } // namespace ce

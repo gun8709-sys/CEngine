@@ -12,6 +12,7 @@ add_library(ce_engine STATIC
     src/Serialization.cpp
     src/DemoScene.cpp
     src/Project.cpp
+    src/Steam.cpp
     src/SceneRenderer.cpp
     src/Asset.cpp
     src/Audio.cpp
@@ -33,6 +34,7 @@ add_library(ce_engine STATIC
     include/ce/Serialization.h
     include/ce/DemoScene.h
     include/ce/Project.h
+    include/ce/Steam.h
     include/ce/SceneRenderer.h
     include/ce/AssetRef.h
     include/ce/Asset.h

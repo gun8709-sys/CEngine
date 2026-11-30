@@ -24,6 +24,8 @@ public:
     bool vsync = true;
     // Steam (5단계)
     int  steamAppId = 0; // 0 이면 Steam 연동 끔
+    std::string steamworksSdkDir;     // Steamworks SDK 폴더 (비우면 tools/steam/ 에서 DLL 을 찾는다)
+    bool steamAppIdFileInPackage = true; // 패키지에 steam_appid.txt 포함 (Steam 밖에서 실행 테스트용, 출시 전 끄기)
 };
 
 // 실행 환경의 프로젝트·콘텐츠 경로 결정
@@ -37,6 +39,7 @@ const std::string&     ContentDir();
 const std::string&     SettingsPath();        // 저장할 파일 (project.json 또는 game.json)
 bool                   IsPackaged();          // game.json 으로 실행 중
 std::string            StartScenePath();      // 절대 경로
+std::string            SteamDllDir();         // steam_api64.dll 을 찾을 개발용 폴더 (SDK 또는 tools/steam)
 bool                   Save();                // project.json 저장 (에디터)
 bool                   SaveTo(const ProjectSettings& s, const std::string& path);
 

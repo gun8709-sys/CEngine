@@ -5,9 +5,33 @@
 
 #include <SDL3/SDL.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace ce::editor {
 
 namespace {
+
+// P4 에서 온 파일은 읽기 전용 — 복사본·삭제 대상은 쓰기 가능으로 (Windows)
+void MakeWritable(const std::string& path)
+{
+#ifdef _WIN32
+    const int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), wchar_t(0));
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, w.data(), n);
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY)) SetFileAttributesW(w.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+#else
+    (void)path;
+#endif
+}
 
 std::string SafeFileName(std::string s)
 {
@@ -31,6 +55,7 @@ bool RemoveTree(const std::string& path)
             &children);
         for (const std::string& c : children) RemoveTree(path + "/" + c);
     }
+    MakeWritable(path);
     return SDL_RemovePath(path.c_str());
 }
 
@@ -56,8 +81,12 @@ int CopyTree(const std::string& src, const std::string& dst, const std::vector<s
             for (const std::string& k : skipDirs)
                 if (SDL_strcasecmp(k.c_str(), c.c_str()) == 0) skip = true;
             if (!skip) n += CopyTree(s, d, {});
-        } else if (SDL_CopyFile(s.c_str(), d.c_str())) {
-            ++n;
+        } else {
+            MakeWritable(d);
+            if (SDL_CopyFile(s.c_str(), d.c_str())) {
+                MakeWritable(d);
+                ++n;
+            }
         }
     }
     return n;
@@ -139,6 +168,9 @@ bool Packager::Start(const std::string& platform)
     // 메인 스레드에서 설정·매니페스트를 확정
     const ProjectSettings& ps = Project::Settings();
     m_gameName = SafeFileName(ps.gameName);
+    m_steamAppId = ps.steamAppId;
+    m_steamAppIdFile = ps.steamAppIdFileInPackage;
+    m_steamDllDir = Project::SteamDllDir();
     Project::SaveTo(ps, std::string(SDL_GetBasePath()) + "Saved/package_game.json");
     m_gameJson = std::string(SDL_GetBasePath()) + "Saved/package_game.json";
     m_manifestTemp = std::string(SDL_GetBasePath()) + "Saved/package_manifest.json";
@@ -212,6 +244,20 @@ void Packager::RunWindows()
     SDL_CopyFile(m_gameJson.c_str(), (out + "/game.json").c_str());
     SDL_CopyFile(m_manifestTemp.c_str(), (out + "/content/manifest.json").c_str());
     SDL_CopyFile((src + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str());
+    // Steam: App ID 가 있으면 steam_api64.dll (+ 테스트용 steam_appid.txt)
+    if (m_steamAppId > 0) {
+        const std::string dll = m_steamDllDir + "/steam_api64.dll";
+        if (SDL_CopyFile(dll.c_str(), (out + "/steam_api64.dll").c_str())) {
+            if (m_steamAppIdFile)
+                if (SDL_IOStream* io = SDL_IOFromFile((out + "/steam_appid.txt").c_str(), "w")) {
+                    SDL_IOprintf(io, "%d", m_steamAppId);
+                    SDL_CloseIO(io);
+                }
+            SetStatus("Steam 포함 (App " + std::to_string(m_steamAppId) + ")", 0.95f);
+        } else {
+            CE_LOG_WARN("[패키지] Steam App ID 는 있지만 %s 가 없습니다 — Steam 없이 패키징 (Steamworks SDK 의 redistributable_bin/win64 에서 복사)", dll.c_str());
+        }
+    }
     SetStatus("완료: " + out + " (콘텐츠 파일 " + std::to_string(files) + "개)", 1.0f);
     m_succeeded = true;
     m_running = false;

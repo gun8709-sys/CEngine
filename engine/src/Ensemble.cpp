@@ -348,3 +348,30 @@ void EnsemblePlayer::PreviewStop()
 }
 
 } // namespace ce
+
+// ─── Steam 업적 태스크 (확장 예시: 새 태스크 종류는 이렇게 추가한다) ──────────────
+
+#include "ce/Steam.h"
+
+namespace ce {
+
+CE_IMPLEMENT_CLASS(SteamAchievementTask, "Steam 업적 달성")
+{
+    type.hiddenInEditor = true;
+    type.Property(&SteamAchievementTask::achievement, "achievement", "업적 API 이름").Tooltip("Steamworks 관리 페이지의 업적 API 이름 (예: ACH_WIN_ONE_GAME)");
+    type.Property(&SteamAchievementTask::stat, "stat", "통계 API 이름(선택)");
+    type.Property(&SteamAchievementTask::statValue, "statValue", "통계 값");
+}
+
+void SteamAchievementTask::OnBegin(EnsembleContext& ctx)
+{
+    if (ctx.preview) { // 에디터 미리보기에서는 실제로 달성하지 않는다
+        CE_LOG_INFO("[미리보기] Steam 업적: %s", achievement.c_str());
+        return;
+    }
+    if (!stat.empty()) Steam::SetStatInt(stat.c_str(), statValue);
+    if (!achievement.empty()) Steam::UnlockAchievement(achievement.c_str());
+    else if (!stat.empty()) Steam::StoreStats();
+}
+
+} // namespace ce

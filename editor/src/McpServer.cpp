@@ -11,6 +11,7 @@
 #include "ce/MediaComponents.h"
 #include "ce/Serialization.h"
 #include "ce/Project.h"
+#include "ce/Steam.h"
 #include "Packager.h"
 
 #ifdef _WIN32
@@ -525,6 +526,19 @@ const std::vector<Tool>& Tools()
               Packager& p = t.app.GetPackager();
               return json{ { "running", p.IsRunning() }, { "succeeded", p.LastSucceeded() }, { "progress", p.Progress() },
                            { "status", p.Status() }, { "outputDir", p.OutputDir() } };
+          } },
+        { "steam_status", "Steam 연동 상태 (연결 여부·사용자·App ID·DLL 검색 위치)", "{}",
+          [](ToolCtx&, const json&) {
+              return json{ { "available", Steam::IsAvailable() }, { "status", Steam::Status() }, { "player", Steam::PlayerName() },
+                           { "steamId", std::to_string(Steam::SteamId()) }, { "appId", Project::Settings().steamAppId },
+                           { "dllDir", Project::SteamDllDir() }, { "overlay", Steam::IsOverlayEnabled() } };
+          } },
+        { "steam_achievement", "Steam 업적 달성/초기화 시험 (clear=true 면 초기화)", R"({"name":{"type":"string"},"clear":{"type":"boolean"}})",
+          [](ToolCtx&, const json& a) {
+              const std::string n = a.value("name", "");
+              if (n.empty()) Fail("name 이 필요합니다");
+              const bool ok = a.value("clear", false) ? Steam::ClearAchievement(n.c_str()) : Steam::UnlockAchievement(n.c_str());
+              return json{ { "ok", ok }, { "status", Steam::Status() } };
           } },
         { "log_get", "Output Log 최근 항목", R"({"count":{"type":"integer"},"filter":{"type":"string"}})",
           [](ToolCtx&, const json& a) {

@@ -39,6 +39,9 @@ private:
     std::string       m_gameName;
     std::string       m_gameJson;
     std::string       m_manifestTemp;
+    int               m_steamAppId = 0;
+    bool              m_steamAppIdFile = true;
+    std::string       m_steamDllDir;
 };
 
 } // namespace ce::editor

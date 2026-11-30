@@ -3,6 +3,7 @@
 #include "EditorStyle.h"
 #include "ce/Asset.h"
 #include "ce/Project.h"
+#include "ce/Steam.h"
 #include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
@@ -70,6 +71,9 @@ bool EditorApp::Init(int argc, char** argv)
     RegisterEngineTypes();
     Project::Initialize();                     // project.json
     AssetManager::Initialize(Project::ContentDir()); // content/ 애셋 목록 (GUID)
+    // Steam: App ID 가 있으면 에디터에서도 연결 (PIE 에서 업적 시험)
+    Steam::SetSearchDir(Project::SteamDllDir());
+    Steam::Init(static_cast<uint32_t>(Project::Settings().steamAppId), true);
     InstallSourceControlHook();
     Audio::Init();
 
@@ -526,6 +530,7 @@ SDL_AppResult EditorApp::Tick()
     // 에디터 미리보기 (애니메이터·파티클 previewInEditor, 앙상블 편집기 이펙트)
     if (!m_ctx.IsPlayingInEditor()) m_ctx.EditorWorld().TickEditor(dt);
     Audio::Update();
+    Steam::RunCallbacks();
 
     if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) {
         SDL_Delay(10);
@@ -617,6 +622,7 @@ SDL_AppResult EditorApp::Tick()
 void EditorApp::Shutdown()
 {
     m_mcp.Stop();
+    Steam::Shutdown();
     m_ctx.StopAll();
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
@@ -791,6 +797,14 @@ void EditorApp::DrawProjectSettings()
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextDisabled("패키징 시 game.json 으로 함께 배포됩니다");
+        ImGui::SeparatorText("Steam 상태");
+        ImGui::TextWrapped("%s", Steam::Status().c_str());
+        ImGui::TextDisabled("DLL 검색 위치: 실행 파일 옆 → %s", Project::SteamDllDir().c_str());
+        if (ImGui::Button("Steam 다시 연결")) {
+            Steam::Shutdown();
+            Steam::SetSearchDir(Project::SteamDllDir());
+            Steam::Init(static_cast<uint32_t>(Project::Settings().steamAppId), true);
+        }
     }
     ImGui::End();
 }

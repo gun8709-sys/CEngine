@@ -127,6 +127,19 @@ public:
     std::string Label() const override { return message; }
 };
 
+// Steam 업적·통계 (출시 연동 예시). 미리보기에서는 로그만
+class SteamAchievementTask : public EnsembleTask
+{
+    CE_CLASS(SteamAchievementTask, EnsembleTask)
+public:
+    std::string achievement = "ACH_WIN_ONE_GAME";
+    std::string stat;
+    int         statValue = 1;
+    EnsembleTrackKind Kind() const override { return EnsembleTrackKind::Event; }
+    void OnBegin(EnsembleContext& ctx) override;
+    std::string Label() const override { return "Steam: " + achievement; }
+};
+
 struct EnsembleTrack
 {
     std::string                                name = "Track";

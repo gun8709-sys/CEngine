@@ -19,6 +19,8 @@ CE_IMPLEMENT_CLASS(ProjectSettings, "프로젝트 설정")
     type.Property(&ProjectSettings::fullscreen, "fullscreen", "전체 화면으로 시작").Category("창");
     type.Property(&ProjectSettings::vsync, "vsync", "수직 동기화").Category("창");
     type.Property(&ProjectSettings::steamAppId, "steamAppId", "Steam App ID").Range(0.0f, 2147483647.0f).Category("Steam").Tooltip("0 이면 Steam 연동 끔 (테스트용 480 = Spacewar)");
+    type.Property(&ProjectSettings::steamworksSdkDir, "steamworksSdkDir", "Steamworks SDK 폴더").Category("Steam").Tooltip("partner.steamgames.com 에서 받은 SDK 를 푼 폴더 (sdk). 비우면 tools/steam/steam_api64.dll");
+    type.Property(&ProjectSettings::steamAppIdFileInPackage, "steamAppIdFileInPackage", "패키지에 steam_appid.txt").Category("Steam").Tooltip("Steam 클라이언트로 실행하지 않고 테스트할 때 필요. 출시 빌드에서는 끈다");
 }
 
 namespace Project {
@@ -72,6 +74,12 @@ const std::string& SettingsPath() { return g_settingsPath; }
 bool               IsPackaged() { return g_packaged; }
 
 std::string StartScenePath() { return g_contentDir + "/" + g_settings.startScene; }
+
+std::string SteamDllDir()
+{
+    if (!g_settings.steamworksSdkDir.empty()) return g_settings.steamworksSdkDir + "/redistributable_bin/win64";
+    return std::string(CE_SOURCE_DIR) + "/tools/steam";
+}
 
 bool SaveTo(const ProjectSettings& s, const std::string& path)
 {
