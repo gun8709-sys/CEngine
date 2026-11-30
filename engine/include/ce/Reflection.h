@@ -35,7 +35,7 @@ namespace ce {
 
 class Object;
 
-enum class PropertyType { Bool, Int, Float, Vec3, Color, String, Enum, Asset };
+enum class PropertyType { Bool, Int, Float, Vec3, Color, String, Enum, Asset, Vec2 };
 
 struct EnumEntry
 {
@@ -55,6 +55,7 @@ struct PropertyInfo
     float        speed = 0.05f;          // 드래그 속도
     std::vector<EnumEntry> enumEntries;
     AssetType    assetType = AssetType::Unknown; // Asset 속성이 받는 애셋 종류
+    bool         multiline = false;
     std::function<void*(Object*)> access; // 객체 → 멤버 주소
 
     template <class T> T& Get(Object* o) const { return *static_cast<T*>(access(o)); }
@@ -66,6 +67,7 @@ struct PropertyInfo
     PropertyInfo& Category(const char* c) { category = c; return *this; }
     PropertyInfo& Tooltip(const char* t) { tooltip = t; return *this; }
     PropertyInfo& Accepts(AssetType t) { assetType = t; return *this; }
+    PropertyInfo& Multiline() { multiline = true; return *this; } // 문자열을 여러 줄 입력칸으로
 };
 
 template <class T> struct PropertyTypeOf;
@@ -73,6 +75,7 @@ template <> struct PropertyTypeOf<bool>        { static constexpr PropertyType v
 template <> struct PropertyTypeOf<int>         { static constexpr PropertyType value = PropertyType::Int; };
 template <> struct PropertyTypeOf<float>       { static constexpr PropertyType value = PropertyType::Float; };
 template <> struct PropertyTypeOf<Vec3>        { static constexpr PropertyType value = PropertyType::Vec3; };
+template <> struct PropertyTypeOf<Vec2>        { static constexpr PropertyType value = PropertyType::Vec2; };
 template <> struct PropertyTypeOf<Color>       { static constexpr PropertyType value = PropertyType::Color; };
 template <> struct PropertyTypeOf<std::string> { static constexpr PropertyType value = PropertyType::String; };
 template <> struct PropertyTypeOf<AssetRef>    { static constexpr PropertyType value = PropertyType::Asset; };

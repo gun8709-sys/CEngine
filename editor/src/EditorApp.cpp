@@ -592,6 +592,8 @@ SDL_AppResult EditorApp::Tick()
         RenderOptions ro;
         ro.drawGrid = m_ctx.showGrid && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
         ro.lines = &m_lines;
+        if (!m_ctx.IsPlayingInEditor())
+            if (GameObject* sel = m_ctx.Selected()) ro.uiHighlightId = sel->Id(); // UI 요소면 영역 외곽선
         CE_PROFILE_SCOPE("렌더 기록");
         m_viewport.Render(cmd, m_ctx.ActiveWorld(), m_frame.camera, ro);
     } else {

@@ -70,6 +70,14 @@ void RegisterEngineTypes()
     FirstPersonController::StaticType();
     Rotator::StaticType();
     Oscillator::StaticType();
+    // 게임 UI
+    UICanvas::StaticType();
+    UIRect::StaticType();
+    UIImage::StaticType();
+    UIText::StaticType();
+    UIButton::StaticType();
+    UIProgressBar::StaticType();
+    UILayout::StaticType();
     WorldSettings::StaticType();
     ProjectSettings::StaticType();
     // 애셋

@@ -24,6 +24,8 @@ struct RenderOptions
     SDL_FColor         clearColor = { 0, 0, 0, 0 };
     bool               drawGrid = false;               // 에디터 바닥 격자
     const DebugLines*  lines = nullptr;                // 보조선 (기즈모 아이콘, 선택 외곽선)
+    bool               drawUI = true;                  // 게임 UI (캔버스) 를 맨 위에
+    uint64_t           uiHighlightId = 0;              // 이 오브젝트의 UI 영역 외곽선 (에디터 선택 표시)
 };
 
 // 렌더 통계 (에디터 표시·최적화 단계용)
@@ -83,6 +85,12 @@ private:
     void RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold);
     SDL_GPUTexture* GetTexture(const AssetRef& ref, SDL_GPUTexture* fallback);
     SDL_GPUTexture* CreateSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+    // 게임 UI (SceneRendererUI.cpp)
+    struct UIResources;
+    bool InitUI();
+    void ShutdownUI();
+    void PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uint32_t width, uint32_t height, const RenderOptions& options);
+    void DrawUI(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass);
     // 머티리얼 → 유니폼 + 텍스처 4장 (베이스·노멀·ORM·발광). mat 이 없으면 단색 값 사용
     struct MaterialBinding
     {
@@ -156,6 +164,7 @@ private:
     SDL_GPUSampler*          m_linearRepeat = nullptr; // 머티리얼 텍스처 (밉맵·이방성)
     RenderStats              m_stats;
     size_t                   m_lastPrimCount = 0;
+    UIResources*             m_ui = nullptr;
 };
 
 } // namespace ce

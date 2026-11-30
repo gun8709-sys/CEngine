@@ -347,6 +347,7 @@ void DrawTimeline(EditorContext& ctx)
                     case PropertyType::Enum: p.Get<int>(copy.get()) = p.Get<int>(&src); break;
                     case PropertyType::Float: p.Get<float>(copy.get()) = p.Get<float>(&src); break;
                     case PropertyType::Vec3: p.Get<Vec3>(copy.get()) = p.Get<Vec3>(&src); break;
+                    case PropertyType::Vec2: p.Get<Vec2>(copy.get()) = p.Get<Vec2>(&src); break;
                     case PropertyType::Color: p.Get<Color>(copy.get()) = p.Get<Color>(&src); break;
                     case PropertyType::String: p.Get<std::string>(copy.get()) = p.Get<std::string>(&src); break;
                     case PropertyType::Asset: p.Get<AssetRef>(copy.get()) = p.Get<AssetRef>(&src); break;

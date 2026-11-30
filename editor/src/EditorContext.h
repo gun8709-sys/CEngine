@@ -37,7 +37,7 @@ struct PlaySettings
 enum class GizmoOp : int { Translate, Rotate, Scale };
 
 // 새로 만들 오브젝트 종류 ("게임 오브젝트" 메뉴, Hierarchy + 버튼)
-enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player };
+enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player, UICanvas, UIPanel, UIText, UIButton, UIProgressBar };
 
 // 에디터 상태 한곳 모음 (UE UEditorEngine 의 월드·선택·트랜잭션·PIE 부분 대응).
 // 패널들은 이 객체만 보고 그린다.

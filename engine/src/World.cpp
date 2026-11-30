@@ -180,6 +180,7 @@ void World::BeginPlay()
     if (m_playing) return;
     m_playing = true;
     m_time = 0.0;
+    m_ui.Reset();
     for (size_t i = 0; i < m_roots.size(); ++i) BeginPlayObject(*m_roots[i]);
     CE_LOG_INFO("[%s] BeginPlay (오브젝트 %zu개)", name.c_str(), ObjectCount());
 }
@@ -189,6 +190,7 @@ void World::Tick(float dt)
     if (!m_playing) return;
     m_ticking = true;
     m_time += dt;
+    m_ui.Update(*this); // UI 클릭 이벤트를 먼저 (핸들러 안의 Destroy 는 프레임 끝으로 미뤄진다)
     ForEach([&](GameObject& o) {
         if (!o.active || o.m_pendingDestroy) return false; // 비활성 오브젝트는 하위까지 쉰다
         for (size_t i = 0; i < o.m_components.size(); ++i) {
@@ -220,6 +222,7 @@ void World::EndPlay()
     for (const auto& r : m_roots) EndPlayRecursive(*r);
     m_playing = false;
     m_effects.Clear();
+    m_ui.Reset();
     Audio::StopOwner(this); // 이 월드가 낸 소리만 끈다
     CE_LOG_INFO("[%s] EndPlay (%.2f초 플레이)", name.c_str(), m_time);
 }

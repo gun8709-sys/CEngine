@@ -46,6 +46,9 @@ FirstPersonController(WASD·마우스·점프, 충돌), Rotator, Oscillator.
 
 PIE 단축키: Alt+P 시작, Esc 정지, Shift+F1 마우스 놓기, Pause 일시정지. Details 의 "값을 에디터에 유지" 로 플레이 중 값을 반영.
 
+## 게임 UI
+화면 위 2D UI — 캔버스·영역·이미지·텍스트(한글)·버튼·진행 막대·자동 배치. 자세한 내용은 [UI.md](UI.md).
+
 ## 에디터 편집 기능
 - Hierarchy: 트리, 드래그(가운데=자식 / 위·아래 가장자리=순서), 우클릭 메뉴, F2 이름, 검색
 - Viewport: 클릭 선택, W/E/R 기즈모(로컬/월드, 스냅), 우클릭 비행, 휠·팬·Alt 궤도, F 초점

@@ -129,7 +129,9 @@ set(CE_ENGINE_SHADERS
     ${CMAKE_SOURCE_DIR}/shaders/bloom_down.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/bloom_up.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.frag.hlsl)
+    ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/ui.vert.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/ui.frag.hlsl)
 
 ce_add_shaders(${CE_ENGINE_SHADERS})
 

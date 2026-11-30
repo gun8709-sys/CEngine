@@ -8,6 +8,7 @@
 #include "ce/Camera.h"
 #include "ce/Effects.h"
 #include "ce/GameObject.h"
+#include "ce/UI.h"
 
 namespace ce {
 
@@ -83,6 +84,9 @@ public:
 
     EffectSystem&       Effects() { return m_effects; }
     const EffectSystem& Effects() const { return m_effects; }
+    // 게임 UI (캔버스 레이아웃·마우스 상호작용·이벤트)
+    UISystem&           UI() { return m_ui; }
+    const UISystem&     UI() const { return m_ui; }
     double TimeSeconds() const { return m_time; }
 
     // 활성 카메라(주 카메라 컴포넌트) 시점. 없으면 false
@@ -104,6 +108,7 @@ private:
     double m_time = 0.0;
     std::vector<GameObject*> m_pendingDestroy;
     EffectSystem m_effects;
+    UISystem     m_ui;
 };
 
 } // namespace ce

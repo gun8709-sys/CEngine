@@ -105,7 +105,8 @@ SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if (!m_mouseCaptured) SetMouseCaptured(true); // 다른 창으로 갔다 돌아오면 클릭으로 다시 잡는다
+        // 다른 창으로 갔다 돌아오면 클릭으로 다시 잡는다. UI 위 클릭이거나 메뉴 캔버스(커서 표시)면 UI 가 받는다
+        if (!m_mouseCaptured && !m_world.UI().IsPointerOverUI() && !m_world.UI().WantsCursor()) SetMouseCaptured(true);
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         SetMouseCaptured(false);
@@ -114,6 +115,21 @@ SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
         break;
     }
     return SDL_APP_CONTINUE;
+}
+
+// 게임 UI 포인터: 마우스를 잡았으면 화면 가운데(조준점), 아니면 커서 위치 (렌더 타깃 픽셀)
+void GameApp::UpdateUIPointer()
+{
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(m_window, &pw, &ph);
+    float mx = 0, my = 0;
+    const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
+    const float density = SDL_GetWindowPixelDensity(m_window);
+    const bool down = (buttons & SDL_BUTTON_LMASK) != 0;
+    UISystem& ui = m_world.UI();
+    if (m_mouseCaptured) ui.SetPointer(pw * 0.5f, ph * 0.5f, down, true, static_cast<float>(pw), static_cast<float>(ph));
+    else ui.SetPointer(mx * density, my * density, down, (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MOUSE_FOCUS) != 0, static_cast<float>(pw), static_cast<float>(ph));
+    if (m_mouseCaptured && ui.WantsCursor()) SetMouseCaptured(false); // 메뉴 화면이면 커서를 보인다
 }
 
 void GameApp::UpdateTitle(float dt)
@@ -141,6 +157,7 @@ SDL_AppResult GameApp::Tick()
         return SDL_APP_CONTINUE;
     }
 
+    UpdateUIPointer();
     m_world.Tick(dt);
     Audio::Update();
     Steam::RunCallbacks();

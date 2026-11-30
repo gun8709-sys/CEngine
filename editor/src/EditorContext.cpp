@@ -51,6 +51,7 @@ void CopyProperties(const Object& src, Object& dst)
         case PropertyType::Enum:   p.Get<int>(&dst) = p.Get<int>(&src); break;
         case PropertyType::Float:  p.Get<float>(&dst) = p.Get<float>(&src); break;
         case PropertyType::Vec3:   p.Get<Vec3>(&dst) = p.Get<Vec3>(&src); break;
+        case PropertyType::Vec2:   p.Get<Vec2>(&dst) = p.Get<Vec2>(&src); break;
         case PropertyType::Color:  p.Get<Color>(&dst) = p.Get<Color>(&src); break;
         case PropertyType::String: p.Get<std::string>(&dst) = p.Get<std::string>(&src); break;
         }
@@ -402,9 +403,32 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
 {
     World& w = ActiveWorld();
     BeginChange();
-    const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player" };
+    const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player",
+                            "Canvas", "Panel", "Text", "Button", "Progress Bar" };
+    const bool isUI = kind >= CreateKind::UICanvas;
+    // UI 요소는 캔버스 아래에 둔다: 부모 쪽에 캔버스가 없으면 캔버스를 먼저 만든다 (Unity 와 같은 동작)
+    if (isUI && kind != CreateKind::UICanvas) {
+        bool underCanvas = false;
+        for (GameObject* p = parent; p; p = p->Parent())
+            if (p->GetComponent<UICanvas>()) underCanvas = true;
+        if (!underCanvas) {
+            GameObject* canvas = nullptr;
+            for (const auto& r : w.Roots())
+                if (r->GetComponent<UICanvas>()) { canvas = r.get(); break; }
+            if (!canvas) {
+                canvas = w.CreateGameObject("Canvas", nullptr);
+                canvas->AddComponent<UICanvas>();
+            }
+            parent = canvas;
+        }
+    }
     GameObject* o = w.CreateGameObject(names[static_cast<int>(kind)], parent);
-    if (!parent) o->position = spawnPoint;
+    if (!parent && !isUI) o->position = spawnPoint;
+    auto addRect = [&](Vec2 size) {
+        auto* r = o->AddComponent<UIRect>();
+        r->size = size;
+        return r;
+    };
 
     auto addMesh = [&](MeshShape shape) {
         o->AddComponent<MeshRenderer>()->shape = shape;
@@ -436,6 +460,38 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
         GameObject* cam = w.CreateGameObject("Main Camera", o);
         cam->position = { 0, 1.7f, 0 };
         cam->AddComponent<CameraComponent>();
+        break;
+    }
+    case CreateKind::UICanvas: o->AddComponent<UICanvas>(); break;
+    case CreateKind::UIPanel: {
+        addRect({ 600, 400 });
+        auto* img = o->AddComponent<UIImage>();
+        img->color = { 0.08f, 0.09f, 0.12f, 0.85f };
+        img->cornerRadius = 16.0f;
+        break;
+    }
+    case CreateKind::UIText: {
+        addRect({ 400, 60 });
+        o->AddComponent<UIText>();
+        break;
+    }
+    case CreateKind::UIButton: {
+        addRect({ 280, 72 });
+        o->AddComponent<UIButton>();
+        GameObject* label = w.CreateGameObject("Text", o);
+        auto* lr = label->AddComponent<UIRect>(); // 버튼 영역을 꽉 채움
+        lr->anchorMin = { 0, 0 };
+        lr->anchorMax = { 1, 1 };
+        lr->size = { 0, 0 };
+        auto* t = label->AddComponent<UIText>();
+        t->text = "버튼";
+        t->fontSize = 30.0f;
+        t->wrap = false;
+        break;
+    }
+    case CreateKind::UIProgressBar: {
+        addRect({ 400, 28 });
+        o->AddComponent<UIProgressBar>();
         break;
     }
     }

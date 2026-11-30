@@ -23,6 +23,8 @@ $res = "$out\Resources"
 New-Item -ItemType Directory -Force "$res\shaders" | Out-Null
 robocopy "$root\content" "$res\content" /E /XD "$root\content\source" /NFL /NDL /NJH /NJS | Out-Null
 Copy-Item $msl.FullName "$res\shaders\"
+New-Item -ItemType Directory -Force "$res\fonts" | Out-Null
+Copy-Item "$root\resources\fonts\*" "$res\fonts\"   # UI 기본 글꼴 (OFL)
 Copy-Item $GameJson "$res\game.json"
 Copy-Item $Manifest "$res\content\manifest.json"
 Copy-Item "$root\THIRD_PARTY_LICENSES.md" "$res\THIRD_PARTY_LICENSES.md"

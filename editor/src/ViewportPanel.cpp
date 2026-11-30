@@ -340,14 +340,43 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
         const ImGuiViewport* vp = ImGui::GetWindowViewport();
         ctx.CapturePieMouse(SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(vp->PlatformHandle))));
     }
-    // --- 클릭: 편집 중이면 선택, PIE 중이면 마우스 잡기 ---
+    // --- 게임 UI 포인터 (PIE): 마우스를 잡았으면 화면 가운데(조준점), 아니면 뷰포트 안 커서 위치 ---
+    if (pie) {
+        UISystem& ui = world.UI();
+        const float rw = static_cast<float>(frame.renderer->Width()), rh = static_cast<float>(frame.renderer->Height());
+        if (ctx.IsPieMouseCaptured()) {
+            ui.SetPointer(rw * 0.5f, rh * 0.5f, (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0, true, rw, rh);
+            if (ui.WantsCursor()) ctx.ReleasePieMouse(); // 메뉴 캔버스(커서 표시)가 켜지면 마우스를 놓는다
+        } else if (hovered && avail.x > 0 && avail.y > 0) {
+            const ImVec2 mp = ImGui::GetMousePos();
+            ui.SetPointer((mp.x - origin.x) / avail.x * rw, (mp.y - origin.y) / avail.y * rh, ImGui::IsMouseDown(ImGuiMouseButton_Left), true, rw, rh);
+        } else {
+            ui.SetPointer(0, 0, false, false, rw, rh);
+        }
+    }
+    // --- 클릭: 편집 중이면 선택, PIE 중이면 마우스 잡기 (UI 위 클릭·커서 표시 캔버스일 때는 잡지 않음) ---
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !gizmoHot && !client.IsBusy() && !ImGui::GetIO().KeyAlt) {
         if (pie) {
-            const ImGuiViewport* vp = ImGui::GetWindowViewport();
-            ctx.CapturePieMouse(SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(vp->PlatformHandle))));
+            if (world.UI().IsPointerOverUI() || world.UI().WantsCursor()) {
+                // UI 가 클릭을 받는다
+            } else {
+                const ImGuiViewport* vp = ImGui::GetWindowViewport();
+                ctx.CapturePieMouse(SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(vp->PlatformHandle))));
+            }
         } else {
             const ImVec2 mp = ImGui::GetMousePos();
-            ctx.Select(Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y));
+            // 게임 UI 가 위에 그려지므로 UI 영역을 먼저 고른다 (맨 위 것부터)
+            const float rw = static_cast<float>(frame.renderer->Width()), rh = static_cast<float>(frame.renderer->Height());
+            const float px = (mp.x - origin.x) / avail.x * rw, py = (mp.y - origin.y) / avail.y * rh;
+            static std::vector<UINode> s_nodes;
+            UISystem::Layout(world, rw, rh, s_nodes);
+            GameObject* uiHit = nullptr;
+            for (size_t i = s_nodes.size(); i-- > 0;)
+                if (s_nodes[i].Contains(px, py) && s_nodes[i].obj->GetComponent<UIRect>()) {
+                    uiHit = s_nodes[i].obj;
+                    break;
+                }
+            ctx.Select(uiHit ? uiHit : Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y));
         }
     }
     if (hovered && !pie && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ctx.Selected()) ctx.focusRequested = true;

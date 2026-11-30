@@ -107,7 +107,7 @@ json TypeSchema(const TypeInfo& t)
 {
     json props = json::array();
     t.ForEachProperty([&](const PropertyInfo& p) {
-        static const char* names[] = { "bool", "int", "float", "vec3", "color", "string", "enum", "asset" };
+        static const char* names[] = { "bool", "int", "float", "vec3", "color", "string", "enum", "asset", "vec2" };
         json pj = { { "name", p.name }, { "label", p.displayName }, { "type", names[static_cast<int>(p.type)] } };
         if (p.min < p.max) pj["range"] = { p.min, p.max };
         if (p.type == PropertyType::Enum) {
@@ -229,12 +229,14 @@ const std::vector<Tool>& Tools()
         { "object_get", "오브젝트의 모든 속성(트랜스폼)과 컴포넌트 속성", R"({"id":{"type":"string","description":"오브젝트 ID(16진수) 또는 이름"}})",
           [](ToolCtx& t, const json& a) { return ObjectFull(*FindObject(t.ctx, a)); } },
         // ── 오브젝트 편집 ──
-        { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player",
+        { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player|ui_canvas|ui_panel|ui_text|ui_button|ui_progress (UI 요소는 캔버스가 없으면 자동 생성)",
           R"({"kind":{"type":"string"},"name":{"type":"string"},"parent":{"type":"string"},"position":{"type":"array","items":{"type":"number"}}})",
           [](ToolCtx& t, const json& a) {
               static const std::map<std::string, CreateKind> kinds = { { "empty", CreateKind::Empty }, { "cube", CreateKind::Cube },
                   { "sphere", CreateKind::Sphere }, { "plane", CreateKind::Plane }, { "cylinder", CreateKind::Cylinder },
-                  { "light", CreateKind::Light }, { "camera", CreateKind::Camera }, { "player", CreateKind::Player } };
+                  { "light", CreateKind::Light }, { "camera", CreateKind::Camera }, { "player", CreateKind::Player },
+                  { "ui_canvas", CreateKind::UICanvas }, { "ui_panel", CreateKind::UIPanel }, { "ui_text", CreateKind::UIText },
+                  { "ui_button", CreateKind::UIButton }, { "ui_progress", CreateKind::UIProgressBar } };
               auto it = kinds.find(a.value("kind", "empty"));
               if (it == kinds.end()) Fail("알 수 없는 kind");
               GameObject* parent = a.contains("parent") ? FindObject(t.ctx, a, "parent") : nullptr;
@@ -593,6 +595,40 @@ const std::vector<Tool>& Tools()
               detail::WriteProperties(ws, j);
               j["sceneName"] = t.ctx.ActiveWorld().name;
               return j;
+          } },
+        // ── 게임 UI ──
+        { "ui_layout", "게임 UI 영역 계산 결과 (화면 픽셀, 왼쪽 위 기준, 그리기 순서). width·height 생략 시 현재 뷰포트 크기",
+          R"({"width":{"type":"number"},"height":{"type":"number"}})",
+          [](ToolCtx& t, const json& a) {
+              const float w = a.value("width", static_cast<float>(t.app.ViewportWidth())), h = a.value("height", static_cast<float>(t.app.ViewportHeight()));
+              std::vector<UINode> nodes;
+              UISystem::Layout(t.ctx.ActiveWorld(), w, h, nodes);
+              json out = json::array();
+              for (const UINode& n : nodes) {
+                  json comps = json::array();
+                  for (const auto& c : n.obj->Components()) comps.push_back(c->GetType().name);
+                  json j{ { "id", IdStr(n.obj->Id()) }, { "name", n.obj->name }, { "rect", { n.x0, n.y0, n.x1, n.y1 } }, { "canvas", n.canvas },
+                          { "scale", n.scale }, { "components", comps } };
+                  if (auto* b = n.obj->GetComponent<UIButton>()) j["button"] = { { "hovered", b->hovered }, { "pressed", b->pressed }, { "event", b->eventName } };
+                  if (auto* tx = n.obj->GetComponent<UIText>()) j["text"] = tx->text;
+                  out.push_back(j);
+              }
+              return json{ { "width", w }, { "height", h }, { "nodes", out } };
+          } },
+        { "ui_click", "UI 버튼 클릭 (플레이 중 월드에서 이벤트 발생). id = 버튼 오브젝트", R"({"id":{"type":"string"}})",
+          [](ToolCtx& t, const json& a) {
+              GameObject* o = FindObject(t.ctx, a);
+              if (!t.ctx.ActiveWorld().IsPlaying()) Fail("플레이 중이 아닙니다 (play_start 먼저)");
+              if (!t.ctx.ActiveWorld().UI().Click(*o)) Fail("누를 수 없는 버튼입니다 (UIButton 없음·비활성·interactable=false)");
+              return json{ { "clicked", true }, { "event", o->GetComponent<UIButton>()->eventName } };
+          } },
+        { "ui_events", "최근 UI 이벤트 (플레이 중 버튼 클릭 기록, 최대 50개) 와 포인터 상태", "{}",
+          [](ToolCtx& t, const json&) {
+              const UISystem& ui = t.ctx.ActiveWorld().UI();
+              json ev = json::array();
+              for (const auto& e : ui.RecentEvents())
+                  ev.push_back({ { "time", e.time }, { "event", e.name }, { "source", IdStr(e.source) }, { "sourceName", e.sourceName } });
+              return json{ { "events", ev }, { "pointerOverUI", ui.IsPointerOverUI() }, { "wantsCursor", ui.WantsCursor() } };
           } },
         { "log_get", "Output Log 최근 항목", R"({"count":{"type":"integer"},"filter":{"type":"string"}})",
           [](ToolCtx&, const json& a) {

@@ -143,13 +143,18 @@ bool DrawProperty(EditorContext& ctx, Object& obj, const PropertyInfo& p)
     case PropertyType::Vec3:
         changed = Vec3Widget(ctx, p.Get<Vec3>(&obj), p.speed, p.min, p.max, nullptr);
         break;
+    case PropertyType::Vec2:
+        changed = Edit(ctx, p.Get<Vec2>(&obj), [&](Vec2& v) { return ImGui::DragFloat2("##p", v.Data(), p.speed, p.min, p.max, "%.3f", clamp ? ImGuiSliderFlags_AlwaysClamp : 0); });
+        break;
     case PropertyType::Color:
         changed = Edit(ctx, p.Get<Color>(&obj), [](Color& c) {
             return ImGui::ColorEdit4("##p", c.Data(), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_AlphaBar);
         });
         break;
     case PropertyType::String:
-        changed = Edit(ctx, p.Get<std::string>(&obj), [](std::string& s) { return ImGui::InputText("##p", &s); });
+        changed = Edit(ctx, p.Get<std::string>(&obj), [&](std::string& s) {
+            return p.multiline ? ImGui::InputTextMultiline("##p", &s, ImVec2(-1, ImGui::GetTextLineHeight() * 4)) : ImGui::InputText("##p", &s);
+        });
         break;
     case PropertyType::Asset:
         changed = Edit(ctx, p.Get<AssetRef>(&obj), [&](AssetRef& r) { return AssetPicker("##p", r, p.assetType); });
@@ -231,6 +236,7 @@ void ResetToDefaults(Component& c)
         case PropertyType::Enum:   p.Get<int>(&c) = p.Get<int>(fresh.get()); break;
         case PropertyType::Float:  p.Get<float>(&c) = p.Get<float>(fresh.get()); break;
         case PropertyType::Vec3:   p.Get<Vec3>(&c) = p.Get<Vec3>(fresh.get()); break;
+        case PropertyType::Vec2:   p.Get<Vec2>(&c) = p.Get<Vec2>(fresh.get()); break;
         case PropertyType::Color:  p.Get<Color>(&c) = p.Get<Color>(fresh.get()); break;
         case PropertyType::String: p.Get<std::string>(&c) = p.Get<std::string>(fresh.get()); break;
         }

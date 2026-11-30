@@ -4,6 +4,7 @@
 #include "ce/MediaComponents.h"
 #include "ce/GpuContext.h"
 #include "ce/JobSystem.h"
+#include "GpuUpload.h"
 #include "ce/Log.h"
 #include "ce/Profiler.h"
 #include "ce/World.h"
@@ -357,6 +358,7 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     BuildGrid(grid, 50);
     m_gridVertexCount = static_cast<uint32_t>(grid.size());
     m_gridBuffer = gpu.CreateBufferWithData(SDL_GPU_BUFFERUSAGE_VERTEX, grid.data(), static_cast<uint32_t>(grid.size() * sizeof(LineVertex)));
+    if (!InitUI()) CE_LOG_WARN("게임 UI 렌더 초기화 실패 — UI 를 그리지 않습니다");
     return m_meshBuffer && m_gridBuffer;
 }
 
@@ -364,6 +366,7 @@ void SceneRenderer::Shutdown()
 {
     if (!m_gpu || !m_gpu->Device()) return;
     SDL_GPUDevice* d = m_gpu->Device();
+    ShutdownUI();
     for (SDL_GPUBuffer** b : { &m_meshBuffer, &m_gridBuffer, &m_lineBuffer, &m_particleBuffer, &m_instanceBuffer })
         if (*b) SDL_ReleaseGPUBuffer(d, *b), *b = nullptr;
     for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer, &m_instanceTransfer })
@@ -481,36 +484,6 @@ bool UploadDynamic(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer*& 
     SDL_UploadToGPUBuffer(copy, &src, &region, true);
     SDL_EndGPUCopyPass(copy);
     return true;
-}
-// 업로드 버퍼를 매핑해 호출자가 직접 채우게 한다 (중간 복사 없이 병렬로 쓰기). capacity 는 원소 수
-void* MapDynamic(SDL_GPUDevice* d, SDL_GPUBuffer*& buffer, SDL_GPUTransferBuffer*& transfer, uint32_t& capacity, uint32_t count, uint32_t elemSize,
-                 SDL_GPUBufferUsageFlags usage)
-{
-    if (count == 0) return nullptr;
-    if (count > capacity) {
-        if (buffer) SDL_ReleaseGPUBuffer(d, buffer);
-        if (transfer) SDL_ReleaseGPUTransferBuffer(d, transfer);
-        capacity = count + count / 2 + 256;
-        SDL_GPUBufferCreateInfo bi{};
-        bi.usage = usage;
-        bi.size = capacity * elemSize;
-        buffer = SDL_CreateGPUBuffer(d, &bi);
-        SDL_GPUTransferBufferCreateInfo ti{};
-        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-        ti.size = bi.size;
-        transfer = SDL_CreateGPUTransferBuffer(d, &ti);
-    }
-    if (!buffer || !transfer) return nullptr;
-    return SDL_MapGPUTransferBuffer(d, transfer, true);
-}
-void UnmapAndUpload(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer* buffer, SDL_GPUTransferBuffer* transfer, uint32_t bytes)
-{
-    SDL_UnmapGPUTransferBuffer(d, transfer);
-    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
-    SDL_GPUTransferBufferLocation src{ transfer, 0 };
-    SDL_GPUBufferRegion region{ buffer, 0, bytes };
-    SDL_UploadToGPUBuffer(copy, &src, &region, true);
-    SDL_EndGPUCopyPass(copy);
 }
 } // namespace
 
@@ -1098,6 +1071,8 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     const bool bloomOn = ws.bloomIntensity > 0.0f && !m_bloom.empty();
     if (bloomOn) RenderBloom(cmd, ws.bloomThreshold);
 
+    if (m_ui) PrepareUI(cmd, world, width, height, options); // 업로드는 렌더 패스 밖에서
+
     // ── 3) 톤매핑 → 출력, 4) 격자·보조선 ──
     {
         SDL_GPUColorTargetInfo ct{};
@@ -1140,6 +1115,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                 SDL_DrawGPUPrimitives(pass, nOver, 1, nDepth, 0);
             }
         }
+        if (m_ui) DrawUI(cmd, pass); // 게임 UI 는 맨 위
         SDL_EndGPURenderPass(pass);
     }
 }

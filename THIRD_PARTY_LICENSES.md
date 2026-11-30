@@ -13,6 +13,8 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | ufbx | 0.23.1 | FBX 가져오기 (메시·스켈레톤·애니메이션) | MIT 또는 Public Domain (선택) | 에디터만 |
 | stb_image | 6b5799b (2026) | 이미지 디코딩 (PNG·JPG·TGA·BMP) — 텍스처 가져오기 | MIT 또는 Public Domain (선택) | 에디터만 |
 | meshoptimizer | 1.3 | 메시 최적화 (정점 캐시·LOD 단순화) — FBX 가져오기 | MIT | 에디터만 |
+| stb_truetype | 6b5799b (2026) | 글꼴 래스터화 (TTF·OTF) — 게임 UI 글자 | MIT 또는 Public Domain (선택) | 정적 (헤더) |
+| Noto Sans KR (글꼴) | Noto CJK 2.004 | UI 기본 글꼴 `resources/fonts/NotoSansKR-Regular.otf` | SIL Open Font License 1.1 (상업 사용·번들 가능, 글꼴 단독 판매 금지) — `resources/fonts/OFL-NotoSansKR.txt` | 게임에 포함 |
 | DirectXShaderCompiler (dxc) | tools/dxc | 빌드 시 HLSL → DXIL/SPIR-V | LLVM Release License (NCSA) + MIT, dxil.dll 은 MS 재배포 허용 | 빌드 도구 (게임에 미포함) |
 
 새 의존성을 추가할 때는 이 표에 먼저 기록한다.

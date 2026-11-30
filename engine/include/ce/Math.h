@@ -41,6 +41,18 @@ inline Vec3  Normalize(const Vec3& v)
     return l > 1e-8f ? v * (1.0f / l) : Vec3{ 0, 0, 0 };
 }
 
+// 2D 값 (UI 앵커·피벗·크기)
+struct Vec2
+{
+    float x = 0, y = 0;
+
+    constexpr Vec2() = default;
+    constexpr Vec2(float x_, float y_) : x(x_), y(y_) {}
+    float*       Data() { return &x; }
+    const float* Data() const { return &x; }
+    bool operator==(const Vec2& o) const { return x == o.x && y == o.y; }
+};
+
 struct Color
 {
     float r = 1, g = 1, b = 1, a = 1;

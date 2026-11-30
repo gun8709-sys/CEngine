@@ -74,5 +74,6 @@ function(ce_use_shaders target)
     add_dependencies(${target} ce_shaders)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_SHADER_OUT_DIR} $<TARGET_FILE_DIR:${target}>/shaders
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources/fonts $<TARGET_FILE_DIR:${target}>/fonts
         VERBATIM)
 endfunction()

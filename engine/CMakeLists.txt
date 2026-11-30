@@ -15,6 +15,10 @@ add_library(ce_engine STATIC
     src/Steam.cpp
     src/Profiler.cpp
     src/JobSystem.cpp
+    src/UI.cpp
+    src/Font.cpp
+    src/SceneRendererUI.cpp
+    src/GpuUpload.h
     src/SceneRenderer.cpp
     src/Asset.cpp
     src/Audio.cpp
@@ -39,6 +43,8 @@ add_library(ce_engine STATIC
     include/ce/Steam.h
     include/ce/Profiler.h
     include/ce/JobSystem.h
+    include/ce/UI.h
+    include/ce/Font.h
     include/ce/SceneRenderer.h
     include/ce/AssetRef.h
     include/ce/Asset.h
@@ -46,7 +52,7 @@ add_library(ce_engine STATIC
     include/ce/Effects.h
     include/ce/MediaComponents.h
     include/ce/Ensemble.h)
-target_include_directories(ce_engine PUBLIC include)
+target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json)
 # 콘텐츠 폴더 (에디터 기본 씬 위치)
 target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content" CE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

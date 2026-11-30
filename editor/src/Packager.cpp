@@ -237,6 +237,7 @@ void Packager::RunWindows()
         return;
     }
     CopyTree(bin + "/shaders", out + "/shaders", {});
+    CopyTree(bin + "/fonts", out + "/fonts", {}); // UI 기본 글꼴 (OFL)
     // 4) 콘텐츠 (원본 소스 FBX·이미지 폴더는 제외)
     SetStatus("콘텐츠 복사...", 0.75f);
     const int files = CopyTree(src + "/content", out + "/content", { "source" });

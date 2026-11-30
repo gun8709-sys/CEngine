@@ -214,6 +214,15 @@ void DrawCreateObjectMenuItems(EditorContext& ctx, GameObject* parent)
     if (ImGui::MenuItem("방향광")) ctx.CreateObject(CreateKind::Light, parent);
     if (ImGui::MenuItem("카메라")) ctx.CreateObject(CreateKind::Camera, parent);
     if (ImGui::MenuItem("1인칭 플레이어")) ctx.CreateObject(CreateKind::Player, parent);
+    ImGui::Separator();
+    if (ImGui::BeginMenu("UI")) {
+        if (ImGui::MenuItem("캔버스")) ctx.CreateObject(CreateKind::UICanvas, parent);
+        if (ImGui::MenuItem("패널 (이미지)")) ctx.CreateObject(CreateKind::UIPanel, parent);
+        if (ImGui::MenuItem("텍스트")) ctx.CreateObject(CreateKind::UIText, parent);
+        if (ImGui::MenuItem("버튼")) ctx.CreateObject(CreateKind::UIButton, parent);
+        if (ImGui::MenuItem("진행 막대")) ctx.CreateObject(CreateKind::UIProgressBar, parent);
+        ImGui::EndMenu();
+    }
 }
 
 void DrawHierarchyPanel(bool* open, EditorContext& ctx)

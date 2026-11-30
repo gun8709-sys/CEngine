@@ -27,6 +27,7 @@ public:
 private:
     void SetMouseCaptured(bool captured);
     void UpdateTitle(float dt);
+    void UpdateUIPointer();
 
     SDL_Window*     m_window = nullptr;
     GpuContext      m_gpu;

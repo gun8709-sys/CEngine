@@ -80,6 +80,8 @@ $assets = "$proj\app\src\main\assets"
 New-Item -ItemType Directory -Force "$assets\shaders" | Out-Null
 robocopy "$root\content" "$assets\content" /E /XD "$root\content\source" /NFL /NDL /NJH /NJS | Out-Null
 Copy-Item "$root\build\shaders\*.spv" "$assets\shaders\"
+New-Item -ItemType Directory -Force "$assets\fonts" | Out-Null
+Copy-Item "$root\resources\fonts\*" "$assets\fonts\"   # UI 기본 글꼴 (OFL)
 Copy-Item $GameJson "$assets\game.json"
 Copy-Item $Manifest "$assets\content\manifest.json"
 Copy-Item "$root\THIRD_PARTY_LICENSES.md" "$assets\THIRD_PARTY_LICENSES.md"

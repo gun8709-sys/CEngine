@@ -31,6 +31,7 @@ void WriteProperties(const Object& obj, json& out)
         case PropertyType::Int:    out[p.name] = p.Get<int>(&obj); break;
         case PropertyType::Float:  out[p.name] = p.Get<float>(&obj); break;
         case PropertyType::Vec3:   out[p.name] = Vec3ToJson(p.Get<Vec3>(&obj)); break;
+        case PropertyType::Vec2:   out[p.name] = json::array({ p.Get<Vec2>(&obj).x, p.Get<Vec2>(&obj).y }); break;
         case PropertyType::Color:  out[p.name] = ColorToJson(p.Get<Color>(&obj)); break;
         case PropertyType::String: out[p.name] = p.Get<std::string>(&obj); break;
         case PropertyType::Asset:  out[p.name] = p.Get<AssetRef>(&obj).guid; break;
@@ -58,6 +59,7 @@ void ReadProperties(Object& obj, const json& in)
         case PropertyType::Int:    if (v.is_number()) p.Get<int>(&obj) = v.get<int>(); break;
         case PropertyType::Float:  if (v.is_number()) p.Get<float>(&obj) = v.get<float>(); break;
         case PropertyType::Vec3:   JsonToFloats(v, p.Get<Vec3>(&obj).Data(), 3); break;
+        case PropertyType::Vec2:   JsonToFloats(v, p.Get<Vec2>(&obj).Data(), 2); break;
         case PropertyType::Color:  JsonToFloats(v, p.Get<Color>(&obj).Data(), 4); break;
         case PropertyType::String: if (v.is_string()) p.Get<std::string>(&obj) = v.get<std::string>(); break;
         case PropertyType::Asset:  if (v.is_string()) p.Get<AssetRef>(&obj).guid = v.get<std::string>(); break;
