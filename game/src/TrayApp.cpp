@@ -1,0 +1,212 @@
+#include "TrayApp.h"
+#include "ce/Log.h"
+#include <algorithm>
+#include <cmath>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace ce::game {
+
+namespace {
+constexpr int kIconSize = 32;
+
+// 점이 볼록 사각형(시계 방향 꼭짓점 4개) 안에 있는지
+bool InQuad(const float (*q)[2], float x, float y)
+{
+    for (int i = 0; i < 4; ++i) {
+        const float* a = q[i];
+        const float* b = q[(i + 1) % 4];
+        if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) < 0.0f) return false;
+    }
+    return true;
+}
+
+// 트레이 아이콘: PIP 와 같은 녹색 큐브(등각 3면). 4x4 슈퍼샘플로 가장자리를 부드럽게
+SDL_Surface* MakeCubeIcon()
+{
+    SDL_Surface* s = SDL_CreateSurface(kIconSize, kIconSize, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) return nullptr;
+    const float k = kIconSize / 32.0f;
+    const float top[4][2] = { { 16, 2 }, { 29, 9 }, { 16, 16 }, { 3, 9 } };
+    const float left[4][2] = { { 3, 9 }, { 16, 16 }, { 16, 30 }, { 3, 23 } };
+    const float right[4][2] = { { 16, 16 }, { 29, 9 }, { 29, 23 }, { 16, 30 } };
+    const float (*faces[3])[2] = { top, left, right };
+    const float colors[3][3] = { { 0.55f, 0.92f, 0.55f }, { 0.36f, 0.72f, 0.36f }, { 0.22f, 0.50f, 0.24f } };
+    auto* px = static_cast<uint32_t*>(s->pixels);
+    for (int y = 0; y < kIconSize; ++y) {
+        for (int x = 0; x < kIconSize; ++x) {
+            float c[3] = {}, a = 0.0f;
+            for (int sy = 0; sy < 4; ++sy) {
+                for (int sx = 0; sx < 4; ++sx) {
+                    const float fx = (x + (sx + 0.5f) / 4.0f) / k, fy = (y + (sy + 0.5f) / 4.0f) / k;
+                    for (int f = 0; f < 3; ++f) {
+                        if (!InQuad(faces[f], fx, fy)) continue;
+                        for (int i = 0; i < 3; ++i) c[i] += colors[f][i];
+                        a += 1.0f;
+                        break;
+                    }
+                }
+            }
+            uint32_t argb = 0;
+            if (a > 0.0f) {
+                const auto ch = [&](float v) { return static_cast<uint32_t>(std::lround(std::min(v / a, 1.0f) * 255.0f)); };
+                const uint32_t alpha = static_cast<uint32_t>(std::lround(a / 16.0f * 255.0f));
+                argb = (alpha << 24) | (ch(c[0]) << 16) | (ch(c[1]) << 8) | ch(c[2]);
+            }
+            px[static_cast<size_t>(y) * (s->pitch / 4) + x] = argb;
+        }
+    }
+    return s;
+}
+} // namespace
+
+bool TrayApp::Init(int argc, char** argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        if (SDL_strcmp(argv[i], "--tray") == 0) continue;
+        m_pipArgs.emplace_back(argv[i]); // --lock-size 등은 PIP 창에 그대로 넘긴다
+    }
+
+#ifndef _WIN32
+    CE_LOG_ERROR("트레이 모드는 아직 Windows 전용입니다");
+    return false;
+#else
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0"); // PIP 창을 닫아도 트레이는 남는다
+    SDL_SetAppMetadata("CustomEngine", "0.1", "dev.customengine.tray");
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
+        return false;
+    }
+    if (!CreateTrayIcon()) return false;
+    BindDefaultInputs();
+    if (!m_input.Start()) return false;
+    CE_LOG_INFO("트레이 모드 시작");
+    return true;
+#endif
+}
+
+void TrayApp::BindDefaultInputs()
+{
+    // Ctrl + 마우스 왼쪽 + 오른쪽 → 끌고 놓은 지점 중심으로 PIP
+    m_input.BindMouseChord(GlobalInput::kModCtrl, GlobalInput::kMouseLeft | GlobalInput::kMouseRight,
+                           [this](const GlobalInput::MouseChord& c) {
+                               CE_LOG_INFO("Ctrl+좌+우 드래그: (%d,%d) → (%d,%d)", c.startX, c.startY, c.endX, c.endY);
+                               OpenPipAt(c.endX, c.endY);
+                           });
+}
+
+bool TrayApp::CreateTrayIcon()
+{
+    m_icon = MakeCubeIcon();
+    m_tray = SDL_CreateTray(m_icon, "CustomEngine — Ctrl+좌+우 클릭 드래그로 PIP 열기");
+    if (!m_tray) {
+        CE_LOG_ERROR("트레이 아이콘 생성 실패: %s", SDL_GetError());
+        return false;
+    }
+    SDL_TrayMenu* menu = SDL_CreateTrayMenu(m_tray);
+    auto add = [&](const char* label, SDL_TrayCallback cb) {
+        SDL_TrayEntry* e = SDL_InsertTrayEntryAt(menu, -1, label, SDL_TRAYENTRY_BUTTON);
+        if (e) SDL_SetTrayEntryCallback(e, cb, this);
+    };
+    add("PIP 열기 (화면 가운데)", [](void* self, SDL_TrayEntry*) { static_cast<TrayApp*>(self)->OpenPipAtScreenCenter(); });
+    add("PIP 닫기", [](void* self, SDL_TrayEntry*) { static_cast<TrayApp*>(self)->ClosePip(); });
+    SDL_InsertTrayEntryAt(menu, -1, nullptr, SDL_TRAYENTRY_BUTTON); // 구분선
+    add("종료", [](void* self, SDL_TrayEntry*) { static_cast<TrayApp*>(self)->Quit(); });
+    return true;
+}
+
+void TrayApp::OpenPipAt(int screenX, int screenY)
+{
+    m_hasOpenRequest = true;
+    m_openAt[0] = screenX;
+    m_openAt[1] = screenY;
+}
+
+void TrayApp::OpenPipAtScreenCenter()
+{
+#ifdef _WIN32
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi);
+    OpenPipAt((mi.rcWork.left + mi.rcWork.right) / 2, (mi.rcWork.top + mi.rcWork.bottom) / 2);
+#endif
+}
+
+void TrayApp::ClosePip()
+{
+    m_closePip = true;
+}
+
+SDL_AppResult TrayApp::HandleEvent(const SDL_Event& e)
+{
+    if (m_input.Dispatch(e)) return SDL_APP_CONTINUE;
+    if (e.type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS; // 로그오프 등 진짜 종료
+    if (m_pip && m_pip->HandleEvent(e) != SDL_APP_CONTINUE) ClosePip(); // Esc → PIP 만 닫기
+    return SDL_APP_CONTINUE;
+}
+
+SDL_AppResult TrayApp::Tick()
+{
+    if (m_quit) return SDL_APP_SUCCESS;
+
+    if (m_closePip) {
+        m_closePip = false;
+        if (m_pip) {
+            m_pip->Shutdown();
+            m_pip.reset();
+            CE_LOG_INFO("PIP 닫음 (트레이 상주)");
+        }
+    }
+
+    if (m_hasOpenRequest) {
+        m_hasOpenRequest = false;
+        if (m_pip) {
+            m_pip->MoveCenterTo(m_openAt[0], m_openAt[1]);
+            m_pip->Show(); // 최소화(숨김) 상태였으면 다시 보인다
+        } else {
+            auto pip = std::make_unique<PipApp>();
+            pip->SetSpawnCenter(m_openAt[0], m_openAt[1]);
+            // 최소화 버튼 → 작업 표시줄이 아니라 트레이로 숨김 (제스처·트레이 메뉴로 다시 열림)
+            pip->SetMinimizeHandler([this] {
+                if (m_pip) SDL_HideWindow(m_pip->Window());
+                CE_LOG_INFO("PIP 최소화 → 트레이로 숨김");
+            });
+            std::vector<char*> args = { const_cast<char*>("ce_game") };
+            for (std::string& a : m_pipArgs) args.push_back(a.data());
+            if (pip->Init(static_cast<int>(args.size()), args.data())) {
+                m_pip = std::move(pip);
+            } else {
+                CE_LOG_ERROR("PIP 열기 실패");
+                pip->Shutdown();
+            }
+        }
+    }
+
+    if (m_pip) {
+        const SDL_AppResult r = m_pip->Tick(); // 60 FPS 맞춤 대기 포함
+        if (r == SDL_APP_FAILURE) CE_LOG_ERROR("PIP 프레임 실패, PIP 를 닫습니다");
+        if (r != SDL_APP_CONTINUE) ClosePip();
+    } else {
+        SDL_Delay(15); // 트레이만 있을 때는 이벤트만 처리 (전역 입력은 별도 스레드라 지연 없음)
+    }
+    return SDL_APP_CONTINUE;
+}
+
+void TrayApp::Shutdown()
+{
+    m_input.Stop();
+    if (m_pip) {
+        m_pip->Shutdown();
+        m_pip.reset();
+    }
+    if (m_tray) SDL_DestroyTray(m_tray);
+    m_tray = nullptr;
+    if (m_icon) SDL_DestroySurface(m_icon);
+    m_icon = nullptr;
+}
+
+} // namespace ce::game

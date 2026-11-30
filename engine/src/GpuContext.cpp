@@ -1,0 +1,114 @@
+#include "ce/GpuContext.h"
+#include "ce/Log.h"
+#include <cstring>
+
+namespace ce {
+
+bool GpuContext::Init(SDL_Window* window, bool debug)
+{
+    m_window = window;
+    const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL;
+    m_device = SDL_CreateGPUDevice(formats, debug, nullptr);
+    if (!m_device) {
+        CE_LOG_ERROR("SDL_CreateGPUDevice 실패: %s", SDL_GetError());
+        return false;
+    }
+    // window 가 없으면 스왑체인 없이 오프스크린 전용으로 쓴다 (PIP 창 등)
+    if (window) {
+        if (!SDL_ClaimWindowForGPUDevice(m_device, window)) {
+            CE_LOG_ERROR("SDL_ClaimWindowForGPUDevice 실패: %s", SDL_GetError());
+            return false;
+        }
+        SDL_SetGPUSwapchainParameters(m_device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+    }
+    CE_LOG_INFO("GPU 백엔드: %s", BackendName());
+    return true;
+}
+
+void GpuContext::Shutdown()
+{
+    if (m_device) {
+        SDL_WaitForGPUIdle(m_device);
+        if (m_window) SDL_ReleaseWindowFromGPUDevice(m_device, m_window);
+        SDL_DestroyGPUDevice(m_device);
+    }
+    m_device = nullptr;
+    m_window = nullptr;
+}
+
+const char* GpuContext::BackendName() const
+{
+    return m_device ? SDL_GetGPUDeviceDriver(m_device) : "none";
+}
+
+SDL_GPUTextureFormat GpuContext::SwapchainFormat() const
+{
+    return SDL_GetGPUSwapchainTextureFormat(m_device, m_window);
+}
+
+SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
+{
+    const SDL_GPUShaderFormat supported = SDL_GetGPUShaderFormats(m_device);
+    SDL_GPUShaderFormat format;
+    const char* ext;
+    const char* entry = "main";
+    if (supported & SDL_GPU_SHADERFORMAT_DXIL)       { format = SDL_GPU_SHADERFORMAT_DXIL;  ext = "dxil"; }
+    else if (supported & SDL_GPU_SHADERFORMAT_SPIRV) { format = SDL_GPU_SHADERFORMAT_SPIRV; ext = "spv"; }
+    else if (supported & SDL_GPU_SHADERFORMAT_MSL)   { format = SDL_GPU_SHADERFORMAT_MSL;   ext = "msl"; entry = "main0"; }
+    else { CE_LOG_ERROR("지원하는 셰이더 포맷 없음"); return nullptr; }
+
+    char path[1024];
+    SDL_snprintf(path, sizeof(path), "%sshaders/%s.%s", SDL_GetBasePath(), desc.name, ext);
+
+    size_t size = 0;
+    void* code = SDL_LoadFile(path, &size);
+    if (!code) {
+        CE_LOG_ERROR("셰이더 파일 읽기 실패 %s: %s", path, SDL_GetError());
+        return nullptr;
+    }
+
+    SDL_GPUShaderCreateInfo info{};
+    info.code = static_cast<const Uint8*>(code);
+    info.code_size = size;
+    info.entrypoint = entry;
+    info.format = format;
+    info.stage = desc.stage;
+    info.num_samplers = desc.numSamplers;
+    info.num_storage_textures = desc.numStorageTextures;
+    info.num_storage_buffers = desc.numStorageBuffers;
+    info.num_uniform_buffers = desc.numUniformBuffers;
+
+    SDL_GPUShader* shader = SDL_CreateGPUShader(m_device, &info);
+    SDL_free(code);
+    if (!shader) CE_LOG_ERROR("SDL_CreateGPUShader 실패 %s: %s", path, SDL_GetError());
+    return shader;
+}
+
+SDL_GPUBuffer* GpuContext::CreateBufferWithData(SDL_GPUBufferUsageFlags usage, const void* data, uint32_t size) const
+{
+    SDL_GPUBufferCreateInfo bi{};
+    bi.usage = usage;
+    bi.size = size;
+    SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(m_device, &bi);
+    if (!buffer) return nullptr;
+
+    SDL_GPUTransferBufferCreateInfo ti{};
+    ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    ti.size = size;
+    SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(m_device, &ti);
+    void* mapped = SDL_MapGPUTransferBuffer(m_device, transfer, false);
+    std::memcpy(mapped, data, size);
+    SDL_UnmapGPUTransferBuffer(m_device, transfer);
+
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(m_device);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src{ transfer, 0 };
+    SDL_GPUBufferRegion dst{ buffer, 0, size };
+    SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_SubmitGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(m_device, transfer);
+    return buffer;
+}
+
+} // namespace ce

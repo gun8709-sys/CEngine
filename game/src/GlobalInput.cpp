@@ -1,0 +1,317 @@
+#include "GlobalInput.h"
+#include "ce/Log.h"
+#include <algorithm>
+#include <cstdlib>
+#include <future>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace ce::game {
+
+namespace {
+#ifdef _WIN32
+GlobalInput* g_instance = nullptr; // 훅 프로시저는 사용자 데이터를 받지 못하므로 하나만 허용
+
+constexpr UINT      kPendingMs = 250;      // 첫 버튼 뒤 두 번째 버튼을 기다리는 시간
+constexpr int       kPendingMovePx = 8;    // 기다리는 동안 이만큼 넘게 움직이면 보통 끌기로 본다
+constexpr ULONG_PTR kReplayTag = 0xCE1A7E; // 다시 보낸 입력 표시 (훅이 자기 입력을 다시 잡지 않게)
+
+LRESULT CALLBACK MouseHookProc(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HC_ACTION && g_instance) {
+        const auto* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+        if (m->dwExtraInfo != kReplayTag &&
+            g_instance->OnMouse(static_cast<uint32_t>(wParam), m->mouseData, m->pt.x, m->pt.y))
+            return 1;
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+constexpr UINT kInjectMsg = WM_APP + 1;
+
+// 보류했던 버튼 입력을 다시 보낸다. at 이 있으면 그 지점에서 누른 것으로 보내고 커서는 지금 위치로 되돌린다
+// (Ctrl+끌기 등이 처음 누른 곳에서 시작하도록)
+void InjectButton(uint32_t bit, bool down, const POINT* at)
+{
+    INPUT in[3]{};
+    for (INPUT& i : in) {
+        i.type = INPUT_MOUSE;
+        i.mi.dwExtraInfo = kReplayTag;
+    }
+    INPUT& btn = in[at ? 1 : 0];
+    switch (bit) {
+    case GlobalInput::kMouseLeft: btn.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP; break;
+    case GlobalInput::kMouseRight: btn.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP; break;
+    case GlobalInput::kMouseMiddle: btn.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP; break;
+    default:
+        btn.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+        btn.mi.mouseData = bit == GlobalInput::kMouseX1 ? XBUTTON1 : XBUTTON2;
+        break;
+    }
+    if (!at) {
+        SendInput(1, in, sizeof(INPUT));
+        return;
+    }
+    POINT now{};
+    GetCursorPos(&now);
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = std::max(GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1, 1), vh = std::max(GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1, 1);
+    auto moveTo = [&](INPUT& i, POINT p) {
+        i.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        i.mi.dx = static_cast<LONG>((static_cast<int64_t>(p.x - vx) * 65535 + vw / 2) / vw);
+        i.mi.dy = static_cast<LONG>((static_cast<int64_t>(p.y - vy) * 65535 + vh / 2) / vh);
+    };
+    moveTo(in[0], *at);
+    moveTo(in[2], now);
+    SendInput(3, in, sizeof(INPUT));
+}
+
+// 훅 콜백 안에서 SendInput 을 부르면 입력이 사라지거나 순서가 꼬이므로, 훅 스레드 메시지 루프에서 보내도록 미룬다
+// (훅 스레드에서만 호출. 같은 큐라 넣은 순서대로 나간다). lParam: bit0 누름, bit1 좌표 있음, x·y 는 16비트씩
+void QueueInject(uint32_t bit, bool down, const POINT* at = nullptr)
+{
+    uint64_t l = (down ? 1u : 0u) | (at ? 2u : 0u);
+    if (at) l |= (static_cast<uint64_t>(static_cast<uint16_t>(at->x)) << 16) | (static_cast<uint64_t>(static_cast<uint16_t>(at->y)) << 32);
+    PostThreadMessageW(GetCurrentThreadId(), kInjectMsg, bit, static_cast<LPARAM>(l));
+}
+
+void HandleInjectMessage(const MSG& msg)
+{
+    const auto l = static_cast<uint64_t>(msg.lParam);
+    POINT at{ static_cast<int16_t>(static_cast<uint16_t>(l >> 16)), static_cast<int16_t>(static_cast<uint16_t>(l >> 32)) };
+    InjectButton(static_cast<uint32_t>(msg.wParam), (l & 1) != 0, (l & 2) ? &at : nullptr);
+}
+
+bool ModsHeld(uint32_t mods)
+{
+    auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    if ((mods & GlobalInput::kModCtrl) && !held(VK_CONTROL)) return false;
+    if ((mods & GlobalInput::kModShift) && !held(VK_SHIFT)) return false;
+    if ((mods & GlobalInput::kModAlt) && !held(VK_MENU)) return false;
+    if ((mods & GlobalInput::kModWin) && !held(VK_LWIN) && !held(VK_RWIN)) return false;
+    return true;
+}
+
+// 좌표 두 개를 SDL 사용자 이벤트 포인터 칸에 담는다 (힙 할당 없이)
+void* PackPoint(int x, int y)
+{
+    const uint64_t v = (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(y);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(v));
+}
+void UnpackPoint(const void* p, int& x, int& y)
+{
+    const uint64_t v = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+    x = static_cast<int32_t>(static_cast<uint32_t>(v >> 32));
+    y = static_cast<int32_t>(static_cast<uint32_t>(v));
+}
+#endif
+} // namespace
+
+void GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback)
+{
+    if (m_thread.joinable()) {
+        CE_LOG_ERROR("GlobalInput: Start() 이후에는 바인딩을 추가할 수 없습니다");
+        return;
+    }
+    m_bindings.push_back({ mods, buttons, std::move(callback) });
+}
+
+bool GlobalInput::Start()
+{
+#ifdef _WIN32
+    if (m_thread.joinable()) return true;
+    if (g_instance) {
+        CE_LOG_ERROR("GlobalInput 은 프로세스에 하나만 둘 수 있습니다");
+        return false;
+    }
+    m_eventType = SDL_RegisterEvents(1);
+    if (!m_eventType) {
+        CE_LOG_ERROR("SDL_RegisterEvents 실패: %s", SDL_GetError());
+        return false;
+    }
+    g_instance = this;
+    std::promise<bool> ready;
+    std::future<bool> result = ready.get_future();
+    m_thread = std::thread([this, &ready] {
+        m_threadId = GetCurrentThreadId();
+        HHOOK hook = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, GetModuleHandleW(nullptr), 0);
+        ready.set_value(hook != nullptr);
+        if (!hook) return;
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) { // 저수준 훅은 이 스레드의 메시지 대기 중에 불린다
+            if (msg.message == WM_TIMER && !msg.hwnd) {
+                OnTimer();
+                continue;
+            }
+            if (msg.message == kInjectMsg && !msg.hwnd) {
+                HandleInjectMessage(msg);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (m_pending) InjectButton(m_pending, true, nullptr); // 보류 중에 끝나면 눌린 버튼을 돌려준다
+        UnhookWindowsHookEx(hook);
+    });
+    if (!result.get()) {
+        m_thread.join();
+        g_instance = nullptr;
+        CE_LOG_ERROR("전역 마우스 훅 설치 실패 (%lu)", GetLastError());
+        return false;
+    }
+    CE_LOG_INFO("전역 입력 시작 (마우스 코드 %zu개)", m_bindings.size());
+    return true;
+#else
+    CE_LOG_ERROR("전역 입력은 아직 Windows 전용입니다");
+    return false;
+#endif
+}
+
+void GlobalInput::Stop()
+{
+#ifdef _WIN32
+    if (!m_thread.joinable()) return;
+    PostThreadMessageW(m_threadId, WM_QUIT, 0, 0);
+    m_thread.join();
+    g_instance = nullptr;
+#endif
+}
+
+bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
+{
+#ifdef _WIN32
+    uint32_t bit = 0;
+    bool down = false;
+    switch (message) {
+    case WM_LBUTTONDOWN: bit = kMouseLeft; down = true; break;
+    case WM_LBUTTONUP: bit = kMouseLeft; break;
+    case WM_RBUTTONDOWN: bit = kMouseRight; down = true; break;
+    case WM_RBUTTONUP: bit = kMouseRight; break;
+    case WM_MBUTTONDOWN: bit = kMouseMiddle; down = true; break;
+    case WM_MBUTTONUP: bit = kMouseMiddle; break;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        bit = HIWORD(mouseData) == XBUTTON1 ? kMouseX1 : kMouseX2;
+        down = message == WM_XBUTTONDOWN;
+        break;
+    default:
+        break; // 이동·휠
+    }
+
+    if (!bit) { // 이동·휠은 그대로 통과 (이동을 막으면 커서가 멈춘다)
+        if (m_pending && (std::abs(x - m_pendingX) > kPendingMovePx || std::abs(y - m_pendingY) > kPendingMovePx))
+            FlushPending(false); // 한 버튼으로 끄는 중 → 원래 동작(Ctrl+끌기 등)으로 돌려준다
+        return false;
+    }
+
+    if (down) {
+        m_down |= bit;
+        if (m_active >= 0) { // 제스처 중 추가로 누른 버튼도 삼킨다
+            m_swallowed |= bit;
+            return true;
+        }
+        if (m_pending) {
+            for (size_t i = 0; i < m_bindings.size(); ++i) {
+                const Binding& b = m_bindings[i];
+                if ((b.buttons & bit) && (b.buttons & m_pending) && (m_down & b.buttons) == b.buttons && ModsHeld(b.mods)) {
+                    m_active = static_cast<int>(i); // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작
+                    m_fired = false;
+                    m_swallowed = m_pending | bit;
+                    m_startX = m_pendingX;
+                    m_startY = m_pendingY;
+                    m_pending = 0;
+                    if (m_timer) KillTimer(nullptr, m_timer);
+                    m_timer = 0;
+                    return true;
+                }
+            }
+            // 다른 조합이면 보류분을 먼저, 이 입력을 이어서 보내 순서를 지킨다
+            FlushPending(false);
+            QueueInject(bit, true);
+            return true;
+        }
+        for (const Binding& b : m_bindings) {
+            // 조합의 첫 버튼 (이 버튼 말고는 조합 버튼이 안 눌림) + 조합 키 → 보류
+            if ((b.buttons & bit) && (b.buttons & ~bit) && (m_down & b.buttons) == bit && ModsHeld(b.mods)) {
+                m_pending = bit;
+                m_pendingTick = GetTickCount64();
+                m_pendingX = x;
+                m_pendingY = y;
+                m_timer = SetTimer(nullptr, 0, kPendingMs, nullptr);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    m_down &= ~bit;
+    if (m_pending == bit) { // 두 번째 버튼 없이 뗌 → 보통 클릭으로 돌려준다
+        FlushPending(true);
+        return true;
+    }
+    if (m_active < 0) return false;
+    const Binding& b = m_bindings[static_cast<size_t>(m_active)];
+    if (!m_fired && (b.buttons & bit)) {
+        m_fired = true;
+        SDL_Event ev{};
+        ev.type = m_eventType;
+        ev.user.code = m_active;
+        ev.user.data1 = PackPoint(m_startX, m_startY);
+        ev.user.data2 = PackPoint(x, y);
+        SDL_PushEvent(&ev);
+    }
+    const bool swallow = (m_swallowed & bit) != 0;
+    m_swallowed &= ~bit;
+    if ((m_down & b.buttons) == 0) m_active = -1;
+    return swallow;
+#else
+    (void)message; (void)mouseData; (void)x; (void)y;
+    return false;
+#endif
+}
+
+void GlobalInput::FlushPending(bool withRelease)
+{
+#ifdef _WIN32
+    if (m_timer) KillTimer(nullptr, m_timer);
+    m_timer = 0;
+    const uint32_t bit = m_pending;
+    m_pending = 0;
+    if (!bit) return;
+    const POINT at{ m_pendingX, m_pendingY };
+    QueueInject(bit, true, &at); // 처음 누른 자리에서
+    if (withRelease) QueueInject(bit, false);
+#else
+    (void)withRelease;
+#endif
+}
+
+void GlobalInput::OnTimer()
+{
+#ifdef _WIN32
+    if (m_pending && GetTickCount64() - m_pendingTick >= kPendingMs) FlushPending(false); // 길게 누름 → 원래 동작
+#endif
+}
+
+bool GlobalInput::Dispatch(const SDL_Event& event)
+{
+#ifdef _WIN32
+    if (!m_eventType || event.type != m_eventType) return false;
+    const auto index = static_cast<size_t>(event.user.code);
+    if (index < m_bindings.size() && m_bindings[index].callback) {
+        MouseChord c;
+        UnpackPoint(event.user.data1, c.startX, c.startY);
+        UnpackPoint(event.user.data2, c.endX, c.endY);
+        m_bindings[index].callback(c);
+    }
+    return true;
+#else
+    (void)event;
+    return false;
+#endif
+}
+
+} // namespace ce::game
