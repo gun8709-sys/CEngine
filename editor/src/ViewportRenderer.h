@@ -26,6 +26,7 @@ public:
     uint32_t Width() const { return m_width; }
     uint32_t Height() const { return m_height; }
     float Aspect() const { return m_height ? static_cast<float>(m_width) / static_cast<float>(m_height) : 1.0f; }
+    const RenderStats& Stats() const { return m_scene.Stats(); }
 
 private:
     GpuContext*     m_gpu = nullptr;

@@ -66,6 +66,9 @@ public:
     std::vector<SkinnedVertex> vertices;
     std::vector<uint32_t>      indices;
     std::vector<SubMesh>       submeshes;
+    // 자동 LOD (임포트 시 meshoptimizer 로 생성). lods[i] 는 화면 크기가 screenSize 보다 작아지면 쓴다. 서브메시 순서·재질은 LOD0 과 같다
+    struct Lod { float screenSize = 0.0f; std::vector<SubMesh> submeshes; };
+    std::vector<Lod>           lods;
     std::vector<Mat4>          inverseBind; // 스켈레톤 뼈 수만큼 (이 메시의 바인드 포즈 기준)
     Vec3                       boundsMin{ -0.5f, -0.5f, -0.5f };
     Vec3                       boundsMax{ 0.5f, 0.5f, 0.5f };

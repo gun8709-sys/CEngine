@@ -34,6 +34,9 @@ public:
     float exposure = 1.0f;
     float bloomIntensity = 0.3f;
     float bloomThreshold = 1.0f; // 이 밝기(선형 HDR)를 넘는 부분만 번진다
+    // 최적화
+    bool  lodEnabled = true;
+    float lodDistanceScale = 1.0f; // 클수록 더 멀리까지 고품질 LOD (UE LOD 거리 배율 대응)
     // 게임
     float killZ = -50.0f; // 이 높이 아래로 떨어진 플레이어는 시작 위치로 (UE KillZ)
 };

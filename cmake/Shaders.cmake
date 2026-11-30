@@ -25,6 +25,8 @@ endif()
 set(CE_SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 
 function(ce_add_shaders)
+    # #include 로 서로 끌어 쓰는 셰이더가 있으므로 같은 폴더 .hlsl 이 바뀌면 모두 다시 컴파일
+    set(CE_SHADER_INCLUDES ${ARGN})
     set(outputs)
     foreach(src ${ARGN})
         get_filename_component(abs ${src} ABSOLUTE)
@@ -46,7 +48,7 @@ function(ce_add_shaders)
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CE_SHADER_OUT_DIR}
             COMMAND ${CE_DXC} -nologo -T ${profile} -E main -Fo ${dxil} ${abs}
             COMMAND ${CE_DXC} -nologo -T ${profile} -E main -spirv -fspv-target-env=vulkan1.0 -Fo ${spv} ${abs}
-            DEPENDS ${abs}
+            DEPENDS ${abs} ${CE_SHADER_INCLUDES}
             COMMENT "셰이더 컴파일: ${fname}"
             VERBATIM)
         # iOS(Metal) 용 MSL — SDL_GPU 바인딩 규칙에 맞게 SPIR-V 바인딩 번호를 그대로 쓴다 (--msl-decoration-binding)

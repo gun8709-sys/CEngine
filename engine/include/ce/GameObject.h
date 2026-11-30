@@ -58,7 +58,18 @@ public:
     bool        IsActiveInHierarchy() const;
     bool        IsDescendantOf(const GameObject* other) const;
 
-    Mat4 LocalMatrix() const { return Mat4::TRS(position, rotation, scale); }
+    // 로컬 행렬 (위치·회전·스케일이 그대로면 캐시를 돌려줘 sin/cos 재계산을 피한다)
+    const Mat4& LocalMatrix() const
+    {
+        if (!m_localValid || !(position == m_cachedPos) || !(rotation == m_cachedRot) || !(scale == m_cachedScale)) {
+            m_cachedPos = position;
+            m_cachedRot = rotation;
+            m_cachedScale = scale;
+            m_cachedLocal = Mat4::TRS(position, rotation, scale);
+            m_localValid = true;
+        }
+        return m_cachedLocal;
+    }
     Mat4 WorldMatrix() const;
     Vec3 WorldPosition() const { return WorldMatrix().GetTranslation(); }
     // 월드 행렬을 주면 부모 기준 로컬 값으로 분해해 넣는다 (기즈모 조작, 부모 변경 시 위치 유지)
@@ -91,6 +102,9 @@ private:
     GameObject* m_parent = nullptr;
     bool        m_begunPlay = false;
     bool        m_pendingDestroy = false;
+    mutable bool m_localValid = false;
+    mutable Vec3 m_cachedPos, m_cachedRot, m_cachedScale;
+    mutable Mat4 m_cachedLocal;
     std::vector<std::unique_ptr<GameObject>> m_children;
     std::vector<std::unique_ptr<Component>>  m_components;
 };

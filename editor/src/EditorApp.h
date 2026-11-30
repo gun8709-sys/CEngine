@@ -32,6 +32,7 @@ public:
     bool CaptureEditorWindow(const std::string& pngPath); // 에디터 창 전체 (UI 포함)
     SDL_Window* Window() const { return m_window; }
     Packager& GetPackager() { return m_packager; }
+    const RenderStats& ViewportStats() const { return m_viewport.Stats(); }
 
 private:
     enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open };
@@ -74,6 +75,7 @@ private:
     bool                 m_showHelp = false;
     bool                 m_quit = false;
     bool                 m_autoPlay = false;
+    bool                 m_noVsync = false;
     std::string          m_autoLaunch; // --autolaunch standalone|pip|tray (자동 테스트)
     Uint64               m_lastTicks = 0;
     Uint64               m_frameCount = 0;

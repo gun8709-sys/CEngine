@@ -82,7 +82,7 @@ ParticleSystem, AudioSource, EnsemblePlayer.
 선택 오브젝트로 즉시 미리보기 (애니메이션·이펙트·사운드).
 
 ## MCP
-`docs/MCP.md` 참고 — 에디터 내장 HTTP MCP 서버(35개 도구) + stdio 브리지(`ce_mcp_bridge`).
+`docs/MCP.md` 참고 — 에디터 내장 HTTP MCP 서버(44개 도구) + stdio 브리지(`ce_mcp_bridge`).
 
 ## 테스트 애셋
 `tools/blender/make_test_character.py` (Blender 로 직접 생성: Bot / BotHeavy / Bot_Dance FBX),
@@ -98,3 +98,8 @@ ParticleSystem, AudioSource, EnsemblePlayer.
 - FBX 가져오기 시 재질·텍스처를 머티리얼/텍스처 애셋으로 자동 생성. 뷰포트에 머티리얼을 끌어다 놓으면 대상에 지정
 - 월드 설정: 하늘 3색·주변광·태양 크기·안개·그림자(거리·바이어스·부드러움)·노출·블룸(세기·임계값)
 - 렌더 통계: `SceneRenderer::Stats()` (드로콜·삼각형·그림자 캐스터·파티클·점광원)
+
+## 패키징·Steam·최적화 (4~6차)
+- `docs/PACKAGING.md` — Windows 패키지(완료), Android/iOS 준비
+- `docs/STEAM.md` — steam_api64.dll 동적 로드 연동
+- `docs/OPTIMIZATION.md` — 프로파일러, 절두체 컬링, 인스턴싱, 변환 캐시, 자동 LOD (측정 차트 포함)

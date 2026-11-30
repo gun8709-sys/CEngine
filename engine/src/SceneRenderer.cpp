@@ -4,12 +4,14 @@
 #include "ce/MediaComponents.h"
 #include "ce/GpuContext.h"
 #include "ce/Log.h"
+#include "ce/Profiler.h"
 #include "ce/World.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 namespace ce {
@@ -133,6 +135,19 @@ struct FrameUniforms
 struct SkyUniforms { float invViewProj[16]; float eye[4], sunDir[4], sunColor[4], zenith[4], horizon[4], ground[4]; };
 struct ParticleVertex { float x, y, z; float u, v; float r, g, b, a; };
 
+// 위치·회전·스케일(전단 없음) 행렬의 법선 행렬 = M·S^-2 (= (M^-1)^T). 역행렬 없이 열마다 길이 제곱으로 나눈다
+Mat4 NormalMatrixTRS(const Mat4& model)
+{
+    Mat4 n = model;
+    for (int c = 0; c < 3; ++c) {
+        const float s2 = n.m[c * 4 + 0] * n.m[c * 4 + 0] + n.m[c * 4 + 1] * n.m[c * 4 + 1] + n.m[c * 4 + 2] * n.m[c * 4 + 2];
+        const float inv = s2 > 1e-20f ? 1.0f / s2 : 0.0f;
+        for (int r = 0; r < 3; ++r) n.m[c * 4 + r] *= inv;
+    }
+    n.m[12] = n.m[13] = n.m[14] = 0.0f;
+    return n;
+}
+
 Mat4 NormalMatrix(const Mat4& model)
 {
     const Mat4 inv = model.Inverse(); // (M^-1)^T
@@ -193,9 +208,9 @@ SDL_GPUTexture* CreateTarget(SDL_GPUDevice* d, SDL_GPUTextureFormat fmt, SDL_GPU
 SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const char* fsName, uint32_t vsUniforms, uint32_t fsSamplers,
                                                        uint32_t fsUniforms, const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim,
                                                        SDL_GPUTextureFormat colorFormat, bool hasColor, bool depthTest, bool depthWrite,
-                                                       int blend, bool depthBias, bool hasDepthTarget)
+                                                       int blend, bool depthBias, bool hasDepthTarget, uint32_t vsStorageBuffers)
 {
-    SDL_GPUShader* vs = m_gpu->LoadShader({ vsName, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, vsUniforms });
+    SDL_GPUShader* vs = m_gpu->LoadShader({ vsName, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, vsStorageBuffers, vsUniforms });
     SDL_GPUShader* fs = m_gpu->LoadShader({ fsName, SDL_GPU_SHADERSTAGE_FRAGMENT, fsSamplers, 0, 0, fsUniforms });
     if (!vs || !fs) {
         if (vs) SDL_ReleaseGPUShader(m_gpu->Device(), vs);
@@ -287,6 +302,8 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     const auto TRI = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     m_meshPipeline = CreatePipeline("mesh.vert", "mesh.frag", 1, 5, 2, meshInput, TRI, m_hdrFormat, true, true, true, 0);
     m_skinnedPipeline = CreatePipeline("skinned.vert", "mesh.frag", 2, 5, 2, skinInput, TRI, m_hdrFormat, true, true, true, 0);
+    m_meshInst = CreatePipeline("mesh_inst.vert", "mesh_inst.frag", 1, 5, 2, meshInput, TRI, m_hdrFormat, true, true, true, 0, false, true, 1);
+    m_shadowInst = CreatePipeline("mesh_inst.vert", "shadow.frag", 1, 0, 0, meshInput, TRI, m_hdrFormat, false, true, true, 0, true, true, 1);
     m_shadowMesh = CreatePipeline("mesh.vert", "shadow.frag", 1, 0, 0, meshInput, TRI, m_hdrFormat, false, true, true, 0, true);
     m_shadowSkinned = CreatePipeline("skinned.vert", "shadow.frag", 2, 0, 0, skinInput, TRI, m_hdrFormat, false, true, true, 0, true);
     m_skyPipeline = CreatePipeline("fullscreen.vert", "sky.frag", 0, 0, 1, noInput, TRI, m_hdrFormat, true, false, false, 0);
@@ -298,7 +315,7 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     m_linePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, SDL_GPU_PRIMITIVETYPE_LINELIST, m_outputFormat, true, true, false, 1);
     m_overlayLinePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, SDL_GPU_PRIMITIVETYPE_LINELIST, m_outputFormat, true, false, false, 1);
     if (!m_meshPipeline || !m_skinnedPipeline || !m_shadowMesh || !m_shadowSkinned || !m_skyPipeline || !m_particleAlpha || !m_particleAdd ||
-        !m_tonemapPipeline || !m_linePipeline || !m_overlayLinePipeline || !m_bloomDown || !m_bloomUp)
+        !m_tonemapPipeline || !m_linePipeline || !m_overlayLinePipeline || !m_bloomDown || !m_bloomUp || !m_meshInst || !m_shadowInst)
         return false;
 
     // 샘플러
@@ -344,12 +361,12 @@ void SceneRenderer::Shutdown()
 {
     if (!m_gpu || !m_gpu->Device()) return;
     SDL_GPUDevice* d = m_gpu->Device();
-    for (SDL_GPUBuffer** b : { &m_meshBuffer, &m_gridBuffer, &m_lineBuffer, &m_particleBuffer })
+    for (SDL_GPUBuffer** b : { &m_meshBuffer, &m_gridBuffer, &m_lineBuffer, &m_particleBuffer, &m_instanceBuffer })
         if (*b) SDL_ReleaseGPUBuffer(d, *b), *b = nullptr;
-    for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer })
+    for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer, &m_instanceTransfer })
         if (*t) SDL_ReleaseGPUTransferBuffer(d, *t), *t = nullptr;
     for (SDL_GPUGraphicsPipeline** p : { &m_meshPipeline, &m_skinnedPipeline, &m_shadowMesh, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
-                                         &m_linePipeline, &m_overlayLinePipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp })
+                                         &m_linePipeline, &m_overlayLinePipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst })
         if (*p) SDL_ReleaseGPUGraphicsPipeline(d, *p), *p = nullptr;
     for (auto& [k, gt] : m_textures)
         if (gt.texture) SDL_ReleaseGPUTexture(d, gt.texture);
@@ -363,7 +380,7 @@ void SceneRenderer::Shutdown()
         if (gm.ib) SDL_ReleaseGPUBuffer(d, gm.ib);
     }
     m_meshes.clear();
-    m_lineCapacity = m_particleCapacity = 0;
+    m_lineCapacity = m_particleCapacity = m_instanceCapacity = 0;
     for (SDL_GPUTexture* t : m_bloom) SDL_ReleaseGPUTexture(d, t);
     m_bloom.clear();
     m_bloomSize.clear();
@@ -431,7 +448,7 @@ void SceneRenderer::RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold)
 namespace {
 template <class T>
 bool UploadDynamic(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer*& buffer, SDL_GPUTransferBuffer*& transfer, uint32_t& capacity,
-                   const T* a, size_t na, const T* b, size_t nb)
+                   const T* a, size_t na, const T* b, size_t nb, SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_VERTEX)
 {
     const uint32_t count = static_cast<uint32_t>(na + nb);
     if (count == 0) return false;
@@ -441,7 +458,7 @@ bool UploadDynamic(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer*& 
         if (transfer) SDL_ReleaseGPUTransferBuffer(d, transfer);
         capacity = count + count / 2 + 256;
         SDL_GPUBufferCreateInfo bi{};
-        bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        bi.usage = usage;
         bi.size = capacity * sizeof(T);
         buffer = SDL_CreateGPUBuffer(d, &bi);
         SDL_GPUTransferBufferCreateInfo ti{};
@@ -545,45 +562,91 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     if (options.lines) UploadLines(cmd, *options.lines);
     BuildAndUploadParticles(cmd, world, camera);
 
+    CE_PROFILE_SCOPE("렌더/전체");
     // ── 그릴 것 모으기 ──
-    struct PrimDraw { const MeshRenderer* mr; Mat4 model; };
-    struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; };
+    struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; };
+    struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; };
     std::vector<PrimDraw> prims;
     std::vector<ModelDraw> models;
+    prims.reserve(m_lastPrimCount);
     const DirectionalLight* sun = nullptr;
     struct PointDraw { const PointLight* l; Vec3 pos; float dist; };
     std::vector<PointDraw> points;
     const Vec3 eye = camera.Position();
-    world.ForEach([&](GameObject& o) {
-        if (!o.active) return false;
+    // 계층을 한 번 내려가며 월드 행렬을 누적 (오브젝트마다 부모를 거슬러 올라가는 재계산 제거)
+    std::function<void(GameObject&, const Mat4&)> gather = [&](GameObject& o, const Mat4& parentWorld) {
+        if (!o.active) return;
+        const Mat4 wm = parentWorld * o.LocalMatrix();
         for (const auto& c : o.Components()) {
             if (!c->enabled) continue;
             if (auto* mr = c->Cast<MeshRenderer>()) {
-                if (static_cast<int>(mr->shape) >= 0 && static_cast<int>(mr->shape) < 4) prims.push_back({ mr, o.WorldMatrix() });
+                if (static_cast<int>(mr->shape) < 0 || static_cast<int>(mr->shape) >= 4) continue;
+                PrimDraw d{ mr, wm, {}, {} };
+                Vec3 lmn, lmx;
+                mr->LocalBounds(lmn, lmx);
+                TransformAabb(wm, lmn, lmx, d.mn, d.mx);
+                prims.push_back(d);
             } else if (auto* md = c->Cast<ModelRenderer>()) {
-                if (GpuMesh* gm = GetGpuMesh(md->Mesh())) models.push_back({ md, gm, o.WorldMatrix() });
+                if (GpuMesh* gm = GetGpuMesh(md->Mesh())) {
+                    ModelDraw d{ md, gm, wm, {}, {} };
+                    Vec3 lmn, lmx;
+                    md->LocalBounds(lmn, lmx);
+                    TransformAabb(wm, lmn, lmx, d.mn, d.mx);
+                    models.push_back(d);
+                }
             } else if (auto* dl = c->Cast<DirectionalLight>()) {
                 if (!sun) sun = dl;
             } else if (auto* pl = c->Cast<PointLight>()) {
-                const Vec3 p = o.WorldPosition();
+                const Vec3 p = wm.GetTranslation();
                 points.push_back({ pl, p, Length(p - eye) - pl->range });
             }
         }
-        return true;
-    });
+        for (const auto& ch : o.Children()) gather(*ch, wm);
+    };
+    for (const auto& r : world.Roots()) gather(*r, Mat4::Identity());
+    m_lastPrimCount = prims.size();
+    m_stats.objects = static_cast<uint32_t>(prims.size() + models.size());
     std::sort(points.begin(), points.end(), [](const PointDraw& a, const PointDraw& b) { return a.dist < b.dist; });
     if (points.size() > kMaxPointLights) points.resize(kMaxPointLights);
     m_stats.pointLights = static_cast<uint32_t>(points.size());
+
+    // ── 절두체 컬링: 카메라 밖 오브젝트는 머티리얼 준비·그리기 모두 건너뜀 ──
+    {
+        CE_PROFILE_SCOPE("렌더/컬링");
+        const Frustum camFrustum = Frustum::FromViewProj(camera.ViewProjMatrix(aspect));
+        for (PrimDraw& p : prims)
+            if (!(p.vis = camFrustum.IntersectsAabb(p.mn, p.mx))) ++m_stats.culled;
+        for (ModelDraw& md : models)
+            if (!(md.vis = camFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.culled;
+        // 화면 크기 기반 LOD 선택 (경계 구 반지름 / (거리 · tan(시야각/2)) = 화면 높이 대비 크기)
+        const float tanHalf = std::tan(camera.fovY * 0.5f);
+        for (ModelDraw& md : models) {
+            if (!md.vis) continue;
+            auto mesh = md.gm->source.lock();
+            if (!mesh || mesh->lods.empty() || !ws.lodEnabled) continue;
+            const Vec3 c = (md.mn + md.mx) * 0.5f;
+            const float radius = Length(md.mx - md.mn) * 0.5f;
+            const float dist = std::max(Length(c - eye), 1e-3f);
+            const float screen = radius * std::max(ws.lodDistanceScale, 0.01f) / (dist * tanHalf);
+            for (size_t i = 0; i < mesh->lods.size(); ++i)
+                if (screen < mesh->lods[i].screenSize) md.lod = static_cast<uint32_t>(i + 1);
+        }
+    }
 
     // 머티리얼·텍스처 준비 (텍스처 업로드는 렌더 패스 밖에서)
     std::vector<MaterialBinding> primMats;
     primMats.reserve(prims.size());
     for (const PrimDraw& p : prims) {
+        if (!p.vis) {
+            primMats.push_back({});
+            continue;
+        }
         auto mat = AssetManager::Get<MaterialAsset>(p.mr->material);
         primMats.push_back(ResolveMaterial(mat.get(), p.mr->color, p.mr->metallic, p.mr->roughness, p.mr->emissive, p.mr->emissiveIntensity));
     }
     std::vector<std::vector<MaterialBinding>> modelMats(models.size());
     for (size_t mi = 0; mi < models.size(); ++mi) {
+        if (!models[mi].vis) continue;
         auto mesh = models[mi].gm->source.lock();
         if (!mesh) continue;
         const ModelRenderer* mr = models[mi].mr;
@@ -621,10 +684,72 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         shadowVP.m[12] += std::round(o.x * half) / half - o.x;
         shadowVP.m[13] += std::round(o.y * half) / half - o.y;
         shadowTexelWorld = 2.0f * radius / static_cast<float>(m_shadowSize);
+        // 그림자 범위(직교 절두체) 밖 캐스터는 그림자 패스에서 제외
+        const Frustum shadowFrustum = Frustum::FromViewProj(shadowVP);
+        for (PrimDraw& p : prims)
+            if (!(p.shadowVis = shadowFrustum.IntersectsAabb(p.mn, p.mx))) ++m_stats.shadowCulled;
+        for (ModelDraw& md : models)
+            if (!(md.shadowVis = shadowFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.shadowCulled;
     }
+
+    // ── 인스턴싱 묶음: 기본 도형을 (도형, 텍스처 4장) 별로 정렬·묶어 한 번의 드로콜로 그린다 ──
+    struct InstanceData { float model[16]; float normal[16]; float u[16]; }; // mesh_inst.vert.hlsl Instance 와 같은 배치 (192B)
+    struct Batch { int shape; SDL_GPUTexture* tex[4]; uint32_t first, count; };
+    std::vector<Batch> mainBatches, shadowBatches;
+    {
+        CE_PROFILE_SCOPE("렌더/인스턴스");
+        static std::vector<InstanceData> s_inst;
+        static std::vector<uint32_t> s_order;
+        s_inst.clear();
+        s_order.clear();
+        for (uint32_t i = 0; i < prims.size(); ++i)
+            if (prims[i].vis) s_order.push_back(i);
+        auto less = [&](uint32_t a, uint32_t b) {
+            const int sa = static_cast<int>(prims[a].mr->shape), sb = static_cast<int>(prims[b].mr->shape);
+            if (sa != sb) return sa < sb;
+            return std::memcmp(primMats[a].textures, primMats[b].textures, sizeof(primMats[a].textures)) < 0;
+        };
+        std::sort(s_order.begin(), s_order.end(), less);
+        for (uint32_t i : s_order) {
+            const PrimDraw& p = prims[i];
+            const MaterialBinding& mb = primMats[i];
+            InstanceData d;
+            std::memcpy(d.model, p.model.m, sizeof(d.model));
+            std::memcpy(d.normal, NormalMatrixTRS(p.model).m, sizeof(d.normal));
+            std::memcpy(d.u, mb.uniforms, sizeof(d.u));
+            const int shape = static_cast<int>(p.mr->shape);
+            if (mainBatches.empty() || mainBatches.back().shape != shape ||
+                std::memcmp(mainBatches.back().tex, mb.textures, sizeof(mb.textures)) != 0)
+                mainBatches.push_back({ shape, { mb.textures[0], mb.textures[1], mb.textures[2], mb.textures[3] }, static_cast<uint32_t>(s_inst.size()), 0 });
+            ++mainBatches.back().count;
+            s_inst.push_back(d);
+            m_stats.triangles += m_shapes[shape].count / 3;
+        }
+        if (shadowsOn) {
+            s_order.clear();
+            for (uint32_t i = 0; i < prims.size(); ++i)
+                if (prims[i].shadowVis && prims[i].mr->shape != MeshShape::Plane) s_order.push_back(i); // 바닥 평면은 그림자를 받기만
+            std::sort(s_order.begin(), s_order.end(), [&](uint32_t a, uint32_t b) { return prims[a].mr->shape < prims[b].mr->shape; });
+            for (uint32_t i : s_order) {
+                InstanceData d{};
+                std::memcpy(d.model, prims[i].model.m, sizeof(d.model));
+                const int shape = static_cast<int>(prims[i].mr->shape);
+                if (shadowBatches.empty() || shadowBatches.back().shape != shape)
+                    shadowBatches.push_back({ shape, {}, static_cast<uint32_t>(s_inst.size()), 0 });
+                ++shadowBatches.back().count;
+                s_inst.push_back(d);
+                ++m_stats.shadowCasters;
+            }
+        }
+        if (!s_inst.empty())
+            UploadDynamic<InstanceData>(m_gpu->Device(), cmd, m_instanceBuffer, m_instanceTransfer, m_instanceCapacity, s_inst.data(), s_inst.size(),
+                                        nullptr, 0, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+    }
+    struct InstFrame { float viewProj[16]; uint32_t offset[4]; };
 
     // ── 1) 그림자 패스 ──
     {
+        CE_PROFILE_SCOPE("렌더/그림자");
         SDL_GPUDepthStencilTargetInfo sd{};
         sd.texture = m_shadowMap;
         sd.clear_depth = 1.0f;
@@ -634,21 +759,24 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         sd.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, nullptr, 0, &sd);
         if (shadowsOn) {
-            SDL_GPUBufferBinding vb{ m_meshBuffer, 0 };
-            SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-            SDL_BindGPUGraphicsPipeline(pass, m_shadowMesh);
-            for (const PrimDraw& p : prims) {
-                if (p.mr->shape == MeshShape::Plane) continue; // 바닥 평면은 그림자를 받기만
-                ObjectUniforms ou{};
-                std::memcpy(ou.mvp, (shadowVP * p.model).m, sizeof(ou.mvp));
-                SDL_PushGPUVertexUniformData(cmd, 0, &ou, sizeof(ou));
-                const MeshRange& r = m_shapes[static_cast<int>(p.mr->shape)];
-                SDL_DrawGPUPrimitives(pass, r.count, 1, r.first, 0);
-                ++m_stats.shadowCasters;
+            if (!shadowBatches.empty() && m_instanceBuffer) {
+                SDL_GPUBufferBinding vb{ m_meshBuffer, 0 };
+                SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                SDL_BindGPUGraphicsPipeline(pass, m_shadowInst);
+                SDL_BindGPUVertexStorageBuffers(pass, 0, &m_instanceBuffer, 1);
+                InstFrame fr{};
+                std::memcpy(fr.viewProj, shadowVP.m, sizeof(fr.viewProj));
+                for (const Batch& b : shadowBatches) {
+                    fr.offset[0] = b.first;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &fr, sizeof(fr));
+                    const MeshRange& r = m_shapes[b.shape];
+                    SDL_DrawGPUPrimitives(pass, r.count, b.count, r.first, 0);
+                }
             }
             SDL_BindGPUGraphicsPipeline(pass, m_shadowSkinned);
             static Mat4 s_bones[kMaxBones];
             for (ModelDraw& md : models) {
+                if (!md.shadowVis) continue;
                 auto mesh = md.gm->source.lock();
                 if (!mesh) continue;
                 SDL_GPUBufferBinding mvb{ md.gm->vb, 0 };
@@ -662,7 +790,10 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                 s_bones[0] = Mat4::Identity();
                 if (mesh->IsSkinned() && !skin.empty()) std::memcpy(s_bones, skin.data(), std::min<size_t>(skin.size(), kMaxBones) * sizeof(Mat4));
                 SDL_PushGPUVertexUniformData(cmd, 1, s_bones, kMaxBones * sizeof(Mat4));
-                SDL_DrawGPUIndexedPrimitives(pass, static_cast<Uint32>(mesh->indices.size()), 1, 0, 0, 0);
+                // 그림자는 한 단계 낮은 LOD 로 충분 (크기가 작은 그림자 디테일은 보이지 않는다)
+                const uint32_t slod = std::min<uint32_t>(md.lod + 1, static_cast<uint32_t>(mesh->lods.size()));
+                const std::vector<SubMesh>& ssubs = slod > 0 ? mesh->lods[slod - 1].submeshes : mesh->submeshes;
+                for (const SubMesh& sm : ssubs) SDL_DrawGPUIndexedPrimitives(pass, sm.indexCount, 1, sm.indexStart, 0, 0);
                 ++m_stats.shadowCasters;
             }
         }
@@ -690,6 +821,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
 
     // ── 2) HDR 패스 ──
     {
+        CE_PROFILE_SCOPE("렌더/HDR");
         SDL_GPUColorTargetInfo ct{};
         ct.texture = m_hdr;
         ct.clear_color = options.useWorldBackground ? SDL_FColor{ 0, 0, 0, 0 } : options.clearColor; // 하늘이 모든 픽셀을 덮는다 (생성 시 클리어 값과 같게)
@@ -720,7 +852,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             ++m_stats.drawCalls;
         }
 
-        // 기본 도형
+        // 기본 도형 (인스턴싱)
         auto bindMaterial = [&](SDL_GPURenderPass* rp, const MaterialBinding& mb) {
             SDL_GPUTextureSamplerBinding tb[5] = { shadowBinding,
                                                    { mb.textures[0], m_linearRepeat },
@@ -730,22 +862,27 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             SDL_BindGPUFragmentSamplers(rp, 0, tb, 5);
             SDL_PushGPUFragmentUniformData(cmd, 0, mb.uniforms, sizeof(mb.uniforms));
         };
-        SDL_BindGPUGraphicsPipeline(pass, m_meshPipeline);
-        SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
-        SDL_GPUBufferBinding meshVb{ m_meshBuffer, 0 };
-        SDL_BindGPUVertexBuffers(pass, 0, &meshVb, 1);
-        for (size_t pi = 0; pi < prims.size(); ++pi) {
-            const PrimDraw& p = prims[pi];
-            ObjectUniforms ou;
-            std::memcpy(ou.mvp, (viewProj * p.model).m, sizeof(ou.mvp));
-            std::memcpy(ou.model, p.model.m, sizeof(ou.model));
-            std::memcpy(ou.normal, NormalMatrix(p.model).m, sizeof(ou.normal));
-            SDL_PushGPUVertexUniformData(cmd, 0, &ou, sizeof(ou));
-            bindMaterial(pass, primMats[pi]);
-            const MeshRange& r = m_shapes[static_cast<int>(p.mr->shape)];
-            SDL_DrawGPUPrimitives(pass, r.count, 1, r.first, 0);
-            ++m_stats.drawCalls;
-            m_stats.triangles += r.count / 3;
+        if (!mainBatches.empty() && m_instanceBuffer) {
+            SDL_BindGPUGraphicsPipeline(pass, m_meshInst);
+            SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
+            SDL_GPUBufferBinding meshVb{ m_meshBuffer, 0 };
+            SDL_BindGPUVertexBuffers(pass, 0, &meshVb, 1);
+            SDL_BindGPUVertexStorageBuffers(pass, 0, &m_instanceBuffer, 1);
+            InstFrame fr{};
+            std::memcpy(fr.viewProj, viewProj.m, sizeof(fr.viewProj));
+            for (const Batch& b : mainBatches) {
+                SDL_GPUTextureSamplerBinding tb[5] = { shadowBinding,
+                                                       { b.tex[0], m_linearRepeat },
+                                                       { b.tex[1], m_linearRepeat },
+                                                       { b.tex[2], m_linearRepeat },
+                                                       { b.tex[3], m_linearRepeat } };
+                SDL_BindGPUFragmentSamplers(pass, 0, tb, 5);
+                fr.offset[0] = b.first;
+                SDL_PushGPUVertexUniformData(cmd, 0, &fr, sizeof(fr));
+                const MeshRange& r = m_shapes[b.shape];
+                SDL_DrawGPUPrimitives(pass, r.count, b.count, r.first, 0);
+                ++m_stats.drawCalls;
+            }
         }
 
         // FBX 모델 (스키닝, 정적 메시는 뼈 0 = 단위 행렬)
@@ -754,6 +891,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         static Mat4 s_bones[kMaxBones];
         for (size_t mi = 0; mi < models.size(); ++mi) {
             ModelDraw& md = models[mi];
+            if (!md.vis) continue;
             auto mesh = md.gm->source.lock();
             if (!mesh) continue;
             SDL_GPUBufferBinding vb{ md.gm->vb, 0 };
@@ -769,8 +907,10 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             s_bones[0] = Mat4::Identity();
             if (mesh->IsSkinned() && !skin.empty()) std::memcpy(s_bones, skin.data(), std::min<size_t>(skin.size(), kMaxBones) * sizeof(Mat4));
             SDL_PushGPUVertexUniformData(cmd, 1, s_bones, kMaxBones * sizeof(Mat4));
-            for (size_t si = 0; si < mesh->submeshes.size() && si < modelMats[mi].size(); ++si) {
-                const SubMesh& sm = mesh->submeshes[si];
+            const std::vector<SubMesh>& subs = md.lod > 0 && md.lod <= mesh->lods.size() ? mesh->lods[md.lod - 1].submeshes : mesh->submeshes;
+            if (md.lod > 0) ++m_stats.lodSwitches;
+            for (size_t si = 0; si < subs.size() && si < modelMats[mi].size(); ++si) {
+                const SubMesh& sm = subs[si];
                 bindMaterial(pass, modelMats[mi][si]);
                 SDL_DrawGPUIndexedPrimitives(pass, sm.indexCount, 1, sm.indexStart, 0, 0);
                 ++m_stats.drawCalls;

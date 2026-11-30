@@ -46,6 +46,13 @@ add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
 target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 set_target_properties(ufbx PROPERTIES FOLDER ThirdParty)
 
+# --- meshoptimizer (메시 최적화: 정점 캐시·LOD 단순화, 에디터 임포트. MIT) ---
+FetchContent_Declare(meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG        v1.3
+    GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(meshoptimizer)
+
 # --- stb_image (이미지 디코딩 PNG·JPG·TGA, 에디터 텍스처 가져오기. MIT / Public Domain) ---
 FetchContent_Declare(stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
@@ -120,7 +127,9 @@ set(CE_ENGINE_SHADERS
     ${CMAKE_SOURCE_DIR}/shaders/sky.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/tonemap.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/bloom_down.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/bloom_up.frag.hlsl)
+    ${CMAKE_SOURCE_DIR}/shaders/bloom_up.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.vert.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.frag.hlsl)
 
 ce_add_shaders(${CE_ENGINE_SHADERS})
 

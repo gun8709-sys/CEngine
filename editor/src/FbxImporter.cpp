@@ -5,6 +5,7 @@
 
 #include <SDL3/SDL.h>
 #include "ufbx.h"
+#include "meshoptimizer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -363,6 +364,55 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             mesh->indices.insert(mesh->indices.end(), idx.begin(), idx.end());
             mesh->submeshes.push_back(sm);
         }
+        // ── 메시 최적화 (meshoptimizer, MIT) ──
+        //   1) 서브메시별 정점 캐시 최적화 (Forsyth 계열 — GPU 정점 셰이더 재사용률 향상)
+        //   2) 자동 LOD: 삼각형 50% / 25% / 10% 로 단순화 (Garland-Heckbert 이차 오차 기반), 줄어드는 양이 적으면 중단
+        if (!mesh->indices.empty()) {
+            const size_t vcount = mesh->vertices.size();
+            for (const SubMesh& sm : mesh->submeshes)
+                meshopt_optimizeVertexCache(&mesh->indices[sm.indexStart], &mesh->indices[sm.indexStart], sm.indexCount, vcount);
+            const float ratios[3] = { 0.5f, 0.25f, 0.1f };
+            const float screens[3] = { 0.45f, 0.2f, 0.08f }; // 화면 높이 대비 크기가 이보다 작으면 이 LOD
+            size_t prevTotal = mesh->indices.size();
+            for (int li = 0; li < 3; ++li) {
+                MeshAsset::Lod lod;
+                lod.screenSize = screens[li];
+                std::vector<uint32_t> lodIndices;
+                size_t total = 0;
+                for (const SubMesh& sm : mesh->submeshes) {
+                    const size_t target = std::max<size_t>(3, static_cast<size_t>(sm.indexCount * ratios[li]) / 3 * 3);
+                    std::vector<uint32_t> out(sm.indexCount);
+                    float simplifyErr = 0.0f;
+                    size_t n = meshopt_simplify(out.data(), &mesh->indices[sm.indexStart], sm.indexCount, mesh->vertices[0].pos, vcount,
+                                                sizeof(SkinnedVertex), target, 0.05f, meshopt_SimplifyLockBorder, &simplifyErr);
+                    if (n == 0) { // 너무 줄면 원래 것 유지
+                        n = sm.indexCount;
+                        std::copy(mesh->indices.begin() + sm.indexStart, mesh->indices.begin() + sm.indexStart + sm.indexCount, out.begin());
+                    }
+                    out.resize(n);
+                    meshopt_optimizeVertexCache(out.data(), out.data(), n, vcount);
+                    SubMesh s = sm;
+                    s.indexStart = static_cast<uint32_t>(mesh->indices.size() + lodIndices.size());
+                    s.indexCount = static_cast<uint32_t>(n);
+                    lod.submeshes.push_back(s);
+                    lodIndices.insert(lodIndices.end(), out.begin(), out.end());
+                    total += n;
+                }
+                if (total > prevTotal * 85 / 100) break; // 15% 미만으로 줄면 의미 없음
+                mesh->indices.insert(mesh->indices.end(), lodIndices.begin(), lodIndices.end());
+                mesh->lods.push_back(std::move(lod));
+                prevTotal = total;
+            }
+            if (!mesh->lods.empty()) {
+                std::string desc = "LOD " + std::to_string(mesh->lods.size()) + "단계 (삼각형";
+                for (const auto& l : mesh->lods) {
+                    size_t t = 0;
+                    for (const SubMesh& s : l.submeshes) t += s.indexCount / 3;
+                    desc += " " + std::to_string(t);
+                }
+                res.messages.push_back(desc + ")");
+            }
+        }
         if (!mesh->vertices.empty()) {
             mesh->boundsMin = bmin;
             mesh->boundsMax = bmax;
@@ -375,7 +425,7 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             }
             res.meshGuid = mesh->guid;
             res.messages.push_back("메시: " + mesh->name + " (정점 " + std::to_string(mesh->vertices.size()) + ", 삼각형 " +
-                                   std::to_string(mesh->indices.size() / 3) + ", 재질 " + std::to_string(mesh->submeshes.size()) +
+                                   std::to_string([&] { size_t t = 0; for (const SubMesh& s : mesh->submeshes) t += s.indexCount / 3; return t; }()) + ", 재질 " + std::to_string(mesh->submeshes.size()) +
                                    (mesh->IsSkinned() ? ", 스키닝)" : ", 정적)"));
         }
     }

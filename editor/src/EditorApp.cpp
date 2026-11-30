@@ -4,6 +4,7 @@
 #include "ce/Asset.h"
 #include "ce/Project.h"
 #include "ce/Steam.h"
+#include "ce/Profiler.h"
 #include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
@@ -57,6 +58,7 @@ bool EditorApp::Init(int argc, char** argv)
         if (SDL_strcmp(argv[i], "--autoplay") == 0) m_autoPlay = true;
         if (SDL_strcmp(argv[i], "--mcp-port") == 0 && i + 1 < argc) m_mcpPort = SDL_atoi(argv[i + 1]);
         if (SDL_strcmp(argv[i], "--no-mcp") == 0) m_mcpPort = 0;
+        if (SDL_strcmp(argv[i], "--no-vsync") == 0) m_noVsync = true; // 성능 측정용
         if (SDL_strcmp(argv[i], "--autolaunch") == 0 && i + 1 < argc) m_autoLaunch = argv[i + 1]; // standalone|pip|tray
     }
 
@@ -137,7 +139,15 @@ bool EditorApp::Init(int argc, char** argv)
     init.ColorTargetFormat = m_gpu.SwapchainFormat();
     init.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
     init.SwapchainComposition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
-    init.PresentMode = SDL_GPU_PRESENTMODE_VSYNC;
+    // 측정용 --no-vsync: 지원하면 MAILBOX(티어링 없음) → IMMEDIATE
+    SDL_GPUPresentMode present = SDL_GPU_PRESENTMODE_VSYNC;
+    if (m_noVsync) {
+        if (SDL_WindowSupportsGPUPresentMode(m_gpu.Device(), m_window, SDL_GPU_PRESENTMODE_IMMEDIATE)) present = SDL_GPU_PRESENTMODE_IMMEDIATE;
+        else if (SDL_WindowSupportsGPUPresentMode(m_gpu.Device(), m_window, SDL_GPU_PRESENTMODE_MAILBOX)) present = SDL_GPU_PRESENTMODE_MAILBOX;
+        SDL_SetGPUSwapchainParameters(m_gpu.Device(), m_window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, present);
+    }
+    init.PresentMode = present;
+    if (m_noVsync) CE_LOG_INFO("표시 모드: %s", present == SDL_GPU_PRESENTMODE_MAILBOX ? "MAILBOX" : present == SDL_GPU_PRESENTMODE_IMMEDIATE ? "IMMEDIATE" : "VSYNC (다른 모드 미지원)");
     ImGui_ImplSDLGPU3_Init(&init);
 
     m_frame.renderer = &m_viewport;
@@ -512,6 +522,7 @@ SDL_AppResult EditorApp::Tick()
     if (m_quit) return SDL_APP_SUCCESS;
     const Uint64 now = SDL_GetTicksNS();
     const float dt = std::min(static_cast<float>(now - m_lastTicks) * 1e-9f, 0.1f);
+    Profiler::BeginFrame();
     m_lastTicks = now;
 
     m_ctx.PollDialogResult();
@@ -526,9 +537,9 @@ SDL_AppResult EditorApp::Tick()
         m_ctx.LaunchExternal(m_autoLaunch == "pip" ? PlayMode::Pip : m_autoLaunch == "tray" ? PlayMode::Tray : PlayMode::Standalone);
 
     // 게임 진행 (PIE). UI 보다 먼저 돌려 이번 프레임 Details 가 최신 값을 보이게
-    m_ctx.TickPlay(dt);
+    { CE_PROFILE_SCOPE("게임 Tick"); m_ctx.TickPlay(dt); }
     // 에디터 미리보기 (애니메이터·파티클 previewInEditor, 앙상블 편집기 이펙트)
-    if (!m_ctx.IsPlayingInEditor()) m_ctx.EditorWorld().TickEditor(dt);
+    { CE_PROFILE_SCOPE("에디터 미리보기"); if (!m_ctx.IsPlayingInEditor()) m_ctx.EditorWorld().TickEditor(dt); }
     Audio::Update();
     Steam::RunCallbacks();
 
@@ -540,6 +551,7 @@ SDL_AppResult EditorApp::Tick()
     // 지난 프레임에 Viewport 패널이 요청한 크기로 렌더 타깃 갱신 (UI 그리기 전에)
     if (m_frame.wantW && m_frame.wantH) m_viewport.Resize(m_frame.wantW, m_frame.wantH);
 
+    const Uint64 uiStart = SDL_GetPerformanceCounter();
     ImGui_ImplSDLGPU3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
@@ -567,6 +579,7 @@ SDL_AppResult EditorApp::Tick()
     UpdateTitle();
 
     ImGui::Render();
+    Profiler::Add("에디터 UI", static_cast<double>(SDL_GetPerformanceCounter() - uiStart) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()));
     ImDrawData* drawData = ImGui::GetDrawData();
     const bool minimized = drawData->DisplaySize.x <= 0.0f || drawData->DisplaySize.y <= 0.0f;
 
@@ -579,6 +592,7 @@ SDL_AppResult EditorApp::Tick()
         RenderOptions ro;
         ro.drawGrid = m_ctx.showGrid && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
         ro.lines = &m_lines;
+        CE_PROFILE_SCOPE("렌더 기록");
         m_viewport.Render(cmd, m_ctx.ActiveWorld(), m_frame.camera, ro);
     } else {
         m_viewportClient.StopNavigation();
@@ -608,8 +622,9 @@ SDL_AppResult EditorApp::Tick()
         ImGui::UpdatePlatformWindows();
         ImGui::RenderPlatformWindowsDefault();
     }
-    SDL_SubmitGPUCommandBuffer(cmd);
+    { CE_PROFILE_SCOPE("GPU 제출"); SDL_SubmitGPUCommandBuffer(cmd); }
 
+    Profiler::EndFrame();
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
         CE_LOG_INFO("%llu 프레임 완료, 종료 (Viewport %ux%u, PIE %s)", static_cast<unsigned long long>(m_frameCount),

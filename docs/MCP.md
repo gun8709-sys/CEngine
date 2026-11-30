@@ -32,7 +32,7 @@ args = ["--port", "8765"]
 - PowerShell: `tools/mcp/mcp_call.ps1 <도구> '<JSON 인자>'` (예: `mcp_call.ps1 tools/list`)
 - 예시 시나리오: `tools/mcp/demo_scenario.ps1` — FBX 가져오기 → 캐릭터 배치 → 앙상블 구성 → 저장 → 캡처
 
-## 도구 (35개)
+## 도구 (44개)
 
 | 분류 | 도구 |
 |---|---|
@@ -44,6 +44,10 @@ args = ["--port", "8765"]
 | 애셋 | `asset_list`, `asset_import`(FBX·WAV), `asset_create`(effect/ensemble/sound), `asset_get`, `asset_set_properties`, `asset_place` |
 | 앙상블 | `ensemble_add_track`, `ensemble_add_task`, `ensemble_open`, `ensemble_preview` |
 | 화면 | `viewport_set_camera`, `viewport_capture`(PNG 이미지), `editor_capture`(UI 포함 창 전체) |
+| 월드 | `world_settings`(하늘·안개·그림자·노출·블룸·LOD·KillZ 조회·변경) |
+| 프로젝트·패키징 | `project_get`, `project_set`, `project_package`(windows/android/ios), `project_package_status` |
+| Steam | `steam_status`, `steam_achievement` |
+| 성능 | `profiler_stats`(프레임·CPU 구간·렌더 통계), `debug_spawn_grid`(부하 시험용 대량 생성) |
 
 규칙
 - 오브젝트는 16진수 ID 또는 이름으로 지정 (`"id": "Bot"`)

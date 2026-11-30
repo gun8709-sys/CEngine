@@ -8,6 +8,8 @@
 #include "misc/cpp/imgui_stdlib.h"
 
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace ce::editor {
 
@@ -81,23 +83,34 @@ void BeginRename(GameObject& o)
     g_h.renameFocus = true;
 }
 
-void DrawNode(EditorContext& ctx, World& world, GameObject& o)
+// 펼친 노드만 평탄화한 행 목록 → ImGuiListClipper 로 화면에 보이는 행만 그린다 (수만 개 오브젝트 대응)
+std::unordered_set<uint64_t> g_collapsed; // 접힌 노드 (기본은 펼침)
+struct Row { GameObject* o; int depth; };
+
+void BuildRows(GameObject& o, int depth, std::vector<Row>& rows, const char* filter)
 {
-    const char* filter = g_h.filter;
     const bool filtering = filter[0] != 0;
     if (filtering && !SubtreeMatches(o, filter)) return;
+    rows.push_back({ &o, depth });
+    if (!o.Children().empty() && (filtering || !g_collapsed.count(o.Id())))
+        for (const auto& ch : o.Children()) BuildRows(*ch, depth + 1, rows, filter);
+}
 
+void DrawRow(EditorContext& ctx, World& world, GameObject& o, int depth)
+{
+    const bool filtering = g_h.filter[0] != 0;
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + depth * ImGui::GetStyle().IndentSpacing);
     ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(o.Id())));
 
     const bool selected = ctx.SelectedId() == o.Id();
     const bool leaf = o.Children().empty();
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAllColumns |
-                               ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_NavLeftJumpsToParent;
+                               ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (selected) flags |= ImGuiTreeNodeFlags_Selected;
-    if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (filtering || !o.Children().empty()) ImGui::SetNextItemOpen(true, filtering ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+    if (leaf) flags |= ImGuiTreeNodeFlags_Leaf;
+    else ImGui::SetNextItemOpen(filtering || !g_collapsed.count(o.Id()), ImGuiCond_Always);
 
     const bool activeInHierarchy = o.IsActiveInHierarchy();
     if (!activeInHierarchy) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -105,6 +118,10 @@ void DrawNode(EditorContext& ctx, World& world, GameObject& o)
     const bool renaming = g_h.renamingId == o.Id();
     const bool open = ImGui::TreeNodeEx("##node", flags, "%s", renaming ? "" : o.name.c_str());
     const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+    if (ImGui::IsItemToggledOpen() && !filtering) {
+        if (open) g_collapsed.erase(o.Id());
+        else g_collapsed.insert(o.Id());
+    }
 
     // 선택 (펼침 화살표 클릭은 제외)
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) ctx.Select(&o);
@@ -180,10 +197,6 @@ void DrawNode(EditorContext& ctx, World& world, GameObject& o)
     ImGui::TextDisabled("%s", TypeLabel(o));
     if (!activeInHierarchy) ImGui::PopStyleColor();
 
-    if (open && !leaf) {
-        for (size_t i = 0; i < o.Children().size(); ++i) DrawNode(ctx, world, *o.Children()[i]);
-        ImGui::TreePop();
-    }
     ImGui::PopID();
 }
 
@@ -245,7 +258,16 @@ void DrawHierarchyPanel(bool* open, EditorContext& ctx)
         ImGui::TableSetupColumn("이름", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("종류", ImGuiTableColumnFlags_WidthFixed, 80.0f * ImGui::GetStyle().FontScaleDpi);
         ImGui::TableHeadersRow();
-        for (size_t i = 0; i < world.Roots().size(); ++i) DrawNode(ctx, world, *world.Roots()[i]);
+        static std::vector<Row> s_rows;
+        s_rows.clear();
+        for (const auto& r : world.Roots()) BuildRows(*r, 0, s_rows, g_h.filter);
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(s_rows.size()));
+        // 이름 바꾸기 중인 행은 화면 밖이어도 입력이 끊기지 않게 포함
+        for (int ri = 0; ri < static_cast<int>(s_rows.size()); ++ri)
+            if (s_rows[ri].o->Id() == g_h.renamingId) clipper.IncludeItemByIndex(ri);
+        while (clipper.Step())
+            for (int ri = clipper.DisplayStart; ri < clipper.DisplayEnd; ++ri) DrawRow(ctx, world, *s_rows[ri].o, s_rows[ri].depth);
 
         // 빈 공간: 클릭하면 선택 해제, 드롭하면 루트 맨 뒤로, 우클릭하면 생성 메뉴
         ImGui::TableNextRow();

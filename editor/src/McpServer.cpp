@@ -12,6 +12,8 @@
 #include "ce/Serialization.h"
 #include "ce/Project.h"
 #include "ce/Steam.h"
+#include "ce/Profiler.h"
+#include "ce/SceneRenderer.h"
 #include "Packager.h"
 
 #ifdef _WIN32
@@ -36,6 +38,7 @@ using SockLen = socklen_t;
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cinttypes>
 #include <functional>
 #include <map>
@@ -539,6 +542,57 @@ const std::vector<Tool>& Tools()
               if (n.empty()) Fail("name 이 필요합니다");
               const bool ok = a.value("clear", false) ? Steam::ClearAchievement(n.c_str()) : Steam::UnlockAchievement(n.c_str());
               return json{ { "ok", ok }, { "status", Steam::Status() } };
+          } },
+        { "profiler_stats", "성능 통계: 프레임 시간·FPS, CPU 구간별 ms(최근 평균), 뷰포트 렌더 통계(드로콜·삼각형·컬링·그림자·LOD)", "{}",
+          [](ToolCtx& t, const json&) {
+              json sections = json::array();
+              for (const Profiler::Entry& e : Profiler::Entries())
+                  sections.push_back({ { "name", e.name }, { "avgMs", std::round(e.avgMs * 1000.0) / 1000.0 }, { "lastMs", std::round(e.lastMs * 1000.0) / 1000.0 } });
+              const RenderStats& rs = t.app.ViewportStats();
+              const double ms = Profiler::AvgFrameMs();
+              return json{ { "frameMs", std::round(ms * 100.0) / 100.0 }, { "fps", ms > 0 ? std::round(1000.0 / ms) : 0 }, { "cpu", sections },
+                           { "render", { { "drawCalls", rs.drawCalls }, { "triangles", rs.triangles }, { "objects", rs.objects }, { "culled", rs.culled },
+                                         { "shadowCasters", rs.shadowCasters }, { "shadowCulled", rs.shadowCulled }, { "lodSwitches", rs.lodSwitches },
+                                         { "particles", rs.particles }, { "pointLights", rs.pointLights } } } };
+          } },
+        { "debug_spawn_grid", "부하 시험용: 격자로 오브젝트 대량 생성 (shape cube|sphere|cylinder 또는 mesh GUID). 이름 접두어 Stress_",
+          R"({"count":{"type":"integer"},"spacing":{"type":"number"},"shape":{"type":"string"},"mesh":{"type":"string"},"rotate":{"type":"boolean"}})",
+          [](ToolCtx& t, const json& a) {
+              World& w = t.ctx.ActiveWorld();
+              const int count = std::clamp(a.value("count", 1000), 1, 100000);
+              const float sp = a.value("spacing", 2.0f);
+              const std::string shape = a.value("shape", "cube"), mesh = a.value("mesh", "");
+              const int side = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))));
+              t.ctx.BeginChange();
+              GameObject* root = w.CreateGameObject("Stress_Root");
+              for (int i = 0; i < count; ++i) {
+                  GameObject* o = w.CreateGameObject("Stress_" + std::to_string(i), root);
+                  o->position = { (i % side - side * 0.5f) * sp, 0.5f, -(i / side) * sp - 4.0f };
+                  if (!mesh.empty()) {
+                      o->position.y = 0.0f;
+                      o->AddComponent<ModelRenderer>()->mesh.guid = mesh;
+                  } else {
+                      auto* mr = o->AddComponent<MeshRenderer>();
+                      mr->shape = shape == "sphere" ? MeshShape::Sphere : shape == "cylinder" ? MeshShape::Cylinder : MeshShape::Cube;
+                      mr->color = { 0.3f + 0.6f * ((i * 37) % 100) / 100.0f, 0.5f, 0.3f + 0.6f * ((i * 61) % 100) / 100.0f, 1 };
+                  }
+                  if (a.value("rotate", false)) o->AddComponent<Rotator>();
+              }
+              t.ctx.MarkDirty();
+              return json{ { "root", IdStr(root->Id()) }, { "count", count } };
+          } },
+        { "world_settings", "월드 설정 조회·변경 (하늘·주변광·안개·그림자·노출·블룸·LOD·KillZ). properties 를 주면 변경", R"({"properties":{"type":"object"}})",
+          [](ToolCtx& t, const json& a) {
+              WorldSettings& ws = t.ctx.ActiveWorld().settings;
+              if (a.contains("properties")) {
+                  t.ctx.BeginChange();
+                  detail::ReadProperties(ws, a["properties"]);
+                  t.ctx.MarkDirty();
+              }
+              json j;
+              detail::WriteProperties(ws, j);
+              j["sceneName"] = t.ctx.ActiveWorld().name;
+              return j;
           } },
         { "log_get", "Output Log 최근 항목", R"({"count":{"type":"integer"},"filter":{"type":"string"}})",
           [](ToolCtx&, const json& a) {

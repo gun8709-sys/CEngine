@@ -30,7 +30,7 @@ add_executable(ce_editor
     src/EnsembleEditor.cpp
     src/McpServer.h
     src/McpServer.cpp)
-target_link_libraries(ce_editor PRIVATE ce_engine imgui ufbx nlohmann_json::nlohmann_json)
+target_link_libraries(ce_editor PRIVATE ce_engine imgui ufbx meshoptimizer nlohmann_json::nlohmann_json)
 # MCP 서버가 엔진 내부 리플렉션↔JSON 유틸(engine/src/JsonUtil.h)을 쓴다
 target_include_directories(ce_editor PRIVATE ${CMAKE_SOURCE_DIR}/engine/src ${stb_SOURCE_DIR})
 if(MSVC)

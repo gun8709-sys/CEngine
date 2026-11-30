@@ -256,3 +256,49 @@ Mat4 Mat4::Ortho(float l, float r, float b, float t, float n, float f)
 }
 
 } // namespace ce
+
+namespace ce {
+
+void TransformAabb(const Mat4& m, const Vec3& mn, const Vec3& mx, Vec3& outMn, Vec3& outMx)
+{
+    const Vec3 c = (mn + mx) * 0.5f, e = (mx - mn) * 0.5f;
+    const Vec3 wc = m.TransformPoint(c);
+    Vec3 we;
+    for (int r = 0; r < 3; ++r)
+        we[r] = std::fabs(m.m[0 * 4 + r]) * e.x + std::fabs(m.m[1 * 4 + r]) * e.y + std::fabs(m.m[2 * 4 + r]) * e.z;
+    outMn = wc - we;
+    outMx = wc + we;
+}
+
+Frustum Frustum::FromViewProj(const Mat4& vp)
+{
+    auto row = [&](int i, float out[4]) {
+        for (int c = 0; c < 4; ++c) out[c] = vp.m[c * 4 + i];
+    };
+    float r0[4], r1[4], r2[4], r3[4];
+    row(0, r0);
+    row(1, r1);
+    row(2, r2);
+    row(3, r3);
+    Frustum f;
+    for (int k = 0; k < 4; ++k) {
+        f.planes[0][k] = r3[k] + r0[k]; // 왼쪽
+        f.planes[1][k] = r3[k] - r0[k]; // 오른쪽
+        f.planes[2][k] = r3[k] + r1[k]; // 아래
+        f.planes[3][k] = r3[k] - r1[k]; // 위
+        f.planes[4][k] = r2[k];         // 가까운 면 (깊이 0)
+        f.planes[5][k] = r3[k] - r2[k]; // 먼 면
+    }
+    return f;
+}
+
+bool Frustum::IntersectsAabb(const Vec3& mn, const Vec3& mx) const
+{
+    for (const auto& p : planes) {
+        const float x = p[0] >= 0 ? mx.x : mn.x, y = p[1] >= 0 ? mx.y : mn.y, z = p[2] >= 0 ? mx.z : mn.z;
+        if (p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0f) return false;
+    }
+    return true;
+}
+
+} // namespace ce

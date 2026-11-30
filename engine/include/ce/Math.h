@@ -101,3 +101,19 @@ struct Transform
 Transform Lerp(const Transform& a, const Transform& b, float t);
 
 } // namespace ce
+
+namespace ce {
+
+// 경계 상자 변환: 로컬 AABB 를 행렬로 옮긴 뒤 다시 감싸는 AABB (Arvo 1990, "Transforming Axis-Aligned Bounding Boxes")
+void TransformAabb(const Mat4& m, const Vec3& mn, const Vec3& mx, Vec3& outMn, Vec3& outMx);
+
+// 시야 절두체 6평면 (Gribb & Hartmann 2001, 깊이 0..1 투영용). 컬링에 쓴다
+struct Frustum
+{
+    float planes[6][4]; // ax + by + cz + d >= 0 이 안쪽
+    static Frustum FromViewProj(const Mat4& viewProj);
+    // 상자가 절두체와 겹치면 true (평면마다 가장 안쪽 꼭짓점 검사)
+    bool IntersectsAabb(const Vec3& mn, const Vec3& mx) const;
+};
+
+} // namespace ce

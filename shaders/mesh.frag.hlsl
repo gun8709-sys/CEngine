@@ -14,6 +14,7 @@ SamplerState           OrmSamp       : register(s3, space2);
 Texture2D<float4>      EmissiveMap   : register(t4, space2);
 SamplerState           EmissiveSamp  : register(s4, space2);
 
+#ifndef CE_INSTANCED
 cbuffer Material : register(b0, space3)
 {
     float4 uBaseColor; // 선형 RGB, a = 불투명도
@@ -21,6 +22,10 @@ cbuffer Material : register(b0, space3)
     float4 uEmissive;  // 선형 RGB * 세기
     float4 uUv;        // xy UV 반복, z 1 이면 DirectX 노멀맵(초록 아래), w 1 이면 노멀맵 있음
 };
+#endif
+
+// 이번 픽셀의 머티리얼 값 (일반: cbuffer, 인스턴싱: 정점 셰이더가 넘긴 인스턴스 값)
+static float4 gBaseColor, gParams, gEmissive, gUv;
 
 cbuffer Frame : register(b1, space3)
 {
@@ -42,6 +47,12 @@ struct PSIn
     float3 worldPos : TEXCOORD0;
     float3 normal   : TEXCOORD1;
     float2 uv       : TEXCOORD2;
+#ifdef CE_INSTANCED
+    nointerpolation float4 instBaseColor : TEXCOORD3;
+    nointerpolation float4 instParams    : TEXCOORD4;
+    nointerpolation float4 instEmissive  : TEXCOORD5;
+    nointerpolation float4 instUv        : TEXCOORD6;
+#endif
 };
 
 static const float PI = 3.14159265;
@@ -102,8 +113,8 @@ float ShadowFactor(float3 worldPos, float3 n)
 float3 PerturbNormal(float3 n, float3 p, float2 uv, float3 mapSample)
 {
     float3 m = mapSample * 2.0 - 1.0;
-    if (uUv.z > 0.5) m.y = -m.y;
-    m.xy *= uParams.z;
+    if (gUv.z > 0.5) m.y = -m.y;
+    m.xy *= gParams.z;
     float3 dp1 = ddx(p), dp2 = ddy(p);
     float2 duv1 = ddx(uv), duv2 = ddy(uv);
     float3 dp2perp = cross(dp2, n);
@@ -133,22 +144,27 @@ float3 Shade(float3 albedo, float metallic, float roughness, float3 n, float3 v,
 
 float4 main(PSIn i) : SV_Target0
 {
-    float2 uv = i.uv * uUv.xy;
+#ifdef CE_INSTANCED
+    gBaseColor = i.instBaseColor; gParams = i.instParams; gEmissive = i.instEmissive; gUv = i.instUv;
+#else
+    gBaseColor = uBaseColor; gParams = uParams; gEmissive = uEmissive; gUv = uUv;
+#endif
+    float2 uv = i.uv * gUv.xy;
     float4 baseTex = BaseColorMap.Sample(BaseColorSamp, uv);
-    float3 albedo = uBaseColor.rgb * baseTex.rgb;
-    float alpha = uBaseColor.a * baseTex.a;
-    float3 emissive = uEmissive.rgb * EmissiveMap.Sample(EmissiveSamp, uv).rgb;
-    if (uParams.w > 0.5) return float4(albedo + emissive, alpha);
+    float3 albedo = gBaseColor.rgb * baseTex.rgb;
+    float alpha = gBaseColor.a * baseTex.a;
+    float3 emissive = gEmissive.rgb * EmissiveMap.Sample(EmissiveSamp, uv).rgb;
+    if (gParams.w > 0.5) return float4(albedo + emissive, alpha);
 
     float3 n = normalize(i.normal);
     float3 toEye = uEye.xyz - i.worldPos;
     float dist = length(toEye);
     float3 v = toEye / max(dist, 1e-4);
     if (dot(n, v) < 0.0) n = -n; // 양면 (평면 뒷면 등)
-    if (uUv.w > 0.5) n = PerturbNormal(n, i.worldPos, uv, NormalMap.Sample(NormalSamp, uv).xyz);
+    if (gUv.w > 0.5) n = PerturbNormal(n, i.worldPos, uv, NormalMap.Sample(NormalSamp, uv).xyz);
     float3 orm = OrmMap.Sample(OrmSamp, uv).rgb;
-    float metallic = saturate(uParams.x * orm.b);
-    float roughness = clamp(uParams.y * orm.g, 0.03, 1.0);
+    float metallic = saturate(gParams.x * orm.b);
+    float roughness = clamp(gParams.y * orm.g, 0.03, 1.0);
 
     // 직접광: 방향광 (세기 1 = 예전 램버트 밝기가 되도록 PI 를 곱한다)
     float3 color = Shade(albedo, metallic, roughness, n, v, -uLightDir.xyz, uLightColor.rgb * PI) * ShadowFactor(i.worldPos, n);

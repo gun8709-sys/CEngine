@@ -34,6 +34,10 @@ struct RenderStats
     uint32_t triangles = 0;
     uint32_t particles = 0;
     uint32_t pointLights = 0;
+    uint32_t objects = 0;        // 그릴 후보 (메시·모델)
+    uint32_t culled = 0;         // 절두체 밖이라 건너뛴 것
+    uint32_t shadowCulled = 0;   // 그림자 범위 밖이라 건너뛴 것
+    uint32_t lodSwitches = 0;    // LOD 1 이상으로 그린 모델
 };
 
 // 월드를 그린다 (UE 씬 렌더러 대응). 패스 구성:
@@ -71,7 +75,7 @@ private:
     SDL_GPUGraphicsPipeline* CreatePipeline(const char* vs, const char* fs, uint32_t vsUniforms, uint32_t fsSamplers, uint32_t fsUniforms,
                                             const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim, SDL_GPUTextureFormat colorFormat,
                                             bool hasColor, bool depthTest, bool depthWrite, int blend /*0 없음 1 알파 2 더하기*/,
-                                            bool depthBias = false, bool hasDepthTarget = true);
+                                            bool depthBias = false, bool hasDepthTarget = true, uint32_t vsStorageBuffers = 0);
     void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
     GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
     void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
@@ -107,6 +111,11 @@ private:
     SDL_GPUGraphicsPipeline* m_particleAdd = nullptr;
     SDL_GPUGraphicsPipeline* m_bloomDown = nullptr;     // 블룸 (HDR, 깊이 없음)
     SDL_GPUGraphicsPipeline* m_bloomUp = nullptr;
+    SDL_GPUGraphicsPipeline* m_meshInst = nullptr;      // 기본 도형 인스턴싱 (HDR)
+    SDL_GPUGraphicsPipeline* m_shadowInst = nullptr;    // 기본 도형 인스턴싱 그림자
+    SDL_GPUBuffer*           m_instanceBuffer = nullptr; // 인스턴스 데이터 (정점 스토리지 버퍼)
+    SDL_GPUTransferBuffer*   m_instanceTransfer = nullptr;
+    uint32_t                 m_instanceCapacity = 0;
 
     // 정적 버퍼
     SDL_GPUBuffer*           m_meshBuffer = nullptr;
@@ -146,6 +155,7 @@ private:
     SDL_GPUTexture*          m_flatNormal = nullptr;
     SDL_GPUSampler*          m_linearRepeat = nullptr; // 머티리얼 텍스처 (밉맵·이방성)
     RenderStats              m_stats;
+    size_t                   m_lastPrimCount = 0;
 };
 
 } // namespace ce

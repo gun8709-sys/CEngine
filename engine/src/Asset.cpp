@@ -153,6 +153,13 @@ void MeshAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) con
         subs.push_back({ { "name", s.name }, { "start", s.indexStart }, { "count", s.indexCount }, { "color", detail::ColorToJson(s.color) }, { "material", s.material } });
     j["submeshes"] = subs;
     j["inverseBindCount"] = inverseBind.size();
+    json lodArr = json::array();
+    for (const Lod& l : lods) {
+        json ranges = json::array();
+        for (const SubMesh& s : l.submeshes) ranges.push_back({ s.indexStart, s.indexCount });
+        lodArr.push_back({ { "screen", l.screenSize }, { "ranges", ranges } });
+    }
+    j["lods"] = lodArr;
     jsonData = j.dump(1);
     AppendBlob(blob, vertices);
     AppendBlob(blob, indices);
@@ -176,6 +183,21 @@ bool MeshAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_
         detail::JsonToFloats(s["color"], sm.color.Data(), 4);
         submeshes.push_back(sm);
     }
+    lods.clear();
+    if (j.contains("lods"))
+        for (const json& lj : j["lods"]) {
+            Lod l;
+            l.screenSize = lj.value("screen", 0.0f);
+            size_t si = 0;
+            for (const json& r : lj["ranges"]) {
+                SubMesh s = si < submeshes.size() ? submeshes[si] : SubMesh{};
+                s.indexStart = r[0].get<uint32_t>();
+                s.indexCount = r[1].get<uint32_t>();
+                l.submeshes.push_back(s);
+                ++si;
+            }
+            lods.push_back(std::move(l));
+        }
     const uint8_t* p = blob;
     const uint8_t* end = blob + blobSize;
     return ReadBlob(p, end, vertices, j.value("vertexCount", size_t(0))) && ReadBlob(p, end, indices, j.value("indexCount", size_t(0))) &&
