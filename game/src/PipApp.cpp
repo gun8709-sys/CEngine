@@ -390,6 +390,13 @@ bool PipApp::Init(int argc, char** argv)
         if (i + 1 < argc && SDL_strcmp(argv[i], "--frames") == 0) m_maxFrames = SDL_strtoull(argv[i + 1], nullptr, 10);
         if (SDL_strcmp(argv[i], "--pip-buttons-left") == 0) m_buttonsLeft = true;
         if (SDL_strcmp(argv[i], "--pip-orbit") == 0) m_orbit = true;
+        if (i + 1 < argc && SDL_strcmp(argv[i], "--pip-size") == 0) { // 처음 창 크기 (논리 px, 예: 640x400)
+            int w = 0, h = 0;
+            if (SDL_sscanf(argv[i + 1], "%dx%d", &w, &h) == 2 && w > 0 && h > 0) {
+                m_initialW = static_cast<float>(w);
+                m_initialH = static_cast<float>(h);
+            }
+        }
         if (SDL_strcmp(argv[i], "--record") == 0) {
             startRecording = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') m_recordOptions.path = argv[++i];
@@ -426,7 +433,9 @@ bool PipApp::Init(int argc, char** argv)
     const float scale = dpi > 0.0f ? dpi : 1.0f;
     m_dpiScale = scale;
     const int initialSize = static_cast<int>(std::lround(kDefaultSize * scale));
-    m_window = SDL_CreateWindow("CustomEngine PIP", initialSize, initialSize,
+    const int initialW = m_initialW > 0.0f ? static_cast<int>(std::lround(m_initialW * scale)) : initialSize;
+    const int initialH = m_initialH > 0.0f ? static_cast<int>(std::lround(m_initialH * scale)) : initialSize;
+    m_window = SDL_CreateWindow("CustomEngine PIP", initialW, initialH,
                                 SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!m_window) {
         CE_LOG_ERROR("SDL_CreateWindow 실패: %s", SDL_GetError());
@@ -449,7 +458,10 @@ bool PipApp::Init(int argc, char** argv)
     // 일반 PIP 처럼 작업 영역 오른쪽 아래에 둔다
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(m_window, &pw, &ph);
-    if (pw <= 0 || ph <= 0) pw = ph = initialSize;
+    if (pw <= 0 || ph <= 0) {
+        pw = initialW;
+        ph = initialH;
+    }
     SDL_Rect usable{};
     SDL_GetDisplayUsableBounds(display, &usable);
     const int margin = static_cast<int>(24 * scale);
@@ -590,6 +602,11 @@ void PipApp::ReleaseTargets()
 
 SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
 {
+    // 게임 키보드 입력: PIP 창에 키보드 포커스가 있을 때만 (마우스는 창 이동·크기·UI 클릭 몫이라 넘기지 않는다)
+    if (m_window && (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) &&
+        e.window.windowID == SDL_GetWindowID(m_window))
+        Input::SetEnabled(e.type == SDL_EVENT_WINDOW_FOCUS_GAINED);
+    if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && Input::IsEnabled()) Input::ProcessEvent(e);
     switch (e.type) {
     case SDL_EVENT_QUIT:
         return SDL_APP_SUCCESS;
@@ -913,6 +930,7 @@ SDL_AppResult PipApp::Tick()
     // 게임 로직 진행 (PIP 창은 마우스를 창 이동·크기 조절에 쓰므로 게임 입력은 꺼 둔다)
     if (shown) UpdateUIPointer();
     m_world.Tick(dt);
+    Input::EndFrame(); // 이번 프레임 눌림 순간 초기화
     Audio::Update();
 
     if (m_orbit || !m_world.GetActiveCamera(m_camera)) {

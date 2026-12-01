@@ -63,12 +63,16 @@ public:
     void DrawGizmos(DebugLines& lines, bool selected) const override;
 };
 
+enum class CameraProjection : int { Perspective = 0, Orthographic = 1 };
+
 // 게임 카메라. 플레이 시 primary 인 것 중 첫 번째(없으면 아무거나 첫 번째)로 화면을 그린다
 class CameraComponent : public Component
 {
     CE_CLASS(CameraComponent, Component)
 public:
+    CameraProjection projection = CameraProjection::Perspective;
     float fovDeg = 60.0f;
+    float orthoSize = 5.0f; // 직교: 화면 세로 절반의 월드 크기(m)
     float nearClip = 0.05f;
     float farClip = 1000.0f;
     bool  primary = true;

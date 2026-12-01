@@ -40,6 +40,7 @@ struct RenderStats
     uint32_t culled = 0;         // 절두체 밖이라 건너뛴 것
     uint32_t shadowCulled = 0;   // 그림자 범위 밖이라 건너뛴 것
     uint32_t lodSwitches = 0;    // LOD 1 이상으로 그린 모델
+    uint32_t sprites = 0;        // 2D 스프라이트
 };
 
 // 월드를 그린다 (UE 씬 렌더러 대응). 패스 구성:
@@ -82,6 +83,7 @@ private:
     GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
     void PruneExpiredCaches();
     void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
+    void BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
     bool EnsureHdrTarget(uint32_t width, uint32_t height);
     void RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold);
     SDL_GPUTexture* GetTexture(const AssetRef& ref, SDL_GPUTexture* fallback);
@@ -120,6 +122,22 @@ private:
     SDL_GPUGraphicsPipeline* m_bloomUp = nullptr;
     SDL_GPUGraphicsPipeline* m_meshInst = nullptr;      // 기본 도형 인스턴싱 (HDR)
     SDL_GPUGraphicsPipeline* m_shadowInst = nullptr;    // 기본 도형 인스턴싱 그림자
+    // 2D 스프라이트 (HDR, 조명 없음). 텍스처·합성·필터가 같은 연속 구간을 한 번에 그린다
+    SDL_GPUGraphicsPipeline* m_spriteAlpha = nullptr;
+    SDL_GPUGraphicsPipeline* m_spriteAdd = nullptr;
+    SDL_GPUBuffer*           m_spriteBuffer = nullptr;
+    SDL_GPUTransferBuffer*   m_spriteTransfer = nullptr;
+    uint32_t                 m_spriteCapacity = 0;
+    struct SpriteBatch
+    {
+        SDL_GPUTexture* texture;
+        SDL_GPUSampler* sampler;
+        bool            additive;
+        uint32_t        first, count; // 정점
+    };
+    std::vector<SpriteBatch> m_spriteBatches;
+    SDL_GPUSampler*          m_pointClamp = nullptr;  // 픽셀 아트 스프라이트
+    SDL_GPUSampler*          m_pointRepeat = nullptr; // 픽셀 아트 타일 반복 스프라이트
     SDL_GPUBuffer*           m_instanceBuffer = nullptr; // 인스턴스 데이터 (정점 스토리지 버퍼)
     SDL_GPUTransferBuffer*   m_instanceTransfer = nullptr;
     uint32_t                 m_instanceCapacity = 0;

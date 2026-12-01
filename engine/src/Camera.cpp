@@ -62,10 +62,20 @@ Mat4 Camera::ViewMatrix() const
 
 Mat4 Camera::ProjMatrix(float aspect) const
 {
-    const float t = 1.0f / std::tan(fovY * 0.5f);
     const float a = aspect > 0.0f ? aspect : 1.0f;
     Mat4 p;
     std::memset(p.m, 0, sizeof(p.m));
+    if (orthographic) {
+        // 직교: 시야 -Z, 깊이 near→0, far→1
+        const float h = std::max(orthoHalfHeight, 1e-4f);
+        p.m[0] = 1.0f / (h * a);
+        p.m[5] = 1.0f / h;
+        p.m[10] = 1.0f / (nearZ - farZ);
+        p.m[14] = nearZ / (nearZ - farZ);
+        p.m[15] = 1.0f;
+        return p;
+    }
+    const float t = 1.0f / std::tan(fovY * 0.5f);
     p.m[0] = t / a;
     p.m[5] = t;
     p.m[10] = farZ / (nearZ - farZ);

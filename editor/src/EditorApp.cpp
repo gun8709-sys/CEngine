@@ -438,16 +438,30 @@ void EditorApp::DrawDockSpace()
 
 // ─── 뷰포트 보조 ────────────────────────────────────────────────────────────
 
+namespace {
+// 오브젝트가 그리는 것의 로컬 경계 (메시·모델·스프라이트 등). 없으면 false
+bool DrawableLocalBounds(const GameObject& o, Vec3& mn, Vec3& mx)
+{
+    if (auto* mr = o.GetComponent<MeshRenderer>()) {
+        mr->LocalBounds(mn, mx);
+        return true;
+    }
+    if (auto* md = o.GetComponent<ModelRenderer>(); md && md->mesh.IsSet()) {
+        md->LocalBounds(mn, mx);
+        return true;
+    }
+    for (const auto& c : o.Components())
+        if (c->GetLocalBounds(mn, mx)) return true;
+    return false;
+}
+} // namespace
+
 void EditorApp::FocusSelected()
 {
     GameObject* o = m_ctx.Selected();
     if (!o) return;
     Vec3 mn, mx;
-    MeshRenderer* mr = o->GetComponent<MeshRenderer>();
-    ModelRenderer* md = o->GetComponent<ModelRenderer>();
-    if (mr || (md && md->mesh.IsSet())) {
-        if (mr) mr->LocalBounds(mn, mx);
-        else md->LocalBounds(mn, mx);
+    if (DrawableLocalBounds(*o, mn, mx)) {
         const Mat4 m = o->WorldMatrix();
         Vec3 wmn{ 1e30f, 1e30f, 1e30f }, wmx{ -1e30f, -1e30f, -1e30f };
         for (int i = 0; i < 8; ++i) {
@@ -469,6 +483,7 @@ void EditorApp::BuildEditorLines()
     if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) return; // 게임 화면에는 에디터 보조선 없음
     World& world = m_ctx.ActiveWorld();
     const uint64_t selId = m_ctx.SelectedId();
+    if (m_viewportClient.Is2D() && m_ctx.showGrid) m_viewportClient.Draw2DGrid(m_lines);
     if (m_ctx.showGizmoIcons) {
         world.ForEach([&](GameObject& o) {
             if (!o.active) return false;
@@ -481,13 +496,8 @@ void EditorApp::BuildEditorLines()
     // 선택 외곽선 (항상 위에, UE 주황색)
     if (GameObject* sel = m_ctx.Selected()) {
         const Color orange{ 1.0f, 0.6f, 0.1f, 1.0f };
-        if (auto* mr = sel->GetComponent<MeshRenderer>()) {
-            Vec3 mn, mx;
-            mr->LocalBounds(mn, mx);
-            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true);
-        } else if (auto* md = sel->GetComponent<ModelRenderer>(); md && md->mesh.IsSet()) {
-            Vec3 mn, mx;
-            md->LocalBounds(mn, mx);
+        Vec3 mn, mx;
+        if (DrawableLocalBounds(*sel, mn, mx)) {
             m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true);
         } else {
             const Vec3 p = sel->WorldPosition();
@@ -498,10 +508,8 @@ void EditorApp::BuildEditorLines()
         std::function<void(const GameObject&)> drawChildren = [&](const GameObject& g) {
             for (const auto& ch : g.Children()) {
                 if (!ch->active) continue;
-                if (auto* mr = ch->GetComponent<MeshRenderer>()) {
-                    Vec3 mn, mx;
-                    mr->LocalBounds(mn, mx);
-                    m_lines.Box(ch->WorldMatrix(), mn, mx, childCol, true);
+                if (Vec3 cmn, cmx; DrawableLocalBounds(*ch, cmn, cmx)) {
+                    m_lines.Box(ch->WorldMatrix(), cmn, cmx, childCol, true);
                 }
                 drawChildren(*ch);
             }
@@ -557,7 +565,7 @@ SDL_AppResult EditorApp::Tick()
         if (m_recorder.IsRecording() && m_recordTarget == EditorContext::RecordTarget::Viewport && m_viewport.Texture()) {
             if (SDL_GPUCommandBuffer* rc = SDL_AcquireGPUCommandBuffer(m_gpu.Device())) {
                 RenderOptions ro;
-                ro.drawGrid = m_ctx.showGrid && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
+                ro.drawGrid = m_ctx.showGrid && !m_viewportClient.Is2D() && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
                 m_viewport.Render(rc, m_ctx.ActiveWorld(), m_frame.camera, ro);
                 SDL_SubmitGPUCommandBuffer(rc);
                 m_recorder.Capture(m_viewport.Texture(), m_viewport.Width(), m_viewport.Height(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
@@ -609,7 +617,7 @@ SDL_AppResult EditorApp::Tick()
     if (m_frame.visible) {
         BuildEditorLines();
         RenderOptions ro;
-        ro.drawGrid = m_ctx.showGrid && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
+        ro.drawGrid = m_ctx.showGrid && !m_viewportClient.Is2D() && !(m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera);
         ro.lines = &m_lines;
         if (!m_ctx.IsPlayingInEditor())
             if (GameObject* sel = m_ctx.Selected()) ro.uiHighlightId = sel->Id(); // UI 요소면 영역 외곽선
@@ -711,7 +719,14 @@ bool EditorApp::EnsureEditorCapture(uint32_t w, uint32_t h)
     ti.height = h;
     ti.layer_count_or_depth = 1;
     ti.num_levels = 1;
+    // 매 프레임 지우는 색과 같게 (다르면 D3D12 가 느린 클리어 경고를 낸다)
+    ti.props = SDL_CreateProperties();
+    SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_R_FLOAT, 0.08f);
+    SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_G_FLOAT, 0.08f);
+    SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_B_FLOAT, 0.08f);
+    SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_A_FLOAT, 1.0f);
     m_editorCapture = SDL_CreateGPUTexture(m_gpu.Device(), &ti);
+    SDL_DestroyProperties(ti.props);
     m_editorCaptureW = m_editorCapture ? w : 0;
     m_editorCaptureH = m_editorCapture ? h : 0;
     return m_editorCapture != nullptr;

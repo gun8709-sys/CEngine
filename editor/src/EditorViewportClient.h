@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include "ce/Camera.h"
+#include "ce/DebugDraw.h"
 
 namespace ce::editor {
 
@@ -32,6 +33,15 @@ public:
     void Focus(const Vec3& center, float radius);
 
     EditorCamera& Camera() { return m_camera; }
+
+    // ─── 2D 보기 (XY 평면을 -Z 방향 직교 투영으로) ───
+    //   오른쪽·가운데 끌기: 화면 이동 / 휠: 마우스 위치 기준 확대·축소 / F: 선택으로 초점
+    void Set2D(bool on);
+    bool Is2D() const { return m_2d; }
+    // 뷰포트 이미지 영역 (ImGui 화면 좌표). 2D 이동·확대 계산용
+    void SetViewportRect(float x, float y, float w, float h) { m_vpX = x; m_vpY = y; m_vpW = w; m_vpH = h; }
+    // 2D 보기 격자 (보이는 범위만, 확대 정도에 맞춘 간격) + X·Y 축
+    void Draw2DGrid(DebugLines& lines) const;
     const EditorCamera& Camera() const { return m_camera; }
 
 private:
@@ -47,6 +57,12 @@ private:
     float        m_speed = 5.0f;   // m/s
     Vec3         m_pivot{ 0, 0, 0 }; // 궤도 회전 중심
     float        m_pivotDist = 10.0f;
+    // 2D 보기
+    bool         m_2d = false;
+    bool         m_pan2D = false;
+    EditorCamera m_saved3D;           // 2D 로 바꾸기 전 3D 시점 (돌아올 때 복원)
+    float        m_vpX = 0, m_vpY = 0, m_vpW = 1, m_vpH = 1;
+    void         Tick2D(bool hovered);
     // 초점 이동 애니메이션
     bool         m_focusAnim = false;
     Vec3         m_focusFrom, m_focusTo;

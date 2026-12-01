@@ -39,7 +39,8 @@ struct PlaySettings
 enum class GizmoOp : int { Translate, Rotate, Scale };
 
 // 새로 만들 오브젝트 종류 ("게임 오브젝트" 메뉴, Hierarchy + 버튼)
-enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player, UICanvas, UIPanel, UIText, UIButton, UIProgressBar };
+enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player, Sprite, Player2D, Camera2D, Ground2D,
+                        UICanvas, UIPanel, UIText, UIButton, UIProgressBar }; // UI 는 맨 뒤 (UICanvas 이상 = UI)
 
 // 에디터 상태 한곳 모음 (UE UEditorEngine 의 월드·선택·트랜잭션·PIE 부분 대응).
 // 패널들은 이 객체만 보고 그린다.
@@ -132,6 +133,7 @@ public:
     float   snapRotate = 15.0f;
     float   snapScale = 0.1f;
     bool    showGrid = true;
+    bool    view2D = false;     // 뷰포트 2D 보기 (XY 평면 직교). 직교 주 카메라가 있는 씬을 열면 자동으로 켠다
     bool    showGizmoIcons = true;
     bool    focusRequested = false; // 선택 오브젝트로 카메라 이동 (F, 더블클릭)
     bool    capturePieOnStart = true; // PIE 시작 즉시 게임이 마우스를 잡는다 (UE 기본 동작)

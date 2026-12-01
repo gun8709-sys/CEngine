@@ -327,12 +327,13 @@ const std::vector<Tool>& Tools()
         { "object_get", "오브젝트의 모든 속성(트랜스폼)과 컴포넌트 속성", R"({"id":{"type":"string","description":"오브젝트 ID(16진수) 또는 이름"}})",
           [](ToolCtx& t, const json& a) { return ObjectFull(*FindObject(t.ctx, a)); } },
         // ── 오브젝트 편집 ──
-        { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player|ui_canvas|ui_panel|ui_text|ui_button|ui_progress (UI 요소는 캔버스가 없으면 자동 생성)",
+        { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player|sprite|player2d|camera2d|ground2d|ui_canvas|ui_panel|ui_text|ui_button|ui_progress (UI 요소는 캔버스가 없으면 자동 생성)",
           R"({"kind":{"type":"string"},"name":{"type":"string"},"parent":{"type":"string"},"position":{"type":"array","items":{"type":"number"}}})",
           [](ToolCtx& t, const json& a) {
               static const std::map<std::string, CreateKind> kinds = { { "empty", CreateKind::Empty }, { "cube", CreateKind::Cube },
                   { "sphere", CreateKind::Sphere }, { "plane", CreateKind::Plane }, { "cylinder", CreateKind::Cylinder },
                   { "light", CreateKind::Light }, { "camera", CreateKind::Camera }, { "player", CreateKind::Player },
+                  { "sprite", CreateKind::Sprite }, { "player2d", CreateKind::Player2D }, { "camera2d", CreateKind::Camera2D }, { "ground2d", CreateKind::Ground2D },
                   { "ui_canvas", CreateKind::UICanvas }, { "ui_panel", CreateKind::UIPanel }, { "ui_text", CreateKind::UIText },
                   { "ui_button", CreateKind::UIButton }, { "ui_progress", CreateKind::UIProgressBar } };
               auto it = kinds.find(a.value("kind", "empty"));
@@ -460,7 +461,7 @@ const std::vector<Tool>& Tools()
                                       { "skeleton", e.skeleton } });
               return out;
           } },
-        { "asset_import", "파일 가져오기 (FBX → 메시·스켈레톤·애니메이션, WAV → 사운드). 같은 뼈 이름 구조의 스켈레톤은 자동 공유",
+        { "asset_import", "파일 가져오기 (FBX → 메시·스켈레톤·애니메이션, WAV → 사운드, PNG·JPG → 텍스처(2D 스프라이트)). 같은 뼈 이름 구조의 스켈레톤은 자동 공유",
           R"({"paths":{"type":"array","items":{"type":"string"}}})",
           [](ToolCtx& t, const json& a) {
               std::vector<std::string> paths = a.value("paths", std::vector<std::string>());

@@ -5,12 +5,14 @@
 #include "AssetWidgets.h"
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
+#include "ce/Sprite2D.h"
 #include "ce/Log.h"
 
 #include "imgui.h"
 #include "ImGuizmo.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -51,6 +53,11 @@ void PickBounds(const GameObject& o, Vec3& mn, Vec3& mx, bool& localSpace)
         localSpace = true;
         return;
     }
+    for (const auto& c : o.Components()) // 스프라이트 등 그 밖의 그리는 컴포넌트
+        if (c->enabled && c->GetLocalBounds(mn, mx)) {
+            localSpace = true;
+            return;
+        }
     localSpace = false;
     const Vec3 p = o.WorldPosition();
     if (auto* fpc = o.GetComponent<FirstPersonController>()) {
@@ -73,6 +80,7 @@ GameObject* Pick(World& world, const Camera& cam, float aspect, float u, float v
 
     GameObject* best = nullptr;
     float bestT = 1e30f;
+    int bestPrio = INT_MIN;
     world.ForEach([&](GameObject& o) {
         if (!o.active) return false;
         Vec3 mn, mx;
@@ -88,8 +96,12 @@ GameObject* Pick(World& world, const Camera& cam, float aspect, float u, float v
             hit = RayAabb(nearP, dir, mn, mx, t);
             t += 0.01f; // 같은 거리면 메시 우선
         }
-        if (hit && t < bestT) {
+        // 같은 평면의 2D 스프라이트끼리는 위에 그려지는 것(그리기 순서 큰 것, 같으면 계층 뒤쪽)을 고른다
+        const auto* spr = o.GetComponent<SpriteRenderer>();
+        const int prio = spr ? spr->sortingOrder : INT_MIN;
+        if (hit && (t < bestT - 1e-4f || (std::fabs(t - bestT) <= 1e-4f && prio >= bestPrio))) {
             bestT = t;
+            bestPrio = prio;
             best = &o;
         }
         return true;
@@ -142,14 +154,17 @@ void DrawToolbar(EditorContext& ctx)
         ImGui::EndPopup();
     }
     ImGui::SameLine();
+    if (ToolButton("2D", ctx.view2D, "2D 보기: XY 평면을 정면 직교로 (우클릭·가운데 끌기 이동, 휠 확대)")) ctx.view2D = !ctx.view2D;
+    ImGui::SameLine();
     if (ToolButton("격자", ctx.showGrid, "바닥 격자 표시")) ctx.showGrid = !ctx.showGrid;
     ImGui::SameLine();
     if (ToolButton("아이콘", ctx.showGizmoIcons, "빛·카메라·충돌체 등 보조선 표시")) ctx.showGizmoIcons = !ctx.showGizmoIcons;
+    const float toolsEnd = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x; // 왼쪽 도구 끝 (플레이 컨트롤이 겹치지 않게)
 
     // 가운데: 플레이 컨트롤
     const float playWidth = 330.0f * ImGui::GetStyle().FontScaleDpi;
     const float center = (ImGui::GetWindowContentRegionMax().x - playWidth) * 0.5f;
-    ImGui::SameLine(std::max(center, ImGui::GetCursorPosX() + 16.0f));
+    ImGui::SameLine(std::max(center, toolsEnd + 16.0f));
     DrawPlayControls(ctx);
     ImGui::PopStyleVar();
 }
@@ -298,7 +313,8 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     World& world = ctx.ActiveWorld();
     frame.usingGameCamera = pie && world.GetActiveCamera(frame.camera);
     if (!frame.usingGameCamera) frame.camera = client.Camera();
-    ctx.spawnPoint = ComputeSpawnPoint(client.Camera());
+    client.Set2D(ctx.view2D);
+    ctx.spawnPoint = client.Is2D() ? Vec3{ client.Camera().pos[0], client.Camera().pos[1], 0.0f } : ComputeSpawnPoint(client.Camera());
 
     if (!frame.renderer->Texture() || avail.x <= 0 || avail.y <= 0) {
         ImGui::End();
@@ -307,6 +323,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(frame.renderer->Texture())), avail);
     const bool hovered = ImGui::IsItemHovered();
+    client.SetViewportRect(origin.x, origin.y, avail.x, avail.y);
     // 콘텐츠 브라우저에서 애셋을 끌어다 놓으면 마우스 아래 바닥에 배치
     {
         std::string dropGuid;
@@ -317,7 +334,8 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
             const Vec3 n0 = inv.TransformPoint({ x, y, 0.0f }), n1 = inv.TransformPoint({ x, y, 1.0f });
             const Vec3 d = Normalize(n1 - n0);
             Vec3 at = n0 + d * 8.0f;
-            if (d.y < -1e-3f) at = n0 + d * (-n0.y / d.y);
+            if (frame.camera.orthographic && std::fabs(d.z) > 1e-3f) at = n0 + d * (-n0.z / d.z); // 2D: z=0 평면
+            else if (d.y < -1e-3f) at = n0 + d * (-n0.y / d.y);
             const AssetManager::Entry* de = AssetManager::Find(dropGuid);
             if (de && de->type == AssetType::Material) {
                 // 머티리얼은 마우스 아래 오브젝트에 지정 (UE 처럼)
@@ -344,7 +362,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     bool gizmoHot = false;
     // 게임 카메라 화면(PIE)에는 기즈모를 띄우지 않는다 — 편집은 Hierarchy/Details 로
     if (sel && !frame.usingGameCamera && !(pie && ctx.IsPieMouseCaptured()) && !client.IsBusy()) {
-        ImGuizmo::SetOrthographic(false);
+        ImGuizmo::SetOrthographic(frame.camera.orthographic);
         ImGuizmo::SetDrawlist(dl);
         ImGuizmo::SetRect(origin.x, origin.y, avail.x, avail.y);
         const Mat4 view = frame.camera.ViewMatrix();
@@ -433,7 +451,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     // --- 오버레이 ---
     const float line = ImGui::GetTextLineHeightWithSpacing();
     char info[160];
-    SDL_snprintf(info, sizeof(info), "%s | %s | %ux%u%s", pie ? (frame.usingGameCamera ? "게임 카메라" : "에디터 카메라 (씬에 카메라 없음)") : "원근",
+    SDL_snprintf(info, sizeof(info), "%s | %s | %ux%u%s", pie ? (frame.usingGameCamera ? "게임 카메라" : "에디터 카메라 (씬에 카메라 없음)") : (client.Is2D() ? "2D 직교" : "원근"),
                  frame.backendName, frame.renderer->Width(), frame.renderer->Height(), ctx.IsPaused() ? " | 일시정지" : "");
     dl->AddText(ImVec2(origin.x + 8, origin.y + 6), IM_COL32(230, 230, 230, 200), info);
     if (pie) {
@@ -447,8 +465,12 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
         dl->AddText(p, IM_COL32(255, 200, 120, 255), hint);
     } else {
         char help[200];
-        SDL_snprintf(help, sizeof(help), "우클릭+WASD 비행 · 휠 앞뒤 · 가운데 끌기 팬 · Alt+왼쪽 궤도 · F 초점 | 속도 %.1f m/s",
-                     static_cast<double>(client.Speed()));
+        if (client.Is2D())
+            SDL_snprintf(help, sizeof(help), "우클릭·가운데 끌기 이동 · 휠 확대/축소 · F 초점 | 보이는 높이 %.1f m",
+                         static_cast<double>(client.Camera().orthoHalfHeight * 2.0f));
+        else
+            SDL_snprintf(help, sizeof(help), "우클릭+WASD 비행 · 휠 앞뒤 · 가운데 끌기 팬 · Alt+왼쪽 궤도 · F 초점 | 속도 %.1f m/s",
+                         static_cast<double>(client.Speed()));
         dl->AddText(ImVec2(origin.x + 8, origin.y + avail.y - line - 4), IM_COL32(220, 220, 220, 150), help);
     }
     ImGui::End();

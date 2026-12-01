@@ -49,6 +49,9 @@ FirstPersonController(WASD·마우스·점프, 충돌), Rotator, Oscillator.
 
 PIE 단축키: Alt+P 시작, Esc 정지, Shift+F1 마우스 놓기, Pause 일시정지. Details 의 "값을 에디터에 유지" 로 플레이 중 값을 반영.
 
+## 2D
+XY 평면 + 직교 카메라로 2D 게임 — 스프라이트·시트 애니메이션·플랫포머 이동·카메라 따라가기·에디터 2D 보기. 자세한 내용은 [2D.md](2D.md).
+
 ## 게임 UI
 화면 위 2D UI — 캔버스·영역·이미지·텍스트(한글)·버튼·진행 막대·자동 배치. 자세한 내용은 [UI.md](UI.md).
 

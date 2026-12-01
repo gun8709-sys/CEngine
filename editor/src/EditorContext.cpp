@@ -1,5 +1,6 @@
 #include "EditorContext.h"
 #include "ce/Components.h"
+#include "ce/Sprite2D.h"
 #include "ce/DemoScene.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
@@ -169,6 +170,9 @@ bool EditorContext::OpenScene(const std::string& path)
     m_editorWorld = std::move(w);
     ++m_worldGeneration;
     m_scenePath = path;
+    // 직교 주 카메라가 있는 씬(2D)이면 뷰포트를 2D 보기로, 아니면 3D 로
+    Camera probe;
+    view2D = m_editorWorld->GetActiveCamera(probe) && probe.orthographic;
     m_selectedId = 0;
     m_dirty = false;
     ClearHistory();
@@ -416,6 +420,7 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
     World& w = ActiveWorld();
     BeginChange();
     const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player",
+                            "Sprite", "Player2D", "Camera2D", "Ground2D",
                             "Canvas", "Panel", "Text", "Button", "Progress Bar" };
     const bool isUI = kind >= CreateKind::UICanvas;
     // UI 요소는 캔버스 아래에 둔다: 부모 쪽에 캔버스가 없으면 캔버스를 먼저 만든다 (Unity 와 같은 동작)
@@ -472,6 +477,32 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
         GameObject* cam = w.CreateGameObject("Main Camera", o);
         cam->position = { 0, 1.7f, 0 };
         cam->AddComponent<CameraComponent>();
+        break;
+    }
+    case CreateKind::Sprite: o->AddComponent<SpriteRenderer>(); break;
+    case CreateKind::Player2D: { // 2D 플랫포머 캐릭터: 스프라이트 + 이동 (발 아래 기준점). 시트를 쓰면 SpriteAnimator 를 붙인다
+        auto* sr = o->AddComponent<SpriteRenderer>();
+        sr->pivot = { 0.5f, 0.0f };
+        sr->size = { 0.8f, 1.0f };
+        sr->color = { 0.35f, 0.75f, 1.0f, 1.0f };
+        o->AddComponent<PlatformerController2D>();
+        break;
+    }
+    case CreateKind::Camera2D: { // 직교 카메라 (XY 평면을 -Z 방향으로 본다)
+        auto* cam = o->AddComponent<CameraComponent>();
+        cam->projection = CameraProjection::Orthographic;
+        cam->orthoSize = 6.0f;
+        o->AddComponent<CameraFollow2D>()->target = "Player2D";
+        o->position.z = 10.0f;
+        o->rotation = { 0, 0, 0 };
+        break;
+    }
+    case CreateKind::Ground2D: { // 발판: 타일 반복 스프라이트 + 같은 크기 상자 충돌체 (텍스처를 넣으면 늘지 않고 반복)
+        auto* sr = o->AddComponent<SpriteRenderer>();
+        sr->color = { 0.45f, 0.36f, 0.28f, 1.0f };
+        sr->size = { 8.0f, 1.0f };
+        sr->tiled = true;
+        o->AddComponent<BoxCollider>()->size = { 8.0f, 1.0f, 1.0f };
         break;
     }
     case CreateKind::UICanvas: o->AddComponent<UICanvas>(); break;
@@ -613,7 +644,8 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     const AssetManager::Entry* e = AssetManager::Find(guid);
     if (!e) return nullptr;
     World& w = ActiveWorld();
-    if (e->type != AssetType::Mesh && e->type != AssetType::Effect && e->type != AssetType::Sound && e->type != AssetType::Ensemble)
+    if (e->type != AssetType::Mesh && e->type != AssetType::Effect && e->type != AssetType::Sound && e->type != AssetType::Ensemble &&
+        e->type != AssetType::Texture)
         return nullptr;
     BeginChange();
     GameObject* o = w.CreateGameObject(e->name);
@@ -647,6 +679,11 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     case AssetType::Ensemble: {
         auto* ep = o->AddComponent<EnsemblePlayer>();
         ep->ensemble.guid = guid;
+        break;
+    }
+    case AssetType::Texture: { // 텍스처 → 2D 스프라이트
+        auto* sr = o->AddComponent<SpriteRenderer>();
+        sr->texture.guid = guid;
         break;
     }
     default: break;

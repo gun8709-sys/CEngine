@@ -3,6 +3,7 @@
 #include "ce/Components.h"
 #include "ce/Ensemble.h"
 #include "ce/MediaComponents.h"
+#include "ce/Sprite2D.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -59,6 +60,8 @@ bool SubtreeMatches(const GameObject& o, const char* filter)
 const char* TypeLabel(const GameObject& o)
 {
     if (o.GetComponent<FirstPersonController>()) return "플레이어";
+    if (o.GetComponent<PlatformerController2D>()) return "2D 플레이어";
+    if (o.GetComponent<SpriteRenderer>()) return o.GetComponent<BoxCollider>() ? "2D 발판" : "스프라이트";
     if (o.GetComponent<EnsemblePlayer>()) return "앙상블";
     if (o.GetComponent<ModelRenderer>()) return o.GetComponent<Animator>() ? "캐릭터" : "모델";
     if (o.GetComponent<ParticleSystemComponent>()) return "이펙트";
@@ -214,6 +217,13 @@ void DrawCreateObjectMenuItems(EditorContext& ctx, GameObject* parent)
     if (ImGui::MenuItem("방향광")) ctx.CreateObject(CreateKind::Light, parent);
     if (ImGui::MenuItem("카메라")) ctx.CreateObject(CreateKind::Camera, parent);
     if (ImGui::MenuItem("1인칭 플레이어")) ctx.CreateObject(CreateKind::Player, parent);
+    if (ImGui::BeginMenu("2D")) {
+        if (ImGui::MenuItem("스프라이트")) ctx.CreateObject(CreateKind::Sprite, parent);
+        if (ImGui::MenuItem("2D 플레이어 (플랫포머)")) ctx.CreateObject(CreateKind::Player2D, parent);
+        if (ImGui::MenuItem("2D 카메라 (직교 + 따라가기)")) ctx.CreateObject(CreateKind::Camera2D, parent);
+        if (ImGui::MenuItem("발판 (스프라이트 + 충돌체)")) ctx.CreateObject(CreateKind::Ground2D, parent);
+        ImGui::EndMenu();
+    }
     ImGui::Separator();
     if (ImGui::BeginMenu("UI")) {
         if (ImGui::MenuItem("캔버스")) ctx.CreateObject(CreateKind::UICanvas, parent);

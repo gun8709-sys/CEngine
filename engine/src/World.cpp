@@ -346,6 +346,11 @@ CE_IMPLEMENT_CLASS(WorldSettings, "월드 설정")
     type.Property(&WorldSettings::exposure, "exposure", "노출").Range(0.01f, 16.0f).Speed(0.01f).Category("포스트 프로세스");
     type.Property(&WorldSettings::bloomIntensity, "bloomIntensity", "블룸 세기").Range(0.0f, 5.0f).Speed(0.01f).Category("포스트 프로세스");
     type.Property(&WorldSettings::bloomThreshold, "bloomThreshold", "블룸 임계값").Range(0.0f, 20.0f).Speed(0.01f).Category("포스트 프로세스");
+    type.EnumProperty(&WorldSettings::tonemapper, "tonemapper", "톤매핑",
+                      { { 0, "ACES", "ACES (3D)" }, { 1, "None", "없음 (2D·원본 색)" } })
+        .Category("포스트 프로세스");
+    type.Property(&WorldSettings::solidBackground, "solidBackground", "단색 배경").Tooltip("하늘 대신 단색으로 채운다 (2D)").Category("배경");
+    type.Property(&WorldSettings::backgroundColor, "backgroundColor", "배경색").Category("배경");
     type.Property(&WorldSettings::lodEnabled, "lodEnabled", "LOD 사용").Category("최적화");
     type.Property(&WorldSettings::lodDistanceScale, "lodDistanceScale", "LOD 거리 배율").Range(0.05f, 20.0f).Speed(0.01f).Category("최적화");
     type.Property(&WorldSettings::killZ, "killZ", "KillZ").Speed(0.5f).Tooltip("플레이어가 이 높이 아래로 떨어지면 시작 위치로").Category("게임");

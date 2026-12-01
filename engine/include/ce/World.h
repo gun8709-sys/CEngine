@@ -13,6 +13,8 @@
 namespace ce {
 
 // 월드 설정 (UE World Settings + 라이팅·포스트 프로세스 기본값). 리플렉션 → Details·직렬화·MCP 자동
+enum class Tonemapper : int { ACES = 0, None = 1 };
+
 class WorldSettings : public Object
 {
     CE_CLASS(WorldSettings, Object)
@@ -35,6 +37,10 @@ public:
     float exposure = 1.0f;
     float bloomIntensity = 0.3f;
     float bloomThreshold = 1.0f; // 이 밝기(선형 HDR)를 넘는 부분만 번진다
+    Tonemapper tonemapper = Tonemapper::ACES; // ACES(영화풍, 3D 기본) / 없음(색 그대로, 2D·UI 아트)
+    // 배경 (2D): 하늘 대신 단색으로 채운다
+    bool  solidBackground = false;
+    Color backgroundColor{ 0.12f, 0.13f, 0.17f, 1 };
     // 최적화
     bool  lodEnabled = true;
     float lodDistanceScale = 1.0f; // 클수록 더 멀리까지 고품질 LOD (UE LOD 거리 배율 대응)

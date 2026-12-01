@@ -43,7 +43,10 @@ CE_IMPLEMENT_CLASS(PointLight, "점광원")
 
 CE_IMPLEMENT_CLASS(CameraComponent, "카메라")
 {
+    type.EnumProperty(&CameraComponent::projection, "projection", "투영",
+                      { { 0, "Perspective", "원근 (3D)" }, { 1, "Orthographic", "직교 (2D)" } });
     type.Property(&CameraComponent::fovDeg, "fovDeg", "시야각(도)").Range(5.0f, 170.0f).Speed(0.2f);
+    type.Property(&CameraComponent::orthoSize, "orthoSize", "직교 크기(m)").Range(0.01f, 10000.0f).Speed(0.05f).Tooltip("직교 투영일 때 화면 세로 절반이 덮는 월드 크기");
     type.Property(&CameraComponent::nearClip, "nearClip", "근평면").Range(0.001f, 100.0f).Speed(0.001f);
     type.Property(&CameraComponent::farClip, "farClip", "원평면").Range(1.0f, 100000.0f).Speed(1.0f);
     type.Property(&CameraComponent::primary, "primary", "주 카메라").Tooltip("플레이 시 이 카메라로 화면을 그린다");
@@ -140,6 +143,8 @@ void CameraComponent::ApplyTo(Camera& cam) const
     cam.fovY = fovDeg * kDegToRad;
     cam.nearZ = nearClip;
     cam.farZ = farClip;
+    cam.orthographic = projection == CameraProjection::Orthographic;
+    cam.orthoHalfHeight = orthoSize;
 }
 
 void CameraComponent::DrawGizmos(DebugLines& lines, bool selected) const
@@ -162,6 +167,11 @@ void CameraComponent::DrawGizmos(DebugLines& lines, bool selected) const
     m.m[13] = c.pos[1];
     m.m[14] = c.pos[2];
     const Color col = selected ? Color{ 1.0f, 1.0f, 1.0f, 1 } : Color{ 0.75f, 0.75f, 0.8f, 1 };
+    if (c.orthographic) { // 직교: 16:9 화면이 덮는 영역 상자 (선택 시 원평면 쪽으로 조금 길게)
+        const float h = c.orthoHalfHeight, w = h * 16.0f / 9.0f;
+        lines.Box(m, { -w, -h, -(selected ? 3.0f : 0.6f) }, { w, h, -c.nearZ }, col);
+        return;
+    }
     lines.Frustum(m, c.fovY, 16.0f / 9.0f, 0.15f, selected ? 3.0f : 0.6f, col);
 }
 

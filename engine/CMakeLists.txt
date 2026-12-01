@@ -7,6 +7,7 @@ add_library(ce_engine STATIC
     src/GameObject.cpp
     src/World.cpp
     src/Components.cpp
+    src/Sprite2D.cpp
     src/DebugDraw.cpp
     src/Input.cpp
     src/Serialization.cpp
@@ -37,6 +38,7 @@ add_library(ce_engine STATIC
     include/ce/GameObject.h
     include/ce/World.h
     include/ce/Components.h
+    include/ce/Sprite2D.h
     include/ce/DebugDraw.h
     include/ce/Input.h
     include/ce/Serialization.h

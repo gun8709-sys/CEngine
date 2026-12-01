@@ -122,6 +122,7 @@ set(CE_ENGINE_SHADERS
     ${CMAKE_SOURCE_DIR}/shaders/skinned.vert.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/particle.vert.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/particle.frag.hlsl
+    ${CMAKE_SOURCE_DIR}/shaders/sprite.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/shadow.frag.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/fullscreen.vert.hlsl
     ${CMAKE_SOURCE_DIR}/shaders/sky.frag.hlsl

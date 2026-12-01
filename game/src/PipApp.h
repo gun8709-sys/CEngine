@@ -128,6 +128,7 @@ private:
     bool                   m_resizeLocked = false;
     bool                   m_hasSpawnCenter = false;
     int32_t                m_spawnCenter[2] = {};
+    float                  m_initialW = 0.0f, m_initialH = 0.0f; // --pip-size (논리 px). 0 이면 기본 정사각형
     uint32_t               m_resizeEdge = 0; // 0 이면 크기 조절 중 아님
     int32_t                m_resizeStartCursor[2] = {};
     int32_t                m_resizeStartRect[4] = {}; // left, top, right, bottom

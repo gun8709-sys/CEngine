@@ -13,6 +13,9 @@ struct Camera
     float fovY = 1.0472f; // 60도
     float nearZ = 0.05f;
     float farZ = 1000.0f;
+    // 직교 투영 (2D). orthoHalfHeight = 화면 세로 절반이 덮는 월드 크기(m) (Unity orthographicSize)
+    bool  orthographic = false;
+    float orthoHalfHeight = 5.0f;
 
     void LookAt(const float target[3]);
     void Forward(float out[3]) const;
