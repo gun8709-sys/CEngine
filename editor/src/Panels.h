@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "ce/AssetRef.h"
 #include "ce/Camera.h"
 
 namespace ce { class GameObject; class EnsembleAsset; class GpuContext; }
@@ -32,6 +33,7 @@ struct PanelVisibility
     bool outputLog = true;
     bool contentBrowser = true;
     bool tilePalette = true;
+    bool spriteEditor = true;
 };
 
 // Viewport 패널 입출력
@@ -75,7 +77,15 @@ void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bo
 
 // 타일 팔레트: 선택한 타일맵의 타일셋에서 타일·도구 고르기 (칠하기는 Viewport 가 한다)
 void DrawTilePalettePanel(bool* open, EditorContext& ctx, GpuContext& gpu);
-void ShutdownTilePalette(GpuContext& gpu);
+void ShutdownTilePalette(GpuContext& gpu); // 에디터 미리보기 텍스처도 함께 해제
+// 텍스처 애셋을 ImGui 로 보여 줄 GPU 텍스처 (sRGB 디코딩 없이 원본 색, 애셋이 바뀌면 다시 만든다)
+SDL_GPUTexture* EditorPreviewTexture(GpuContext& gpu, const AssetRef& ref, uint32_t* w = nullptr, uint32_t* h = nullptr);
+
+// 스프라이트 편집기: 텍스처를 슬라이스(이름 붙은 사각형)로 자르고 기준점·9-슬라이스 테두리를 정한다
+inline constexpr const char* kSpriteEditorWindow = "Sprite Editor";
+void DrawSpriteEditorPanel(bool* open, EditorContext& ctx, GpuContext& gpu);
+void OpenSpriteEditor(const std::string& textureGuid); // 다음 프레임에 창을 앞으로
+const std::string& SpriteEditorTexture();
 
 // 플레이 버튼 묶음 (Viewport 툴바와 메인 메뉴에서 공유)
 void DrawPlayControls(EditorContext& ctx);

@@ -57,6 +57,7 @@ struct PropertyInfo
     AssetType    assetType = AssetType::Unknown; // Asset 속성이 받는 애셋 종류
     bool         multiline = false;
     bool         hidden = false; // Details 에 표시하지 않음 (직렬화·MCP 는 그대로)
+    const char*  sliceSource = nullptr; // 문자열 속성: 같은 객체의 이 텍스처 속성의 슬라이스 이름 중에서 고른다 (Details 목록)
     std::function<void*(Object*)> access; // 객체 → 멤버 주소
 
     template <class T> T& Get(Object* o) const { return *static_cast<T*>(access(o)); }
@@ -69,6 +70,7 @@ struct PropertyInfo
     PropertyInfo& Tooltip(const char* t) { tooltip = t; return *this; }
     PropertyInfo& Accepts(AssetType t) { assetType = t; return *this; }
     PropertyInfo& Hidden() { hidden = true; return *this; }
+    PropertyInfo& SliceOf(const char* textureProperty) { sliceSource = textureProperty; return *this; }
     PropertyInfo& Multiline() { multiline = true; return *this; } // 문자열을 여러 줄 입력칸으로
 };
 

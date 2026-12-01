@@ -465,6 +465,70 @@ const std::vector<Tool>& Tools()
               }
               return json{ { "points", out }, { "rect", { r[0], r[1], r[2], r[3] } } };
           } },
+        // ── 스프라이트 슬라이스 (스프라이트 편집기) ──
+        { "texture_slice", "텍스처를 슬라이스로 자르기·편집 (스프라이트 편집기와 같은 데이터, 바로 저장). asset=GUID 또는 이름. mode: grid(cellWidth,cellHeight,padding,skipEmpty)|auto|single|clear|set(slices=[{name,rect:[x,y,w,h],pivot:[x,y],border:[l,b,r,t]}])|edit(index 또는 name 의 name·pivot·border 만 바꿈)",
+          R"({"asset":{"type":"string"},"mode":{"type":"string"},"cellWidth":{"type":"integer"},"cellHeight":{"type":"integer"},"padding":{"type":"integer"},"skipEmpty":{"type":"boolean"},"slices":{"type":"array"},"index":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"pivot":{"type":"array"},"border":{"type":"array"}})",
+          [](ToolCtx&, const json& a) {
+              const std::string key = a.value("asset", "");
+              std::string guid;
+              for (const AssetManager::Entry& e : AssetManager::Entries())
+                  if (e.type == AssetType::Texture && (e.guid == key || e.name == key)) guid = e.guid;
+              auto tex = AssetManager::Get<TextureAsset>(AssetRef{ guid });
+              if (!tex) Fail("텍스처 애셋을 찾을 수 없습니다: " + key);
+              const std::string mode = a.value("mode", "");
+              if (mode == "grid") tex->SliceGrid(a.value("cellWidth", 16), a.value("cellHeight", 16), 0, 0, a.value("padding", 0), a.value("padding", 0), a.value("skipEmpty", true));
+              else if (mode == "auto") tex->SliceAuto();
+              else if (mode == "single") tex->SliceSingle();
+              else if (mode == "clear") tex->slices.clear();
+              else if (mode == "set" || mode == "edit") {
+                  auto readSlice = [&](const json& e, SpriteSlice& s) {
+                      if (e.contains("name") && mode == "set") s.name = e["name"].get<std::string>();
+                      if (e.contains("newName")) s.name = e["newName"].get<std::string>();
+                      if (auto r = e.find("rect"); r != e.end() && r->is_array() && r->size() == 4) {
+                          s.x = (*r)[0]; s.y = (*r)[1]; s.w = (*r)[2]; s.h = (*r)[3];
+                      }
+                      if (auto p = e.find("pivot"); p != e.end() && p->is_array() && p->size() == 2) s.pivot = { (*p)[0].get<float>(), (*p)[1].get<float>() };
+                      if (auto b = e.find("border"); b != e.end() && b->is_array() && b->size() == 4) {
+                          s.borderL = (*b)[0]; s.borderB = (*b)[1]; s.borderR = (*b)[2]; s.borderT = (*b)[3];
+                      }
+                      s.x = std::clamp(s.x, 0, static_cast<int>(tex->width) - 1);
+                      s.y = std::clamp(s.y, 0, static_cast<int>(tex->height) - 1);
+                      s.w = std::clamp(s.w, 1, static_cast<int>(tex->width) - s.x);
+                      s.h = std::clamp(s.h, 1, static_cast<int>(tex->height) - s.y);
+                  };
+                  if (mode == "set") {
+                      tex->slices.clear();
+                      for (const json& e : a.value("slices", json::array())) {
+                          SpriteSlice s;
+                          readSlice(e, s);
+                          tex->slices.push_back(std::move(s));
+                      }
+                  } else {
+                      int idx = a.value("index", -1);
+                      if (a.contains("name")) idx = tex->FindSlice(a["name"].get<std::string>());
+                      if (idx < 0 || idx >= static_cast<int>(tex->slices.size())) Fail("슬라이스를 찾을 수 없습니다 (index 또는 name)");
+                      readSlice(a, tex->slices[static_cast<size_t>(idx)]);
+                  }
+              } else if (!mode.empty()) {
+                  Fail("mode 는 grid|auto|single|clear|set|edit");
+              }
+              if (!mode.empty() && !AssetManager::Save(*tex)) Fail("텍스처 저장 실패");
+              json arr = json::array();
+              for (const SpriteSlice& s : tex->slices)
+                  arr.push_back({ { "name", s.name }, { "rect", { s.x, s.y, s.w, s.h } }, { "pivot", { s.pivot.x, s.pivot.y } },
+                                  { "border", { s.borderL, s.borderB, s.borderR, s.borderT } } });
+              return json{ { "asset", tex->guid }, { "width", tex->width }, { "height", tex->height }, { "slices", arr } };
+          } },
+        { "sprite_editor_open", "스프라이트 편집기 창을 열어 텍스처를 보여 준다 (asset=GUID 또는 이름)", R"({"asset":{"type":"string"}})",
+          [](ToolCtx&, const json& a) {
+              const std::string key = a.value("asset", "");
+              for (const AssetManager::Entry& e : AssetManager::Entries())
+                  if (e.type == AssetType::Texture && (e.guid == key || e.name == key)) {
+                      OpenSpriteEditor(e.guid);
+                      return json{ { "asset", e.guid } };
+                  }
+              Fail("텍스처 애셋을 찾을 수 없습니다: " + key);
+          } },
         { "tile_tool", "에디터 타일 칠하기 도구 선택: tool=none|brush|erase|rect, tile=칠할 타일 번호", R"({"tool":{"type":"string"},"tile":{"type":"integer"}})",
           [](ToolCtx& t, const json& a) {
               const std::string tool = a.value("tool", "");

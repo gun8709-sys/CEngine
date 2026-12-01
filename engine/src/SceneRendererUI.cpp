@@ -129,11 +129,41 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
         if (const UIImage* img = o.GetComponent<UIImage>(); img && img->enabled) {
             SDL_GPUTexture* tex = m_white;
             float mode = 0;
+            const SpriteSlice* sl = nullptr;
+            std::shared_ptr<TextureAsset> ta;
             if (img->texture.IsSet()) {
                 tex = GetTexture(img->texture, m_white);
-                if (auto ta = AssetManager::Get<TextureAsset>(img->texture); ta && ta->srgb && tex != m_white) mode = 2;
+                ta = AssetManager::Get<TextureAsset>(img->texture);
+                if (ta && ta->srgb && tex != m_white) mode = 2;
+                if (ta && tex != m_white && !ta->slices.empty()) {
+                    const int si = img->sprite.empty() ? 0 : ta->FindSlice(img->sprite);
+                    if (si >= 0) sl = &ta->slices[static_cast<size_t>(si)];
+                }
             }
-            box(n, n.x0, n.y0, n.x1, n.y1, img->color, img->cornerRadius, tex, mode);
+            if (!sl) {
+                box(n, n.x0, n.y0, n.x1, n.y1, img->color, img->cornerRadius, tex, mode);
+            } else {
+                // 슬라이스 UV (UI 는 y 아래 방향 = 텍스처 v 방향과 같다)
+                const float W = static_cast<float>(ta->width), H = static_cast<float>(ta->height);
+                const float radius = img->cornerRadius * n.scale;
+                if (!img->sliced || !sl->HasBorder()) {
+                    quad(tex, n.x0, n.y0, n.x1, n.y1, sl->x / W, sl->y / H, (sl->x + sl->w) / W, (sl->y + sl->h) / H, img->color, radius, mode,
+                         n.x0, n.y0, n.x1, n.y1);
+                } else {
+                    const float k = std::max(img->borderScale, 0.0f) * n.scale;
+                    float bl = sl->borderL * k, br = sl->borderR * k, bt = sl->borderT * k, bb = sl->borderB * k;
+                    const float w = n.x1 - n.x0, h = n.y1 - n.y0;
+                    if (bl + br > w && bl + br > 0.0f) { const float s = w / (bl + br); bl *= s; br *= s; }
+                    if (bt + bb > h && bt + bb > 0.0f) { const float s = h / (bt + bb); bt *= s; bb *= s; }
+                    const float xs[4] = { n.x0, n.x0 + bl, n.x1 - br, n.x1 };
+                    const float ys[4] = { n.y0, n.y0 + bt, n.y1 - bb, n.y1 };
+                    const float us[4] = { sl->x / W, (sl->x + sl->borderL) / W, (sl->x + sl->w - sl->borderR) / W, (sl->x + sl->w) / W };
+                    const float vs[4] = { sl->y / H, (sl->y + sl->borderT) / H, (sl->y + sl->h - sl->borderB) / H, (sl->y + sl->h) / H };
+                    for (int j = 0; j < 3; ++j)
+                        for (int i = 0; i < 3; ++i)
+                            quad(tex, xs[i], ys[j], xs[i + 1], ys[j + 1], us[i], vs[j], us[i + 1], vs[j + 1], img->color, radius, mode, n.x0, n.y0, n.x1, n.y1);
+                }
+            }
         }
         if (const UIButton* b = o.GetComponent<UIButton>(); b && b->enabled) box(n, n.x0, n.y0, n.x1, n.y1, b->CurrentColor(), b->cornerRadius);
         if (const UIProgressBar* pb = o.GetComponent<UIProgressBar>(); pb && pb->enabled) {

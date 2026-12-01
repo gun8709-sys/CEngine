@@ -179,6 +179,17 @@ public:
 
 // ─── 텍스처 (RGBA8, GPU 업로드 시 밉맵 생성) ───────────────────────────────────
 
+// 스프라이트 슬라이스 (Unity Sprite Editor 의 한 칸): 텍스처 안의 사각형 하나 = 스프라이트 하나.
+// 좌표는 픽셀, 왼쪽 위 원점. border = 9-슬라이스 테두리(픽셀) — 늘여도 모서리·테두리는 그대로 두고 가운데만 늘인다
+struct SpriteSlice
+{
+    std::string name;
+    int  x = 0, y = 0, w = 0, h = 0;
+    Vec2 pivot{ 0.5f, 0.5f };          // 0,0 = 왼쪽 아래
+    int  borderL = 0, borderB = 0, borderR = 0, borderT = 0;
+    bool HasBorder() const { return borderL > 0 || borderB > 0 || borderR > 0 || borderT > 0; }
+};
+
 class TextureAsset : public Asset
 {
     CE_CLASS(TextureAsset, Asset)
@@ -192,7 +203,14 @@ public:
     uint32_t width = 0, height = 0;
     std::vector<uint8_t> pixels; // width*height*4
     uint32_t revision = 0;       // 내용이 바뀌면 증가 (렌더러 캐시 갱신)
-};
+    std::vector<SpriteSlice> slices; // 비어 있으면 텍스처 전체가 스프라이트 하나 (스프라이트 편집기에서 자른다)
+
+    int  FindSlice(const std::string& sliceName) const;
+    // 자르기 (기존 슬라이스는 지운다). 이름 = "<애셋 이름>_<번호>". 만든 개수
+    int  SliceGrid(int cellW, int cellH, int offsetX = 0, int offsetY = 0, int padX = 0, int padY = 0, bool skipEmpty = true);
+    int  SliceAuto(int minSize = 2, int alphaThreshold = 8); // 투명으로 떨어진 덩어리마다 하나 (위→아래, 왼→오른 순)
+    int  SliceSingle();                                      // 텍스처 전체 하나 (9-슬라이스 패널용)
+    bool IsRectEmpty(int x, int y, int w, int h, int alphaThreshold = 8) const;};
 
 // ─── 머티리얼 (메탈릭·러프니스 PBR) ──────────────────────────────────────────
 

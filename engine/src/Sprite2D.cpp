@@ -31,6 +31,9 @@ CE_IMPLEMENT_CLASS(SpriteRenderer, "스프라이트 렌더러")
     type.EnumProperty(&SpriteRenderer::blend, "blend", "합성", { { 0, "Alpha", "반투명" }, { 1, "Additive", "더하기 (빛)" } });
     type.EnumProperty(&SpriteRenderer::filter, "filter", "필터", { { 0, "Linear", "부드럽게" }, { 1, "Point", "픽셀 아트" } });
     type.Property(&SpriteRenderer::tiled, "tiled", "타일 반복").Tooltip("크기 직접 지정(size)이 원본보다 크면 늘이지 않고 반복한다 (시트가 아닐 때)");
+    type.Property(&SpriteRenderer::sprite, "sprite", "스프라이트(슬라이스)").SliceOf("texture").Tooltip("스프라이트 편집기에서 자른 이름. 비우면 칸 번호(frame)");
+    type.EnumProperty(&SpriteRenderer::drawMode, "drawMode", "그리기 방식", { { 0, "Simple", "그대로 늘이기" }, { 1, "Sliced", "9-슬라이스" } })
+        .Tooltip("9-슬라이스: 슬라이스 테두리(스프라이트 편집기)는 그대로 두고 가운데만 늘인다 — 크기 직접 지정(size)과 함께");
 }
 
 CE_IMPLEMENT_CLASS(SpriteAnimator, "스프라이트 애니메이터")
@@ -85,16 +88,33 @@ CE_IMPLEMENT_CLASS(CameraFollow2D, "2D 카메라 따라가기")
 
 // ─── SpriteRenderer ─────────────────────────────────────────────────────────
 
+int SpriteRenderer::FrameCount() const
+{
+    if (auto tex = AssetManager::Get<TextureAsset>(texture); tex && !tex->slices.empty()) return static_cast<int>(tex->slices.size());
+    return (columns > 0 ? columns : 1) * (rows > 0 ? rows : 1);
+}
+
 int SpriteRenderer::CurrentFrame() const
 {
-    const int f = m_animFrame >= 0 ? m_animFrame : frame;
+    int f = m_animFrame >= 0 ? m_animFrame : frame;
+    if (m_animFrame < 0 && !sprite.empty())
+        if (auto tex = AssetManager::Get<TextureAsset>(texture))
+            if (const int i = tex->FindSlice(sprite); i >= 0) f = i;
     return std::clamp(f, 0, FrameCount() - 1);
+}
+
+const SpriteSlice* SpriteRenderer::ActiveSlice() const
+{
+    auto tex = AssetManager::Get<TextureAsset>(texture);
+    if (!tex || tex->slices.empty()) return nullptr;
+    return &tex->slices[static_cast<size_t>(CurrentFrame())]; // 애셋은 캐시가 들고 있어 포인터가 유지된다
 }
 
 Vec2 SpriteRenderer::NativeSize() const
 {
     if (auto tex = AssetManager::Get<TextureAsset>(texture); tex && tex->width && tex->height) {
         const float ppu = std::max(pixelsPerUnit, 0.01f);
+        if (const SpriteSlice* s = ActiveSlice()) return { static_cast<float>(s->w) / ppu, static_cast<float>(s->h) / ppu };
         return { static_cast<float>(tex->width) / static_cast<float>(std::max(columns, 1)) / ppu,
                  static_cast<float>(tex->height) / static_cast<float>(std::max(rows, 1)) / ppu };
     }
@@ -104,8 +124,10 @@ Vec2 SpriteRenderer::NativeSize() const
 void SpriteRenderer::LocalRect(float& x0, float& y0, float& x1, float& y1) const
 {
     const Vec2 s = (size.x > 0.0f && size.y > 0.0f) ? size : NativeSize();
-    x0 = -pivot.x * s.x;
-    y0 = -pivot.y * s.y;
+    const SpriteSlice* sl = ActiveSlice();
+    const Vec2 pv = sl ? sl->pivot : pivot; // 슬라이스 기준점이 우선 (Unity 와 같음)
+    x0 = -pv.x * s.x;
+    y0 = -pv.y * s.y;
     x1 = x0 + s.x;
     y1 = y0 + s.y;
 }
@@ -118,6 +140,13 @@ void SpriteRenderer::FrameUV(float& u0, float& v0, float& u1, float& v1) const
         v0 = 0.0f;
         u1 = size.x / std::max(n.x, 1e-4f);
         v1 = size.y / std::max(n.y, 1e-4f);
+    } else if (const SpriteSlice* sl = ActiveSlice()) {
+        auto tex = AssetManager::Get<TextureAsset>(texture);
+        const float W = static_cast<float>(tex->width), H = static_cast<float>(tex->height);
+        u0 = static_cast<float>(sl->x) / W;
+        u1 = static_cast<float>(sl->x + sl->w) / W;
+        v0 = static_cast<float>(sl->y) / H;
+        v1 = static_cast<float>(sl->y + sl->h) / H;
     } else {
         const int cols = std::max(columns, 1), rws = std::max(rows, 1);
         const int f = CurrentFrame();
@@ -129,6 +158,50 @@ void SpriteRenderer::FrameUV(float& u0, float& v0, float& u1, float& v1) const
     }
     if (flipX) std::swap(u0, u1);
     if (flipY) std::swap(v0, v1);
+}
+
+int SpriteRenderer::BuildQuads(SpriteQuad out[9]) const
+{
+    float x0, y0, x1, y1, u0, v0, u1, v1;
+    LocalRect(x0, y0, x1, y1);
+    const SpriteSlice* sl = drawMode == SpriteDrawMode::Sliced ? ActiveSlice() : nullptr;
+    if (!sl || !sl->HasBorder() || IsTiling()) {
+        FrameUV(u0, v0, u1, v1); // 뒤집기 포함
+        out[0] = { x0, y0, x1, y1, u0, v0, u1, v1 };
+        return 1;
+    }
+    auto tex = AssetManager::Get<TextureAsset>(texture);
+    const float W = static_cast<float>(tex->width), H = static_cast<float>(tex->height);
+    const float ppu = std::max(pixelsPerUnit, 0.01f);
+    // 테두리 월드 크기 (픽셀 / ppu). 사각형보다 크면 비율대로 줄인다
+    float bl = static_cast<float>(sl->borderL) / ppu, br = static_cast<float>(sl->borderR) / ppu;
+    float bb = static_cast<float>(sl->borderB) / ppu, bt = static_cast<float>(sl->borderT) / ppu;
+    const float w = x1 - x0, h = y1 - y0;
+    if (bl + br > w && bl + br > 0.0f) { const float k = w / (bl + br); bl *= k; br *= k; }
+    if (bb + bt > h && bb + bt > 0.0f) { const float k = h / (bb + bt); bb *= k; bt *= k; }
+    const float xs[4] = { x0, x0 + bl, x1 - br, x1 };
+    const float ys[4] = { y0, y0 + bb, y1 - bt, y1 };
+    const float us[4] = { sl->x / W, (sl->x + sl->borderL) / W, (sl->x + sl->w - sl->borderR) / W, (sl->x + sl->w) / W };
+    // v 는 위가 0: 아래쪽 y0 ↔ 슬라이스 아래 (y+h)
+    const float vs[4] = { (sl->y + sl->h) / H, (sl->y + sl->h - sl->borderB) / H, (sl->y + sl->borderT) / H, sl->y / H };
+    int n = 0;
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            if (xs[i + 1] - xs[i] <= 0.0f || ys[j + 1] - ys[j] <= 0.0f) continue;
+            SpriteQuad q{ xs[i], ys[j], xs[i + 1], ys[j + 1], us[i], vs[j + 1], us[i + 1], vs[j] };
+            if (flipX) { // 사각형 가운데 기준으로 거울
+                const float a = x0 + x1 - q.x1, b = x0 + x1 - q.x0;
+                q.x0 = a; q.x1 = b;
+                std::swap(q.u0, q.u1);
+            }
+            if (flipY) {
+                const float a = y0 + y1 - q.y1, b = y0 + y1 - q.y0;
+                q.y0 = a; q.y1 = b;
+                std::swap(q.v0, q.v1);
+            }
+            out[n++] = q;
+        }
+    return n;
 }
 
 bool SpriteRenderer::GetLocalBounds(Vec3& mn, Vec3& mx) const

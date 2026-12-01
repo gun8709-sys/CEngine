@@ -685,6 +685,13 @@ void TextureAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) 
     detail::WriteProperties(*this, j);
     j["width"] = width;
     j["height"] = height;
+    if (!slices.empty()) {
+        json arr = json::array();
+        for (const SpriteSlice& s : slices)
+            arr.push_back({ { "name", s.name }, { "rect", { s.x, s.y, s.w, s.h } }, { "pivot", { s.pivot.x, s.pivot.y } },
+                            { "border", { s.borderL, s.borderB, s.borderR, s.borderT } } });
+        j["slices"] = std::move(arr);
+    }
     jsonData = j.dump();
     blob = pixels;
 }
@@ -700,8 +707,129 @@ bool TextureAsset::ReadData(const std::string& jsonData, const uint8_t* blob, si
     const size_t need = static_cast<size_t>(width) * height * 4;
     if (blobSize < need) return false;
     pixels.assign(blob, blob + need);
+    slices.clear();
+    if (auto it = j.find("slices"); it != j.end() && it->is_array())
+        for (const json& e : *it) {
+            if (!e.is_object()) continue;
+            SpriteSlice s;
+            s.name = e.value("name", std::string());
+            if (auto r = e.find("rect"); r != e.end() && r->is_array() && r->size() == 4 && (*r)[0].is_number_integer()) {
+                s.x = (*r)[0].get<int>(); s.y = (*r)[1].get<int>(); s.w = (*r)[2].get<int>(); s.h = (*r)[3].get<int>();
+            }
+            if (auto pv = e.find("pivot"); pv != e.end() && pv->is_array() && pv->size() == 2 && (*pv)[0].is_number())
+                s.pivot = { (*pv)[0].get<float>(), (*pv)[1].get<float>() };
+            if (auto b = e.find("border"); b != e.end() && b->is_array() && b->size() == 4 && (*b)[0].is_number_integer()) {
+                s.borderL = (*b)[0].get<int>(); s.borderB = (*b)[1].get<int>(); s.borderR = (*b)[2].get<int>(); s.borderT = (*b)[3].get<int>();
+            }
+            // 텍스처 밖으로 나가지 않게
+            s.x = std::clamp(s.x, 0, static_cast<int>(width));
+            s.y = std::clamp(s.y, 0, static_cast<int>(height));
+            s.w = std::clamp(s.w, 0, static_cast<int>(width) - s.x);
+            s.h = std::clamp(s.h, 0, static_cast<int>(height) - s.y);
+            if (s.w > 0 && s.h > 0) slices.push_back(std::move(s));
+        }
     ++revision;
     return true;
+}
+
+int TextureAsset::FindSlice(const std::string& sliceName) const
+{
+    for (size_t i = 0; i < slices.size(); ++i)
+        if (slices[i].name == sliceName) return static_cast<int>(i);
+    return -1;
+}
+
+bool TextureAsset::IsRectEmpty(int x, int y, int w, int h, int alphaThreshold) const
+{
+    for (int yy = std::max(y, 0); yy < std::min(y + h, static_cast<int>(height)); ++yy)
+        for (int xx = std::max(x, 0); xx < std::min(x + w, static_cast<int>(width)); ++xx)
+            if (pixels[(static_cast<size_t>(yy) * width + xx) * 4 + 3] > alphaThreshold) return false;
+    return true;
+}
+
+int TextureAsset::SliceGrid(int cellW, int cellH, int offsetX, int offsetY, int padX, int padY, bool skipEmpty)
+{
+    slices.clear();
+    if (cellW <= 0 || cellH <= 0 || !width || !height) return 0;
+    int n = 0;
+    for (int y = offsetY; y + cellH <= static_cast<int>(height); y += cellH + padY)
+        for (int x = offsetX; x + cellW <= static_cast<int>(width); x += cellW + padX) {
+            if (skipEmpty && IsRectEmpty(x, y, cellW, cellH)) continue;
+            SpriteSlice s;
+            s.name = name + "_" + std::to_string(n++);
+            s.x = x; s.y = y; s.w = cellW; s.h = cellH;
+            slices.push_back(std::move(s));
+        }
+    ++revision;
+    return n;
+}
+
+int TextureAsset::SliceAuto(int minSize, int alphaThreshold)
+{
+    slices.clear();
+    if (!width || !height) return 0;
+    const int W = static_cast<int>(width), H = static_cast<int>(height);
+    std::vector<uint8_t> seen(static_cast<size_t>(W) * H, 0);
+    std::vector<int> stack;
+    struct R { int x0, y0, x1, y1; };
+    std::vector<R> rects;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = static_cast<size_t>(y) * W + x;
+            if (seen[i] || pixels[i * 4 + 3] <= alphaThreshold) continue;
+            // 8방향으로 이어진 불투명 픽셀 덩어리
+            R r{ x, y, x, y };
+            stack.assign(1, static_cast<int>(i));
+            seen[i] = 1;
+            while (!stack.empty()) {
+                const int k = stack.back();
+                stack.pop_back();
+                const int kx = k % W, ky = k / W;
+                r = { std::min(r.x0, kx), std::min(r.y0, ky), std::max(r.x1, kx), std::max(r.y1, ky) };
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = kx + dx, ny = ky + dy;
+                        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                        const size_t ni = static_cast<size_t>(ny) * W + nx;
+                        if (seen[ni] || pixels[ni * 4 + 3] <= alphaThreshold) continue;
+                        seen[ni] = 1;
+                        stack.push_back(static_cast<int>(ni));
+                    }
+            }
+            if (r.x1 - r.x0 + 1 >= minSize && r.y1 - r.y0 + 1 >= minSize) rects.push_back(r);
+        }
+    // 줄 묶기: 위쪽 기준으로 정렬한 뒤 앞 덩어리와 높이가 겹치면 같은 줄 → 줄마다 왼→오른 (애니메이션 칸 순서)
+    std::sort(rects.begin(), rects.end(), [](const R& a, const R& b) { return a.y0 != b.y0 ? a.y0 < b.y0 : a.x0 < b.x0; });
+    for (size_t start = 0; start < rects.size();) {
+        size_t end = start + 1;
+        int rowBottom = rects[start].y1;
+        while (end < rects.size() && rects[end].y0 <= rowBottom) rowBottom = std::max(rowBottom, rects[end++].y1);
+        std::sort(rects.begin() + static_cast<std::ptrdiff_t>(start), rects.begin() + static_cast<std::ptrdiff_t>(end),
+                  [](const R& a, const R& b) { return a.x0 < b.x0; });
+        start = end;
+    }
+    int n = 0;
+    for (const R& r : rects) {
+        SpriteSlice s;
+        s.name = name + "_" + std::to_string(n++);
+        s.x = r.x0; s.y = r.y0; s.w = r.x1 - r.x0 + 1; s.h = r.y1 - r.y0 + 1;
+        slices.push_back(std::move(s));
+    }
+    ++revision;
+    return n;
+}
+
+int TextureAsset::SliceSingle()
+{
+    slices.clear();
+    if (!width || !height) return 0;
+    SpriteSlice s;
+    s.name = name;
+    s.w = static_cast<int>(width);
+    s.h = static_cast<int>(height);
+    slices.push_back(std::move(s));
+    ++revision;
+    return 1;
 }
 
 } // namespace ce

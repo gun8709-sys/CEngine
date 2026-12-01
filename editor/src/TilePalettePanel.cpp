@@ -17,7 +17,7 @@
 namespace ce::editor {
 
 namespace {
-// 타일셋 미리보기 텍스처 (sRGB 디코딩 없이 값 그대로 = 화면에 원본 색). 애셋 revision 이 바뀌면 다시 만든다
+// 에디터 미리보기 텍스처 (sRGB 디코딩 없이 값 그대로 = 화면에 원본 색). 애셋 revision 이 바뀌면 다시 만든다
 struct PreviewTex
 {
     SDL_GPUTexture* tex = nullptr;
@@ -40,6 +40,18 @@ const PreviewTex* GetPreview(GpuContext& gpu, const AssetRef& ref)
     return p.tex ? &p : nullptr;
 }
 
+} // namespace
+
+SDL_GPUTexture* EditorPreviewTexture(GpuContext& gpu, const AssetRef& ref, uint32_t* w, uint32_t* h)
+{
+    const PreviewTex* p = GetPreview(gpu, ref);
+    if (!p) return nullptr;
+    if (w) *w = p->w;
+    if (h) *h = p->h;
+    return p->tex;
+}
+
+namespace {
 bool ToolButton(const char* label, bool active, const char* tooltip)
 {
     if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));

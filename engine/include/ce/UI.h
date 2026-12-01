@@ -61,6 +61,9 @@ public:
     Color    color{ 1, 1, 1, 1 };
     AssetRef texture;              // 비우면 단색
     float    cornerRadius = 0.0f;  // 캔버스 단위
+    std::string sprite;            // 텍스처 슬라이스 이름 (비우면 텍스처 전체)
+    bool     sliced = false;       // 9-슬라이스: 슬라이스 테두리는 그대로, 가운데만 늘인다 (패널·버튼 틀)
+    float    borderScale = 1.0f;   // 테두리 픽셀 → 캔버스 단위 배율
     bool     raycastTarget = true; // 마우스를 가로막는다 (뒤의 게임 화면 클릭 방지)
 };
 

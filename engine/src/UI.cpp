@@ -38,6 +38,9 @@ CE_IMPLEMENT_CLASS(UIImage, "UI 이미지")
     type.Property(&UIImage::color, "color", "색상");
     type.Property(&UIImage::texture, "texture", "텍스처").Accepts(AssetType::Texture);
     type.Property(&UIImage::cornerRadius, "cornerRadius", "모서리 반경").Range(0.0f, 1000.0f).Speed(0.5f);
+    type.Property(&UIImage::sprite, "sprite", "스프라이트(슬라이스)").SliceOf("texture").Tooltip("스프라이트 편집기에서 자른 이름. 비우면 텍스처 전체");
+    type.Property(&UIImage::sliced, "sliced", "9-슬라이스").Tooltip("슬라이스 테두리는 그대로 두고 가운데만 늘인다 (패널·버튼 틀)");
+    type.Property(&UIImage::borderScale, "borderScale", "테두리 배율").Range(0.01f, 100.0f).Speed(0.05f).Tooltip("테두리 1픽셀 = 캔버스 몇 단위");
     type.Property(&UIImage::raycastTarget, "raycastTarget", "마우스 가로막기");
 }
 

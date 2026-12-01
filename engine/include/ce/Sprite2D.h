@@ -14,6 +14,16 @@ namespace ce {
 
 enum class SpriteBlend : int { Alpha = 0, Additive = 1 };
 enum class SpriteFilter : int { Linear = 0, Point = 1 }; // Point = 픽셀 아트 (번짐 없음)
+enum class SpriteDrawMode : int { Simple = 0, Sliced = 1 }; // Sliced = 9-슬라이스 (슬라이스 테두리는 그대로, 가운데만 늘임)
+
+struct SpriteSlice;
+
+// 화면에 그릴 사각형 하나 (로컬 m, UV 는 텍스처 v=0 이 위). 9-슬라이스면 최대 9개
+struct SpriteQuad
+{
+    float x0, y0, x1, y1;
+    float u0, v0, u1, v1; // (x0,y0) 쪽이 (u0,v1)
+};
 
 // 텍스처 한 장(또는 격자로 나눈 스프라이트 시트의 한 칸)을 사각형으로 그린다 (Unity SpriteRenderer).
 // 크기 = 칸 픽셀 크기 / pixelsPerUnit (m). size 를 0 보다 크게 주면 그 크기로 늘인다. 조명은 받지 않는다
@@ -35,10 +45,17 @@ public:
     SpriteBlend  blend = SpriteBlend::Alpha;
     SpriteFilter filter = SpriteFilter::Linear;
     bool         tiled = false;             // size 가 원본보다 크면 늘이지 않고 반복 (발판·배경). 시트(여러 칸)에는 쓰지 않는다
+    std::string  sprite;                    // 텍스처 슬라이스 이름 (스프라이트 편집기에서 자른 것). 비우면 frame 번호
+    SpriteDrawMode drawMode = SpriteDrawMode::Simple;
+
+    // 텍스처에 슬라이스가 있으면 칸 = 슬라이스 (애니메이터 frame 번호도 슬라이스 순서). 없으면 columns x rows 격자
+    const SpriteSlice* ActiveSlice() const;
+    // 그릴 사각형들 (Simple 1개, Sliced 최대 9개, 뒤집기 반영). 개수
+    int  BuildQuads(SpriteQuad out[9]) const;
 
     // 실제로 그릴 칸 (애니메이터가 정한 칸이 있으면 그것)
     int  CurrentFrame() const;
-    int  FrameCount() const { return (columns > 0 ? columns : 1) * (rows > 0 ? rows : 1); }
+    int  FrameCount() const;
     // 애니메이터·미리보기가 쓰는 실행 중 칸 (저장되지 않는다). -1 이면 frame 사용
     void SetAnimFrame(int f) { m_animFrame = f; }
     // 로컬 사각형 (pivot 기준, 단위 m) 과 UV (텍스처 v=0 이 위)
@@ -46,7 +63,7 @@ public:
     void FrameUV(float& u0, float& v0, float& u1, float& v1) const;
     // 원본 한 칸 크기(m) — 텍스처 픽셀 / pixelsPerUnit (텍스처가 없으면 1x1)
     Vec2 NativeSize() const;
-    bool IsTiling() const { return tiled && FrameCount() == 1 && size.x > 0.0f && size.y > 0.0f; }
+    bool IsTiling() const { return tiled && !ActiveSlice() && FrameCount() == 1 && size.x > 0.0f && size.y > 0.0f; }
     bool GetLocalBounds(Vec3& mn, Vec3& mx) const override;
 
 private:

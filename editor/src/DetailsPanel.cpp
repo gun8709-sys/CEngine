@@ -152,6 +152,27 @@ bool DrawProperty(EditorContext& ctx, Object& obj, const PropertyInfo& p)
         });
         break;
     case PropertyType::String:
+        if (p.sliceSource) { // 텍스처 슬라이스 이름 고르기 (스프라이트 편집기에서 자른 것)
+            std::shared_ptr<TextureAsset> tex;
+            if (const PropertyInfo* tp = obj.GetType().FindProperty(p.sliceSource); tp && tp->type == PropertyType::Asset)
+                tex = AssetManager::Get<TextureAsset>(tp->Get<AssetRef>(&obj));
+            if (tex && !tex->slices.empty()) {
+                changed = Edit(ctx, p.Get<std::string>(&obj), [&](std::string& s) {
+                    bool ch = false;
+                    ImGui::SetNextItemWidth(-30);
+                    if (ImGui::BeginCombo("##p", s.empty() ? "(칸 번호 사용)" : s.c_str(), ImGuiComboFlags_HeightLarge)) {
+                        if (ImGui::Selectable("(칸 번호 사용)", s.empty())) { s.clear(); ch = true; }
+                        for (const SpriteSlice& sl : tex->slices)
+                            if (ImGui::Selectable(sl.name.c_str(), s == sl.name)) { s = sl.name; ch = true; }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("편집")) OpenSpriteEditor(tex->guid);
+                    return ch;
+                });
+                break;
+            }
+        }
         changed = Edit(ctx, p.Get<std::string>(&obj), [&](std::string& s) {
             return p.multiline ? ImGui::InputTextMultiline("##p", &s, ImVec2(-1, ImGui::GetTextLineHeight() * 4)) : ImGui::InputText("##p", &s);
         });

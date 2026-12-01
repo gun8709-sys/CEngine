@@ -578,7 +578,8 @@ void SceneRenderer::BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World
     size_t quads = 0;
     for (Item& it : items) { // 업로드는 패스 밖 (여기)
         it.tex = GetTexture(it.sr ? it.sr->texture : it.tm->tileset, m_white);
-        quads += it.sr ? 1 : static_cast<size_t>(it.tm->TileCount());
+        SpriteQuad tmp[9];
+        quads += it.sr ? static_cast<size_t>(it.sr->BuildQuads(tmp)) : static_cast<size_t>(it.tm->TileCount());
     }
 
     const uint32_t vcount = static_cast<uint32_t>(quads * 6);
@@ -617,25 +618,28 @@ void SceneRenderer::BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World
             continue;
         }
         const SpriteRenderer& sr = *it.sr;
-        float x0, y0, x1, y1, u0, v0, u1, v1;
-        sr.LocalRect(x0, y0, x1, y1);
-        sr.FrameUV(u0, v0, u1, v1);
-        const Vec3 q[4] = { it.m.TransformPoint({ x0, y0, 0 }), it.m.TransformPoint({ x1, y0, 0 }), it.m.TransformPoint({ x1, y1, 0 }),
-                            it.m.TransformPoint({ x0, y1, 0 }) };
-        const float uv[4][2] = { { u0, v1 }, { u1, v1 }, { u1, v0 }, { u0, v0 } };
+        SpriteQuad sq[9];
+        const int nq = sr.BuildQuads(sq); // 9-슬라이스면 최대 9개
         const bool add = sr.blend == SpriteBlend::Additive;
         const float cr = ToLinear(sr.color.r), cg = ToLinear(sr.color.g), cb = ToLinear(sr.color.b), ca = std::clamp(sr.color.a, 0.0f, 1.0f);
-        for (int i = 0; i < 6; ++i) {
-            const int k = idx[i];
-            dst[n + i] = { q[k].x, q[k].y, q[k].z, uv[k][0], uv[k][1], cr, cg, cb, ca };
+        const uint32_t first = n;
+        for (int s = 0; s < nq; ++s) {
+            const SpriteQuad& d = sq[s];
+            const Vec3 q[4] = { it.m.TransformPoint({ d.x0, d.y0, 0 }), it.m.TransformPoint({ d.x1, d.y0, 0 }), it.m.TransformPoint({ d.x1, d.y1, 0 }),
+                                it.m.TransformPoint({ d.x0, d.y1, 0 }) };
+            const float uv[4][2] = { { d.u0, d.v1 }, { d.u1, d.v1 }, { d.u1, d.v0 }, { d.u0, d.v0 } };
+            for (int i = 0; i < 6; ++i) {
+                const int k = idx[i];
+                dst[n + i] = { q[k].x, q[k].y, q[k].z, uv[k][0], uv[k][1], cr, cg, cb, ca };
+            }
+            n += 6;
         }
         SDL_GPUSampler* samp = sr.IsTiling() ? (sr.filter == SpriteFilter::Point ? m_pointRepeat : m_linearRepeat)
                                              : (sr.filter == SpriteFilter::Point ? m_pointClamp : m_linearClamp);
-        addBatch(it.tex, samp, add, n, 6);
-        n += 6;
+        addBatch(it.tex, samp, add, first, n - first);
     }
     UnmapAndUpload(m_gpu->Device(), cmd, m_spriteBuffer, m_spriteTransfer, n * static_cast<uint32_t>(sizeof(ParticleVertex)));
-    m_stats.sprites = n / 6;
+    m_stats.sprites = static_cast<uint32_t>(items.size());
 }
 
 SceneRenderer::GpuMesh* SceneRenderer::GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh)

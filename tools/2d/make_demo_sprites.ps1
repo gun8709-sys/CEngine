@@ -7,6 +7,8 @@ param([string]$OutDir = "$PSScriptRoot/../../content/source/2d")
 #   Crate.png  : 16x16 나무 상자 (물리 상자)
 #   Ball.png   : 16x16 공 (원 충돌체)
 #   Tiles.png  : 타일셋 16x16 칸 8x2 (땅·돌·벽돌·발판·얼음·장식)
+#   Items.png  : 아이템 아틀라스 64x32 (크기 제각각 8개 — 자동 자르기)
+#   Panel.png  : 9-슬라이스 패널 24x24 (테두리 6px)
 Add-Type -AssemblyName System.Drawing
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
@@ -169,4 +171,44 @@ TR 15 7 8 2 8 $plankD; TR 15 1 2 14 7 $plank; TR 15 1 8 14 1 $plankD; TR 15 3 4 
 foreach ($i in @(12, 13, 14, 15)) { $o = T $i; Outline $ts $o[0] 16 16 (C "#1D2A1A") }
 $ts.Save("$OutDir/Tiles.png", [System.Drawing.Imaging.ImageFormat]::Png)
 
-"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png, Tiles.png)"
+# ── 아이템 아틀라스 (64x32, 크기가 제각각인 그림을 빽빽하게 — 자동 자르기 시연) ──
+#  보석 · 열쇠 · 하트 · 별 · 물약 · 방패 (위 줄 3개, 아래 줄 3개)
+$it = New-Sheet 64 32
+$ln = C "#1B1F2A"
+function IR([int]$x, [int]$y, [int]$w, [int]$h, $col) { Rect $it $x $y $w $h $col }
+# 보석 (1,1) 12x13
+$g1 = C "#38D6C4"; $g2 = C "#1E9C9A"; $g3 = C "#B8FFF6"
+IR 3 1 8 2 $g1; IR 2 3 10 3 $g1; IR 3 6 8 3 $g2; IR 4 9 6 2 $g2; IR 5 11 4 2 $g2; IR 6 13 2 1 $g2; IR 4 3 3 2 $g3
+# 열쇠 (16,4) 15x7
+$k1 = C "#FFC83D"; $k2 = C "#C98A14"
+IR 16 4 6 6 $k1; IR 18 6 2 2 (C "#00000000"); IR 22 6 8 2 $k1; IR 27 8 2 2 $k2; IR 24 8 2 2 $k2; IR 16 9 6 1 $k2
+# 하트 (35,2) 12x11
+$h1 = C "#F0475A"; $h2 = C "#B5283C"
+IR 36 2 4 2 $h1; IR 42 2 4 2 $h1; IR 35 4 12 3 $h1; IR 36 7 10 2 $h1; IR 37 9 8 1 $h2; IR 38 10 6 1 $h2; IR 39 11 4 1 $h2; IR 40 12 2 1 $h2; IR 37 4 2 2 (C "#FFB3BD")
+# 별 (50,1) 13x13
+$s1 = C "#FFE14D"; $s2 = C "#E0A81E"
+IR 55 1 3 3 $s1; IR 50 4 13 3 $s1; IR 52 7 9 2 $s1; IR 52 9 3 3 $s2; IR 58 9 3 3 $s2; IR 51 12 3 2 $s2; IR 59 12 3 2 $s2; IR 55 7 3 3 $s1
+# 물약 (3,17) 10x14
+$p1 = C "#9B5CF0"; $p2 = C "#6A31B8"; $gl = C "#DCE6F2"
+IR 6 17 4 2 (C "#8A5A2B"); IR 7 19 2 3 $gl; IR 4 22 8 2 $gl; IR 3 24 10 6 $p1; IR 4 30 8 1 $p2; IR 3 27 10 3 $p2; IR 5 25 2 2 (C "#E2C8FF")
+# 방패 (20,17) 12x14
+$sh1 = C "#4F7FD9"; $sh2 = C "#2F4F96"; $shg = C "#FFC83D"
+IR 20 17 12 8 $sh1; IR 21 25 10 3 $sh1; IR 23 28 6 2 $sh2; IR 25 30 2 1 $sh2; IR 25 18 2 11 $shg; IR 21 21 10 2 $shg
+# 작은 검 (38,16) 6x16 · 반지 (50,22) 9x8
+IR 40 16 2 10 (C "#C9D3DE"); IR 41 16 1 10 (C "#FFFFFF"); IR 38 26 6 2 (C "#8A5A2B"); IR 40 28 2 3 (C "#5C3A1E"); IR 40 31 2 1 $k1
+IR 51 22 7 2 $k1; IR 50 24 2 4 $k1; IR 57 24 2 4 $k1; IR 51 28 7 2 $k2; IR 53 20 3 2 (C "#38D6C4")
+foreach ($ox in @(0)) { Outline $it 0 64 32 $ln }
+$it.Save("$OutDir/Items.png", [System.Drawing.Imaging.ImageFormat]::Png)
+
+# ── 9-슬라이스 패널 (24x24, 테두리 6px: 나무 틀 + 모서리 못, 가운데 양피지) ──
+$pn = New-Sheet 24 24
+$wd = C "#8A5428"; $wdL = C "#C48A4A"; $wdD = C "#5A3418"; $par = C "#F3E3B8"; $parD = C "#E2CC95"; $nail = C "#D9DEE6"
+Rect $pn 0 0 24 24 $wd
+Rect $pn 1 1 22 1 $wdL; Rect $pn 1 1 1 22 $wdL; Rect $pn 1 22 22 1 $wdD; Rect $pn 22 1 1 22 $wdD
+Rect $pn 0 0 24 1 $wdD; Rect $pn 0 23 24 1 $wdD; Rect $pn 0 0 1 24 $wdD; Rect $pn 23 0 1 24 $wdD
+Rect $pn 6 6 12 12 $par; Rect $pn 6 6 12 1 $parD; Rect $pn 6 6 1 12 $parD
+Rect $pn 5 5 14 1 $wdD; Rect $pn 5 18 14 1 $wdD; Rect $pn 5 5 1 14 $wdD; Rect $pn 18 5 1 14 $wdD
+foreach ($pt in @(@(2, 2), @(20, 2), @(2, 20), @(20, 20))) { Rect $pn $pt[0] $pt[1] 2 2 $nail; Rect $pn ($pt[0] + 1) ($pt[1] + 1) 1 1 (C "#8E96A3") }
+$pn.Save("$OutDir/Panel.png", [System.Drawing.Imaging.ImageFormat]::Png)
+
+"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png, Tiles.png, Items.png, Panel.png)"

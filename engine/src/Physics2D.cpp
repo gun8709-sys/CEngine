@@ -37,7 +37,7 @@ void FitTriggerCircle(Object* added)
     if (auto* sr = c->Owner()->GetComponent<SpriteRenderer>()) {
         float x0, y0, x1, y1;
         sr->LocalRect(x0, y0, x1, y1);
-        c->radius = std::max(std::min(x1 - x0, y1 - y0) * 0.45f, 0.05f);
+        c->radius = std::max(std::max(x1 - x0, y1 - y0) * 0.4f, 0.05f); // 긴 변 기준 (칼처럼 가는 그림도 닿기 쉽게)
         c->offset = { (x0 + x1) * 0.5f, (y0 + y1) * 0.5f };
     }
 }
