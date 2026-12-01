@@ -44,6 +44,7 @@ using SOCKET = int;
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cinttypes>
 #include <filesystem>
 #include <functional>
@@ -452,7 +453,12 @@ const std::vector<Tool>& Tools()
               if (a.contains("rect") && a["rect"].is_object()) {
                   const json& r = a["rect"];
                   const int x0 = r.value("x0", 0), y0 = r.value("y0", 0), x1 = r.value("x1", 0), y1 = r.value("y1", 0);
-                  if (static_cast<long long>(std::abs(x1 - x0) + 1) * (std::abs(y1 - y0) + 1) > 1000000) Fail("사각형이 너무 큽니다 (최대 100만 칸)");
+                  // 좌표 범위를 먼저 막아 차이 계산·FillRect 루프의 정수 넘침을 없앤다
+                  constexpr int kMaxCoord = 1000000;
+                  for (int v : { x0, y0, x1, y1 })
+                      if (v < -kMaxCoord || v > kMaxCoord) Fail("rect 좌표는 ±1000000 이내여야 합니다");
+                  const long long w = std::llabs(static_cast<long long>(x1) - x0) + 1, h = std::llabs(static_cast<long long>(y1) - y0) + 1;
+                  if (w * h > 1000000) Fail("사각형이 너무 큽니다 (최대 100만 칸)");
                   changed += tm->FillRect(x0, y0, x1, y1, r.value("tile", 0));
               }
               t.ctx.MarkDirty();
@@ -496,7 +502,15 @@ const std::vector<Tool>& Tools()
               if (!tex) Fail("텍스처 애셋을 찾을 수 없습니다: " + key);
               const std::string mode = a.value("mode", "");
               const std::string before = tex->UndoState();
-              if (mode == "grid") tex->SliceGrid(a.value("cellWidth", 16), a.value("cellHeight", 16), 0, 0, a.value("padding", 0), a.value("padding", 0), a.value("skipEmpty", true));
+              if (mode == "grid") {
+                  // 증가량(cell+padding)이 0 이하이거나 넘치면 SliceGrid 가 끝나지 않는다 → 범위를 먼저 막는다
+                  const int cw = a.value("cellWidth", 16), ch = a.value("cellHeight", 16), pad = a.value("padding", 0);
+                  const int maxSide = static_cast<int>(std::max(tex->width, tex->height));
+                  if (cw < 1 || ch < 1 || cw > static_cast<int>(tex->width) || ch > static_cast<int>(tex->height))
+                      Fail("cellWidth/cellHeight 는 1 이상, 텍스처 크기 이하여야 합니다");
+                  if (pad < 0 || pad > maxSide) Fail("padding 은 0 이상, 텍스처 크기 이하여야 합니다");
+                  tex->SliceGrid(cw, ch, 0, 0, pad, pad, a.value("skipEmpty", true));
+              }
               else if (mode == "auto") tex->SliceAuto();
               else if (mode == "single") tex->SliceSingle();
               else if (mode == "clear") tex->slices.clear();
@@ -720,6 +734,7 @@ const std::vector<Tool>& Tools()
               const std::string before = asset->UndoState();
               detail::ReadProperties(*asset, a.value("properties", json::object()));
               if (auto* s = asset->Cast<SoundAsset>()) s->decoded = false;
+              if (auto* tx = asset->Cast<TextureAsset>()) ++tx->revision; // Details 와 같게 GPU 텍스처 갱신
               if (!AssetManager::Save(*asset)) Fail("저장 실패");
               t.ctx.RecordAssetChange(asset->guid, "애셋 속성: " + asset->name, before, true);
               json j;
@@ -1029,7 +1044,7 @@ json HandleRpcImpl(EditorApp& app, EditorContext& ctx, const json& req, const js
             ToolCtx tc{ app, ctx };
             try {
                 json r = t.run(tc, args);
-                json content = json::array({ { { "type", "text" }, { "text", r.dump(1) } } });
+                json content = json::array({ { { "type", "text" }, { "text", r.dump(1, ' ', false, json::error_handler_t::replace) } } });
                 for (auto& c : tc.extraContent) content.push_back(c);
                 CE_LOG_INFO("[MCP] %s", name.c_str());
                 return result({ { "content", content }, { "isError", false } });

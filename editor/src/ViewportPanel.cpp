@@ -179,10 +179,17 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
     static bool s_erase = false;
     static int  s_lastX = 0, s_lastY = 0, s_startX = 0, s_startY = 0;
     static uint64_t s_historyGen = 0;
+    static uint64_t s_ownerId = 0;
+    static int      s_lastFrame = -1;
     if (s_historyGen != ctx.HistoryGeneration()) { // 끌기 도중 실행 취소 → 끌기 끝
         s_historyGen = ctx.HistoryGeneration();
         s_stroke = false;
     }
+    // 지난 프레임에 불리지 않았거나(칠하던 타일맵이 지워짐·선택 해제) 다른 타일맵이면 끌기 끝 — 옛 시작점으로 칠하지 않게
+    const int frame = ImGui::GetFrameCount();
+    if (s_lastFrame != frame - 1 || s_ownerId != tm.Owner()->Id()) s_stroke = false;
+    s_lastFrame = frame;
+    s_ownerId = tm.Owner()->Id();
     const Mat4 world = tm.Owner()->WorldMatrix();
     const Mat4 viewProj = cam.ViewProjMatrix(aspect);
     const ImGuiIO& io = ImGui::GetIO();

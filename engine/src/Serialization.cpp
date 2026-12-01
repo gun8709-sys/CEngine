@@ -289,7 +289,7 @@ std::string WorldToString(const World& world, bool pretty)
     json objs = json::array();
     for (const auto& r : world.Roots()) objs.push_back(ObjectToJson(*r));
     j["objects"] = std::move(objs);
-    return j.dump(pretty ? 2 : -1);
+    return j.dump(pretty ? 2 : -1, ' ', false, json::error_handler_t::replace);
 }
 
 bool WorldFromString(World& world, const std::string& text, std::string* error)
@@ -352,7 +352,7 @@ std::string ObjectsToString(const std::vector<const GameObject*>& objects)
     json arr = json::array();
     for (const GameObject* o : objects) arr.push_back(ObjectToJson(*o));
     j["objects"] = std::move(arr);
-    return j.dump();
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 std::vector<GameObject*> ObjectsFromString(World& world, const std::string& text, GameObject* parent, bool newIds)

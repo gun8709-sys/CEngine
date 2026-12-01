@@ -41,6 +41,8 @@ public:
 private:
     void BindDefaultInputs();
     bool CreateTrayIcon();
+    void ReleaseTrayHooks(); // CreateTrayIcon 이 건 트레이 창 가로채기·크래시 필터 해제
+    void StripRecordArgs();  // 처음 PIP 를 연 뒤 m_pipArgs 에서 --record 를 뺀다
     void Wake();           // 이벤트 대기 중인 메인 루프를 깨워 다음 Tick 을 돌린다 (트레이 메뉴 콜백용)
     bool PipVisible() const;
     void UpdateIdleWait(); // PIP 가 안 보이면 SDL_HINT_MAIN_CALLBACK_RATE=waitevent, 보이면 매 프레임

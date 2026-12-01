@@ -39,13 +39,19 @@ GameObject* World::CreateWithId(uint64_t id, const std::string& objName, GameObj
     obj->m_parent = parent;
     GameObject* raw = obj.get();
     SiblingsOf(parent).push_back(std::move(obj));
-    if (m_playing && beginPlay) BeginPlayObject(*raw); // 플레이 중 생성(스폰)
+    if (m_playing && beginPlay) {
+        // 플레이 중 생성(스폰). BeginPlay 안에서 자기 자신을 지워도 반환 전까지는 해제되지 않게 미룬다
+        DeferScope defer(*this);
+        BeginPlayObject(*raw);
+    }
     return raw;
 }
 
 void World::BeginPlaySpawned(GameObject& root)
 {
-    if (m_playing && root.m_world == this) BeginPlayObject(root);
+    if (!m_playing || root.m_world != this) return;
+    DeferScope defer(*this); // 순회 중 해제 방지 (Tick 밖에서 불려도 안전)
+    BeginPlayObject(root);
 }
 
 std::vector<std::unique_ptr<GameObject>>& World::SiblingsOf(GameObject* parent)
@@ -185,6 +191,9 @@ void World::DestroyPendingObjects()
         // EndPlay 중 예약된 SetParent 도 지워질 오브젝트를 가리키면 뺀다 (해제 뒤 ApplyPendingReparents 접근 방지)
         const auto dying = [&](GameObject* p) { return p && (p == obj || p->IsDescendantOf(obj)); };
         std::erase_if(m_pendingReparent, [&](const PendingReparent& r) { return dying(r.obj) || dying(r.parent); });
+        // 컴포넌트 구성과 상관없이 이 서브트리의 2D 몸체를 모두 없앤다
+        // (조인트 상대로만 쓰인 빈 오브젝트·충돌체가 꺼진 오브젝트의 몸체가 남아 해제된 오브젝트를 가리키지 않게)
+        m_physics2D->ForgetSubtree(*obj);
         Detach(obj);
     }
 }
@@ -314,6 +323,11 @@ void World::EndPlay()
     m_flushing = false;
     m_playing = false;
     FlushDestroyed(); // 예약분 정리 (플레이가 끝났으니 EndPlay 를 다시 부르지 않고 제거만)
+    // 같은 월드로 다시 BeginPlay 할 수 있게 시작 표시를 지운다
+    ForEach([](GameObject& o) {
+        o.m_begunPlay = false;
+        return true;
+    });
     m_physics2D->Stop();
     m_events.Reset();
     m_effects.Clear();

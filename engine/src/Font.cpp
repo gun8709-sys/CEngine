@@ -72,13 +72,18 @@ void Font::ResetAtlas()
     ++m_generation;
 }
 
-static float EmScale(const stbtt_fontinfo& info, int px) { return stbtt_ScaleForMappingEmToPixels(&info, static_cast<float>(px)); }
+// 글리프 비트맵 최대 크기 — 줄 높이·어센트·커닝도 같은 크기로 계산해야 글자 간격이 맞는다
+static constexpr int kMaxGlyphPx = 512;
+static float EmScale(const stbtt_fontinfo& info, int px)
+{
+    return stbtt_ScaleForMappingEmToPixels(&info, static_cast<float>(std::min(px, kMaxGlyphPx)));
+}
 
-float Font::Ascent(int px) const { return IsLoaded() ? m_impl->ascent * EmScale(m_impl->info, px) : px * 0.8f; }
+float Font::Ascent(int px) const { return IsLoaded() ? m_impl->ascent * EmScale(m_impl->info, px) : std::min(px, kMaxGlyphPx) * 0.8f; }
 
 float Font::LineHeight(int px) const
 {
-    return IsLoaded() ? (m_impl->ascent - m_impl->descent + m_impl->lineGap) * EmScale(m_impl->info, px) : px * 1.2f;
+    return IsLoaded() ? (m_impl->ascent - m_impl->descent + m_impl->lineGap) * EmScale(m_impl->info, px) : std::min(px, kMaxGlyphPx) * 1.2f;
 }
 
 float Font::Kerning(uint32_t a, uint32_t b, int px) const
@@ -90,7 +95,7 @@ float Font::Kerning(uint32_t a, uint32_t b, int px) const
 const Font::Glyph* Font::GetGlyph(uint32_t cp, int px)
 {
     if (!IsLoaded() || px <= 0) return nullptr;
-    px = std::min(px, 512);
+    px = std::min(px, kMaxGlyphPx);
     const uint64_t key = (static_cast<uint64_t>(px) << 32) | cp;
     if (auto it = m_glyphs.find(key); it != m_glyphs.end()) return &it->second;
 

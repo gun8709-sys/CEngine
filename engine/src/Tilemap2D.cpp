@@ -12,6 +12,7 @@
 
 #include "ce/Asset.h"
 #include "ce/DebugDraw.h"
+#include "ce/Log.h"
 #include "ce/World.h"
 
 namespace ce {
@@ -105,10 +106,18 @@ int Tilemap::FillRect(int x0, int y0, int x1, int y1, int tile)
     EnsureParsed();
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
+    // 64비트로 세어 INT_MAX 끝점에서의 넘침(무한 루프)을 막고, 한 번에 칠할 칸 수에 상한을 둔다
+    constexpr int64_t kMaxCells = int64_t{ 4 } * 1024 * 1024;
+    const int64_t w = static_cast<int64_t>(x1) - x0 + 1, h = static_cast<int64_t>(y1) - y0 + 1;
+    if (w * h > kMaxCells) {
+        CE_LOG_WARN("[타일맵] 채우기 범위가 너무 큼 (%lld x %lld칸, 최대 %lld칸)", static_cast<long long>(w), static_cast<long long>(h),
+                    static_cast<long long>(kMaxCells));
+        return 0;
+    }
     int changed = 0;
-    for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x) {
-            const uint64_t k = Key(x, y);
+    for (int64_t yy = y0; yy <= y1; ++yy)
+        for (int64_t xx = x0; xx <= x1; ++xx) {
+            const uint64_t k = Key(static_cast<int>(xx), static_cast<int>(yy));
             auto it = m_cells.find(k);
             if (tile < 0) {
                 if (it != m_cells.end()) { m_cells.erase(it); ++changed; }

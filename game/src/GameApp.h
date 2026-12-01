@@ -49,6 +49,7 @@ private:
     SDL_GPUTexture* m_capture = nullptr;
     uint32_t        m_captureW = 0, m_captureH = 0;
     bool            m_mouseCaptured = false;
+    bool            m_suppressUIDown = false; // 마우스를 다시 잡은 클릭을 뗄 때까지 UI 누름 무시
     std::string     m_title = "CustomEngine Game";
 
     Uint64          m_lastTicks = 0;

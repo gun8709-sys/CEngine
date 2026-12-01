@@ -22,6 +22,7 @@ void    StopOwner(const void* owner);
 void    StopAll();
 bool    IsPlaying(VoiceId id);
 void    SetMasterVolume(float v);
+void    SetPaused(bool paused); // 장치 전체 일시정지 (창을 숨겼을 때 등). 목소리는 그대로 남는다
 void    Update(); // 매 프레임: 반복 재생 보충, 끝난 목소리 정리
 int     ActiveVoices();
 

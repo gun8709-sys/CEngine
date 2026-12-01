@@ -73,6 +73,7 @@ void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool
 void DrawEnsembleEditor(bool* open, EditorContext& ctx);
 std::shared_ptr<EnsembleAsset> EnsembleEditorAsset();
 void EnsembleEditorMarkDirty();
+bool EnsembleEditorDirty(); // 앙상블 편집기에 저장 안 한 변경이 있는가
 bool EnsembleEditorSave();
 void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bool play);
 // 실행 취소로 앙상블 애셋이 바뀌기 직전(after=false)·직후(after=true) — 미리보기를 멈추고 선택을 맞춘다

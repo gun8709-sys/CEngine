@@ -73,6 +73,14 @@ std::shared_ptr<TextureAsset> ImportTexture(const std::string& imagePath, const 
     tex->name = name;
     tex->path = dir + "/" + name + AssetTypeExtension(AssetType::Texture);
     if (const AssetManager::Entry* e = AssetManager::FindByPath(tex->path)) tex->guid = e->guid;
+    if (!tex->guid.empty()) {
+        // 다시 가져오기: 사용자가 고친 속성(sRGB 등)과 슬라이스는 옛 애셋에서 옮긴다 (슬라이스는 새 크기에 맞게 잘림).
+        // 픽셀·크기는 새 이미지 그대로 — RestoreUndoState 가 그렇게 동작한다
+        if (auto old = AssetManager::Get<TextureAsset>(AssetRef{ tex->guid })) {
+            tex->RestoreUndoState(old->UndoState());
+            if (srgb >= 0) tex->srgb = srgb != 0; // 호출자가 직접 정한 값은 그대로 따른다
+        }
+    }
     if (tex->guid.empty()) tex->guid = AssetManager::NewGuid();
     AssetManager::Unload(tex->guid);
     if (!AssetManager::Save(*tex)) return nullptr;

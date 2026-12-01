@@ -3,8 +3,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace ce::Jobs {
@@ -28,6 +30,7 @@ struct Pool
     uint64_t     jobGen = 0;
     uint32_t     count = 0, grain = 1, chunks = 0, nextChunk = 0;
     std::atomic<uint32_t> doneChunks{ 0 };
+    std::exception_ptr    error; // 이번 작업에서 처음 난 예외 (jobMutex 보호)
 
     bool Claim(uint64_t gen, uint32_t& begin, uint32_t& end, const std::function<void(uint32_t, uint32_t)>*& f)
     {
@@ -44,7 +47,19 @@ struct Pool
         uint32_t b, e;
         const std::function<void(uint32_t, uint32_t)>* f;
         while (Claim(gen, b, e, f)) {
-            (*f)(b, e);
+            try {
+                (*f)(b, e);
+            } catch (...) {
+                // 어느 스레드에서든 조각이 예외: 첫 예외만 보관하고 남은 조각은 취소(완료로 계산)한다.
+                // 호출자가 모든 조각이 끝난 뒤(fn·캡처가 풀리기 전) 되던진다
+                std::lock_guard<std::mutex> lk(jobMutex);
+                if (jobGen == gen) {
+                    if (!error) error = std::current_exception();
+                    const uint32_t skipped = chunks - nextChunk;
+                    nextChunk = chunks;
+                    doneChunks.fetch_add(skipped, std::memory_order_release);
+                }
+            }
             doneChunks.fetch_add(1, std::memory_order_release);
         }
     }
@@ -132,6 +147,7 @@ void ParallelFor(uint32_t count, uint32_t grain, const std::function<void(uint32
         p.chunks = chunks;
         p.nextChunk = 0;
         p.doneChunks.store(0, std::memory_order_relaxed);
+        p.error = nullptr;
         p.jobGen = gen;
     }
     {
@@ -140,23 +156,15 @@ void ParallelFor(uint32_t count, uint32_t grain, const std::function<void(uint32
     }
     p.wakeCv.notify_all();
     t_inJob = true;
-    try {
-        p.Work(gen);
-    } catch (...) {
-        // 호출 스레드 조각이 예외: 남은 조각은 취소(완료로 계산)하고, 워커가 잡고 있는 조각이 끝난 뒤에 되던진다
-        // (fn·캡처가 스택에서 풀리기 전에 워커가 손을 떼야 한다)
-        {
-            std::lock_guard<std::mutex> lk(p.jobMutex);
-            const uint32_t skipped = p.chunks - p.nextChunk;
-            p.nextChunk = p.chunks;
-            p.doneChunks.fetch_add(skipped + 1, std::memory_order_release); // +1: 예외 난 조각
-        }
-        t_inJob = false;
-        while (p.doneChunks.load(std::memory_order_acquire) < chunks) std::this_thread::yield();
-        throw;
-    }
+    p.Work(gen); // 조각 예외는 Work 가 보관 (워커 스레드 예외로 terminate 되지 않게)
     t_inJob = false;
     while (p.doneChunks.load(std::memory_order_acquire) < chunks) std::this_thread::yield();
+    std::exception_ptr err;
+    {
+        std::lock_guard<std::mutex> lk(p.jobMutex);
+        err = std::exchange(p.error, nullptr);
+    }
+    if (err) std::rethrow_exception(err);
 }
 
 void Shutdown() { P().StopAll(); }

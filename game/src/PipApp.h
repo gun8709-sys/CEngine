@@ -85,6 +85,7 @@ public:
     void SetActivateOnShow(bool activate) { m_activateOnShow = activate; }
     uint32_t ButtonAt(int screenX, int screenY) const; // 화면 좌표 아래의 창 버튼 (kButton*, 0 = 없음)
     SDL_Window* Window() const { return m_window; }
+    void* NativeWindow() const { return m_hwnd; } // Win32 HWND
     enum : uint32_t { kEdgeLeft = 1, kEdgeRight = 2, kEdgeTop = 4, kEdgeBottom = 8 };
 
 private:
@@ -121,6 +122,7 @@ private:
     uint32_t               m_pendingW = 0;
     uint32_t               m_pendingH = 0;
     bool                   m_hasPendingPos = false;
+    bool                   m_audioPaused = false; // 숨김 중 소리 정지
     int32_t                m_posX = 0; // UpdateLayeredWindow 에 넘길 창 왼쪽 위 (화면 px)
     int32_t                m_posY = 0;
 

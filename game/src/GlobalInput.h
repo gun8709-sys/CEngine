@@ -55,6 +55,9 @@ public: // 훅 스레드(cpp 내부)에서 호출
     void OnTimer();
 
 private:
+    void            Reconcile(uint32_t bit); // 놓친 뗌으로 꼬인 상태를 실제 버튼 상태·경과 시간으로 바로잡는다 (누름 직전)
+    static uint32_t PhysicalButtons();       // GetAsyncKeyState 로 읽은 논리 버튼(kMouse*) 상태
+
     std::vector<Binding> m_bindings;
     std::thread          m_thread;
     uint32_t             m_threadId = 0;
@@ -63,6 +66,7 @@ private:
     // 훅 스레드 전용 상태
     uint32_t             m_down = 0;      // 지금 눌린 버튼
     int                  m_active = -1;   // 진행 중인 바인딩 인덱스
+    uint64_t             m_activeTick = 0; // 제스처 시작 시각 (GetTickCount64)
     bool                 m_fired = false;
     uint32_t             m_swallowed = 0; // 누름을 삼켜서 뗌도 삼켜야 하는 버튼
     int                  m_startX = 0, m_startY = 0;

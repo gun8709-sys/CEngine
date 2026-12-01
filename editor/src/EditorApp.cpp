@@ -194,12 +194,33 @@ SDL_AppResult EditorApp::HandleEvent(const SDL_Event& event)
 
 void EditorApp::RequestAction(PendingAction a)
 {
-    if (m_ctx.IsDirty() && m_maxFrames == 0) {
+    if ((m_ctx.IsDirty() || HasUnsavedAssets()) && m_maxFrames == 0) {
         m_pending = a;
         m_openUnsavedModal = true;
         return;
     }
     RunAction(a);
+}
+
+bool EditorApp::HasUnsavedAssets() const
+{
+    return !m_ctx.dirtyAssets.empty() || EnsembleEditorDirty();
+}
+
+bool EditorApp::SaveUnsavedAssets()
+{
+    bool ok = true;
+    if (EnsembleEditorDirty()) ok = EnsembleEditorSave() && ok;
+    const std::set<std::string> guids = m_ctx.dirtyAssets; // 저장하면서 지우므로 복사본으로 돈다
+    for (const std::string& guid : guids) {
+        auto asset = AssetManager::Load(guid);
+        if (asset && AssetManager::Save(*asset)) m_ctx.dirtyAssets.erase(guid);
+        else {
+            CE_LOG_WARN("애셋 저장 실패: %s", guid.c_str());
+            ok = false;
+        }
+    }
+    return ok;
 }
 
 void EditorApp::RunAction(PendingAction a)
@@ -230,11 +251,17 @@ void EditorApp::DrawUnsavedChangesModal()
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("저장하지 않은 변경 사항", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("'%s' 씬에 저장하지 않은 변경 사항이 있습니다. 저장할까요?", m_ctx.EditorWorld().name.c_str());
+        const bool sceneDirty = m_ctx.IsDirty();
+        if (sceneDirty) ImGui::Text("'%s' 씬에 저장하지 않은 변경 사항이 있습니다. 저장할까요?", m_ctx.EditorWorld().name.c_str());
+        if (HasUnsavedAssets())
+            ImGui::Text("저장하지 않은 애셋이 %d개 있습니다.%s", static_cast<int>(m_ctx.dirtyAssets.size() + (EnsembleEditorDirty() ? 1 : 0)),
+                        sceneDirty ? "" : " 저장할까요?");
         ImGui::Spacing();
         if (ImGui::Button("저장", ImVec2(120, 0))) {
             m_ctx.StopPIE();
-            if (m_ctx.SaveScene()) RunAction(m_pending);
+            const bool assetsOk = SaveUnsavedAssets();
+            if (!assetsOk) CE_LOG_WARN("일부 애셋을 저장하지 못해 동작을 멈췄습니다");
+            else if (!sceneDirty || m_ctx.SaveScene()) RunAction(m_pending);
             else { // 경로가 없으면 대화상자 — 저장이 끝난 뒤 원래 동작(종료·열기 등)을 이어서 한다
                 m_afterSaveAs = m_pending;
                 m_ctx.ShowSaveAsDialog(m_window);

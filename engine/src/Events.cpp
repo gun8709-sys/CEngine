@@ -230,7 +230,7 @@ void EventResponse::BeginPlay()
             GameObject* o = world->Find(ownerId);
             if (!o) return;
             for (const auto& c : o->Components())
-                if (c.get() == self) {
+                if (c.get() == self && c->IsA<EventResponse>()) { // 지운 자리에 다른 종류가 같은 주소로 생겼을 수 있다
                     static_cast<EventResponse*>(c.get())->Execute(GameEvent{ name, world->Find(senderId), world->Find(otherId), value });
                     return;
                 }

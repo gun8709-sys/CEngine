@@ -478,6 +478,19 @@ void PhysicsWorld2D::ReleaseBodyIfUnused(GameObject& obj)
     m->bodies.erase(it);
 }
 
+void PhysicsWorld2D::ForgetSubtree(const GameObject& root)
+{
+    for (auto it = m->bodies.begin(); it != m->bodies.end();) {
+        GameObject* o = it->first;
+        if (o == &root || o->IsDescendantOf(&root)) {
+            if (b2Body_IsValid(it->second.id)) b2DestroyBody(it->second.id); // 붙은 조인트도 Box2D 가 함께 없앤다
+            it = m->bodies.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void PhysicsWorld2D::OnRigidbodyChanged(GameObject& obj)
 {
     auto it = m->bodies.find(&obj);

@@ -100,7 +100,7 @@ void Asset::WriteData(std::string& jsonData, std::vector<uint8_t>&) const
 {
     json j = json::object();
     detail::WriteProperties(*this, j);
-    jsonData = j.dump();
+    jsonData = j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 bool Asset::ReadData(const std::string& jsonData, const uint8_t*, size_t)
@@ -115,7 +115,7 @@ std::string Asset::UndoState() const
 {
     json j = json::object();
     detail::WriteProperties(*this, j);
-    return j.dump();
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 bool Asset::RestoreUndoState(const std::string& state)
@@ -188,7 +188,7 @@ void MeshAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) con
         lodArr.push_back({ { "screen", l.screenSize }, { "ranges", ranges } });
     }
     j["lods"] = lodArr;
-    jsonData = j.dump(1);
+    jsonData = j.dump(1, ' ', false, json::error_handler_t::replace);
     AppendBlob(blob, vertices);
     AppendBlob(blob, indices);
     AppendBlob(blob, inverseBind);
@@ -299,7 +299,7 @@ void SkeletonAsset::WriteData(std::string& jsonData, std::vector<uint8_t>&) cons
         bj["parent"] = b.parent;
         arr.push_back(std::move(bj));
     }
-    jsonData = json{ { "bones", arr } }.dump(1);
+    jsonData = json{ { "bones", arr } }.dump(1, ' ', false, json::error_handler_t::replace);
 }
 
 bool SkeletonAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t)
@@ -337,7 +337,7 @@ void AnimClipAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob)
     j["frameRate"] = frameRate;
     j["frameCount"] = frameCount;
     j["tracks"] = trackBones;
-    jsonData = j.dump(1);
+    jsonData = j.dump(1, ' ', false, json::error_handler_t::replace);
     AppendBlob(blob, keys);
 }
 
@@ -369,7 +369,8 @@ void AnimClipAsset::Sample(float time, const std::vector<int>& boneMap, std::vec
 {
     if (frameCount == 0) return;
     const float f = std::clamp(time * frameRate, 0.0f, static_cast<float>(frameCount - 1));
-    const uint32_t f0 = static_cast<uint32_t>(f);
+    // float 로 바꾼 frameCount-1 은 2^24 를 넘으면 반올림돼 커질 수 있으므로 정수로 한 번 더 자른다
+    const uint32_t f0 = std::min(static_cast<uint32_t>(f), frameCount - 1);
     const uint32_t f1 = std::min(f0 + 1, frameCount - 1);
     const float a = f - static_cast<float>(f0);
     for (size_t b = 0; b < boneMap.size() && b < out.size(); ++b) {
@@ -575,7 +576,7 @@ std::shared_ptr<Asset> AssetManager::Load(const std::string& guid)
     // 손상된 파일의 형식 오류(예외)로 에디터·게임이 죽지 않게 한다
     try {
         const json& dataJson = detail::JsonMember(header, "data");
-        const std::string data = dataJson.is_null() ? "{}" : dataJson.dump();
+        const std::string data = dataJson.is_null() ? "{}" : dataJson.dump(-1, ' ', false, json::error_handler_t::replace);
         if (!a->ReadData(data, blob.data(), blob.size())) return fail("애셋 데이터 해석 실패");
     } catch (const std::exception& ex) {
         CE_LOG_ERROR("애셋 데이터 예외 (%s)", ex.what());
@@ -599,10 +600,10 @@ bool AssetManager::Save(Asset& a)
     header["data"] = json::parse(data, nullptr, false);
     bool ok;
     if (blob.empty()) {
-        ok = detail::WriteTextFile(a.path, header.dump(2));
+        ok = detail::WriteTextFile(a.path, header.dump(2, ' ', false, json::error_handler_t::replace));
     } else {
         // 바이너리 컨테이너: 매직 + JSON 길이 + JSON + 블롭. 임시 파일에 다 쓴 뒤 교체 (쓰다 실패해도 기존 파일 보존)
-        const std::string h = header.dump();
+        const std::string h = header.dump(-1, ' ', false, json::error_handler_t::replace);
         const uint32_t len = static_cast<uint32_t>(h.size());
         ok = detail::WriteFileAtomic(a.path, { { kMagic, 8 }, { &len, 4 }, { h.data(), h.size() }, { blob.data(), blob.size() } });
     }
@@ -715,7 +716,7 @@ std::string TextureMetaJson(const TextureAsset& t)
                             { "border", { s.borderL, s.borderB, s.borderR, s.borderT } } });
         j["slices"] = std::move(arr);
     }
-    return j.dump();
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 } // namespace
 
@@ -809,14 +810,20 @@ bool TextureAsset::IsRectEmpty(int x, int y, int w, int h, int alphaThreshold) c
 int TextureAsset::SliceGrid(int cellW, int cellH, int offsetX, int offsetY, int padX, int padY, bool skipEmpty)
 {
     slices.clear();
-    if (cellW <= 0 || cellH <= 0 || !width || !height) return 0;
+    // 음수 간격·오프셋이나 거대한 값은 무한 루프·범위 밖 접근이 되므로 거르고, 계산은 64비트로 한다
+    if (cellW <= 0 || cellH <= 0 || offsetX < 0 || offsetY < 0 || padX < 0 || padY < 0 || !width || !height) {
+        ++revision;
+        return 0;
+    }
+    const int64_t W = width, H = height;
+    const int64_t stepX = static_cast<int64_t>(cellW) + padX, stepY = static_cast<int64_t>(cellH) + padY; // 항상 1 이상
     int n = 0;
-    for (int y = offsetY; y + cellH <= static_cast<int>(height); y += cellH + padY)
-        for (int x = offsetX; x + cellW <= static_cast<int>(width); x += cellW + padX) {
-            if (skipEmpty && IsRectEmpty(x, y, cellW, cellH)) continue;
+    for (int64_t y = offsetY; y + cellH <= H; y += stepY)
+        for (int64_t x = offsetX; x + cellW <= W; x += stepX) {
+            if (skipEmpty && IsRectEmpty(static_cast<int>(x), static_cast<int>(y), cellW, cellH)) continue;
             SpriteSlice s;
             s.name = name + "_" + std::to_string(n++);
-            s.x = x; s.y = y; s.w = cellW; s.h = cellH;
+            s.x = static_cast<int>(x); s.y = static_cast<int>(y); s.w = cellW; s.h = cellH;
             slices.push_back(std::move(s));
         }
     ++revision;
@@ -905,7 +912,7 @@ bool AssetManager::WriteManifest(const std::string& path)
         if (rel.compare(0, g_contentDir.size(), g_contentDir) == 0) rel = rel.substr(g_contentDir.size() + 1);
         arr.push_back({ { "guid", e.guid }, { "path", rel }, { "name", e.name }, { "dir", e.relDir }, { "type", static_cast<int>(e.type) }, { "skeleton", e.skeleton } });
     }
-    return detail::WriteTextFile(path, json{ { "format", "CustomEngine.Manifest" }, { "assets", arr } }.dump(1));
+    return detail::WriteTextFile(path, json{ { "format", "CustomEngine.Manifest" }, { "assets", arr } }.dump(1, ' ', false, json::error_handler_t::replace));
 }
 
 bool AssetManager::LoadManifest(const std::string& path)

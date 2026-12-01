@@ -186,7 +186,7 @@ void EnsembleAsset::WriteData(std::string& jsonData, std::vector<uint8_t>&) cons
         tr.push_back(std::move(tj));
     }
     j["tracks"] = std::move(tr);
-    jsonData = j.dump();
+    jsonData = j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 bool EnsembleAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t)

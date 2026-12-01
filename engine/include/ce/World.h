@@ -128,6 +128,27 @@ private:
     void FlushDestroyed();
     void RemovePendingComponents();
     void DestroyPendingObjects();
+    // Tick 밖에서 BeginPlay 를 부를 때 그 안의 Destroy·RemoveComponent 를 끝날 때까지 미룬다 (중첩 안전).
+    // 가장 바깥 범위가 끝날 때 한 번에 정리한다
+    class DeferScope
+    {
+    public:
+        explicit DeferScope(World& w) : m_w(w), m_prev(w.m_ticking) { w.m_ticking = true; }
+        ~DeferScope()
+        {
+            m_w.m_ticking = m_prev;
+            if (m_prev) return;
+            try {
+                m_w.FlushDestroyed();
+            } catch (...) { // 소멸자 밖으로 던지면 terminate. 남은 대기열은 다음 Tick 정리에서 비운다
+            }
+        }
+        DeferScope(const DeferScope&) = delete;
+        DeferScope& operator=(const DeferScope&) = delete;
+    private:
+        World& m_w;
+        bool   m_prev;
+    };
 
     std::vector<std::unique_ptr<GameObject>> m_roots;
     bool   m_playing = false;

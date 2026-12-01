@@ -13,12 +13,68 @@
 #ifdef _WIN32
 #include "PipApp.h"
 #include "TrayApp.h"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cwchar>
 #endif
 #include "ce/Log.h"
 
 using namespace ce::game;
 
 namespace {
+#ifdef _WIN32
+// 에디터(실행 중지 버튼)가 보내는 정상 종료 요청. 이름 있는 이벤트 "Local\CE_GameQuit_<pid>" 가 켜지면
+// 사용자 이벤트로 메인 루프를 깨워 SDL_APP_SUCCESS 로 끝낸다 → Shutdown 이 돌아 트레이 아이콘 제거·녹화 마무리.
+// (강제 종료 TerminateProcess 는 Shutdown 을 건너뛴다. 에디터는 2초 안에 안 끝날 때만 강제 종료)
+HANDLE      g_quitSignal = nullptr;
+HANDLE      g_quitStop = nullptr;
+SDL_Thread* g_quitThread = nullptr;
+Uint32      g_quitEvent = 0;
+
+int SDLCALL QuitWatch(void*)
+{
+    HANDLE handles[2] = { g_quitSignal, g_quitStop };
+    if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0) {
+        SDL_Event ev{};
+        ev.type = g_quitEvent;
+        SDL_PushEvent(&ev);
+    }
+    return 0;
+}
+
+void CloseQuitHandles()
+{
+    if (g_quitSignal) CloseHandle(g_quitSignal);
+    if (g_quitStop) CloseHandle(g_quitStop);
+    g_quitSignal = g_quitStop = nullptr;
+}
+
+void StartQuitWatch()
+{
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\CE_GameQuit_%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+    g_quitSignal = CreateEventW(nullptr, TRUE, FALSE, name); // 에디터가 먼저 만들었으면 같은 이벤트가 열린다
+    g_quitStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_quitEvent = SDL_RegisterEvents(1);
+    if (!g_quitSignal || !g_quitStop || !g_quitEvent) {
+        CloseQuitHandles();
+        return;
+    }
+    g_quitThread = SDL_CreateThread(QuitWatch, "QuitWatch", nullptr);
+    if (!g_quitThread) CloseQuitHandles();
+}
+
+void StopQuitWatch()
+{
+    if (g_quitThread) {
+        SetEvent(g_quitStop);
+        SDL_WaitThread(g_quitThread, nullptr);
+        g_quitThread = nullptr;
+    }
+    CloseQuitHandles();
+}
+#endif
 // 창 모드(WIN32) 실행 파일이라 콘솔이 없으므로 실행 파일 옆 로그 파일에도 남긴다
 SDL_IOStream*         g_logFile = nullptr;
 SDL_LogOutputFunction g_defaultLog = nullptr;
@@ -66,11 +122,21 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
     IApp* app = new GameApp();
 #endif
     *appstate = app;
-    return app->Init(argc, argv) ? SDL_APP_CONTINUE : SDL_APP_FAILURE;
+    if (!app->Init(argc, argv)) return SDL_APP_FAILURE;
+#ifdef _WIN32
+    StartQuitWatch();
+#endif
+    return SDL_APP_CONTINUE;
 }
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 {
+#ifdef _WIN32
+    if (g_quitEvent && event->type == g_quitEvent) {
+        CE_LOG_INFO("에디터의 종료 요청을 받아 정상 종료합니다");
+        return SDL_APP_SUCCESS;
+    }
+#endif
     return static_cast<IApp*>(appstate)->HandleEvent(*event);
 }
 
@@ -81,6 +147,9 @@ SDL_AppResult SDL_AppIterate(void* appstate)
 
 void SDL_AppQuit(void* appstate, SDL_AppResult)
 {
+#ifdef _WIN32
+    StopQuitWatch();
+#endif
     auto* app = static_cast<IApp*>(appstate);
     if (app) {
         app->Shutdown();

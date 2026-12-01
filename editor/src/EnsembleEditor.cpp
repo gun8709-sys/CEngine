@@ -499,6 +499,7 @@ void DrawEnsembleEditor(bool* open, EditorContext& ctx)
 // MCP·자동화용 접근
 std::shared_ptr<EnsembleAsset> EnsembleEditorAsset() { return g_e.asset; }
 void EnsembleEditorMarkDirty() { g_e.dirty = true; }
+bool EnsembleEditorDirty() { return g_e.asset && g_e.dirty; }
 void EnsembleEditorOnAssetRestore(EditorContext& ctx, const std::string& guid, bool after)
 {
     if (!g_e.asset || guid != g_e.guid) return;

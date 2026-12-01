@@ -196,6 +196,7 @@ bool EditorContext::Apply(const HistoryEntry& e)
 
 void EditorContext::Undo()
 {
+    VerifyBeforeHistoryOp(true); // 아무것도 안 바꾼 맨 위 항목을 되돌리거나 다시 실행 목록을 잃지 않게
     if (!CanUndo()) return;
     CommitWatches();
     m_unverified = 0;
@@ -218,6 +219,7 @@ void EditorContext::Undo()
 
 void EditorContext::Redo()
 {
+    VerifyBeforeHistoryOp(true);
     if (!CanRedo()) return;
     CommitWatches();
     m_unverified = 0;
@@ -315,6 +317,7 @@ void EditorContext::RecordAssetChange(const std::string& guid, const std::string
     if (!a) return;
     std::string now = a->UndoState();
     if (now == before) return;
+    VerifyBeforeHistoryOp(false); // 같은 Poll 에서 앞서 찍은 헛편집 씬 항목을 정리한 뒤 기록
     // 이 애셋을 패널이 감시 중이면 감시 기준을 먼저 옮긴다 — 안 그러면 CommitWatches 가 이 변경을 한 번 더 기록한다.
     // 패널에서 끝나지 않은 편집(기준 ≠ before)이 있었다면 그것은 따로 앞 항목으로 남긴다
     if (auto it = m_watches.find(guid); it != m_watches.end()) {
@@ -345,6 +348,7 @@ bool EditorContext::CommitWatch(const std::string& guid, AssetWatch& w)
     if (!a) return false;
     std::string now = a->UndoState();
     if (now == w.baseline) return false;
+    VerifyBeforeHistoryOp(false);
     HistoryEntry e;
     e.label = w.label;
     e.asset = guid;
@@ -391,8 +395,16 @@ void EditorContext::VerifyUnverified()
     m_redoBackup.clear();
 }
 
+void EditorContext::VerifyBeforeHistoryOp(bool evenIfBusy)
+{
+    // 끌기·브러시 도중이면 아직 안 바뀐 항목이 곧 바뀔 수 있다 → 지우면 그 편집이 기록에서 빠진다
+    if (!evenIfBusy && m_editBusy) return;
+    if (!IsPlayingInEditor()) VerifyUnverified(); // EndFrame 과 같은 규칙: 씬 확인은 에디터 월드를 편집할 때만
+}
+
 void EditorContext::EndFrame(bool busy, bool input)
 {
+    m_editBusy = busy;
     if (!busy) m_activeEditId = 0; // 위젯을 놓았으면 다음 편집은 새 실행 취소 단위
     if (!busy) {
         if (!IsPlayingInEditor()) VerifyUnverified(); // 씬 확인은 에디터 월드를 편집할 때만
@@ -583,11 +595,29 @@ void EditorContext::StopPIE()
     CE_LOG_INFO("■ 플레이 정지 — 에디터 월드로 복귀");
 }
 
+// ce_game 의 "Local\CE_GameQuit_<pid>" 이벤트를 켜서 정상 종료를 요청한다 (정의는 파일 끝 — windows.h 매크로를 이 파일 앞쪽에 퍼뜨리지 않으려고)
+bool RequestGameQuit(Sint64 pid);
+
 void EditorContext::StopAll()
 {
     StopPIE();
+    // 먼저 정상 종료를 요청한다 (게임이 Shutdown 을 돌아 트레이 아이콘 제거·녹화 mp4 마무리).
+    // 2초 안에 안 끝난 것만 강제 종료 — 강제 종료(TerminateProcess)는 Shutdown 을 건너뛴다
+    bool requested = false;
     for (SDL_Process* p : m_processes) {
-        SDL_KillProcess(p, true);
+        const Sint64 pid = SDL_GetNumberProperty(SDL_GetProcessProperties(p), SDL_PROP_PROCESS_PID_NUMBER, 0);
+        if (pid > 0 && RequestGameQuit(pid)) requested = true;
+    }
+    if (requested) {
+        const Uint64 deadline = SDL_GetTicks() + 2000;
+        for (SDL_Process* p : m_processes)
+            while (!SDL_WaitProcess(p, false, nullptr) && SDL_GetTicks() < deadline) SDL_Delay(10);
+    }
+    for (SDL_Process* p : m_processes) {
+        if (!SDL_WaitProcess(p, false, nullptr)) {
+            CE_LOG_WARN("외부 실행이 정상 종료 요청에 응답하지 않아 강제 종료합니다");
+            SDL_KillProcess(p, true);
+        }
         SDL_WaitProcess(p, true, nullptr);
         SDL_DestroyProcess(p);
     }
@@ -1009,6 +1039,34 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     MarkDirty();
     CE_LOG_INFO("배치: %s (%s)", e->name.c_str(), AssetTypeName(e->type));
     return o;
+}
+
+} // namespace ce::editor
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cwchar>
+#endif
+
+namespace ce::editor {
+
+bool RequestGameQuit(Sint64 pid)
+{
+#ifdef _WIN32
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\CE_GameQuit_%lld", static_cast<long long>(pid));
+    // 게임이 이미 만든 이벤트를 연다. 아직 없으면(막 실행해 초기화 전) 요청할 수 없으니 false → 강제 종료
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
+    if (!ev) return false;
+    const bool ok = SetEvent(ev) != FALSE;
+    CloseHandle(ev);
+    return ok;
+#else
+    (void)pid;
+    return false;
+#endif
 }
 
 } // namespace ce::editor

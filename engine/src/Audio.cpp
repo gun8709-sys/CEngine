@@ -163,6 +163,13 @@ void SetMasterVolume(float v)
     if (g_device) SDL_SetAudioDeviceGain(g_device, v);
 }
 
+void SetPaused(bool paused)
+{
+    if (!g_device) return;
+    if (paused) SDL_PauseAudioDevice(g_device);
+    else SDL_ResumeAudioDevice(g_device);
+}
+
 void Update()
 {
     for (size_t i = 0; i < g_voices.size();) {

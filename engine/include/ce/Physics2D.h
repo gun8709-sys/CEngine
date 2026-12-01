@@ -260,6 +260,8 @@ public:
     // 몸체 관리 (컴포넌트가 호출)
     uint64_t AcquireBody(GameObject& obj);       // 없으면 만든다 (Rigidbody2D 설정 반영)
     void     ReleaseBodyIfUnused(GameObject& obj);
+    // 오브젝트(와 자손)가 지워질 때: 남은 몸체를 모두 없앤다 (World 가 호출)
+    void     ForgetSubtree(const GameObject& root);
     void     OnRigidbodyChanged(GameObject& obj); // Rigidbody2D 추가·제거
     uint64_t BodyOf(const GameObject& obj) const;
     void     ShapeAdded(GameObject& obj, int delta);

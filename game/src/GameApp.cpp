@@ -131,7 +131,11 @@ SDL_AppResult GameApp::HandleEvent(const SDL_Event& e)
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         // 다른 창으로 갔다 돌아오면 클릭으로 다시 잡는다. UI 위 클릭이거나 메뉴 캔버스(커서 표시)면 UI 가 받는다
-        if (!m_mouseCaptured && !m_world.UI().IsPointerOverUI() && !m_world.UI().WantsCursor()) SetMouseCaptured(true);
+        if (!m_mouseCaptured && !m_world.UI().IsPointerOverUI() && !m_world.UI().WantsCursor()) {
+            SetMouseCaptured(true);
+            // 다시 잡는 클릭이 조준점(화면 가운데) 아래 UI 버튼을 누르지 않게, 이 버튼을 뗄 때까지 UI 누름을 막는다
+            if (e.button.button == SDL_BUTTON_LEFT) m_suppressUIDown = true;
+        }
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         SetMouseCaptured(false);
@@ -150,7 +154,9 @@ void GameApp::UpdateUIPointer()
     float mx = 0, my = 0;
     const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
     const float density = SDL_GetWindowPixelDensity(m_window);
-    const bool down = (buttons & SDL_BUTTON_LMASK) != 0;
+    const bool held = (buttons & SDL_BUTTON_LMASK) != 0;
+    if (!held) m_suppressUIDown = false; // 다시 잡은 클릭을 뗐다
+    const bool down = held && !m_suppressUIDown;
     UISystem& ui = m_world.UI();
     if (m_mouseCaptured) ui.SetPointer(pw * 0.5f, ph * 0.5f, down, true, static_cast<float>(pw), static_cast<float>(ph));
     else ui.SetPointer(mx * density, my * density, down, (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MOUSE_FOCUS) != 0, static_cast<float>(pw), static_cast<float>(ph));

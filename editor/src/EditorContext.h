@@ -229,6 +229,7 @@ private:
     void TrimHistory();
     void CommitWatches();                 // 감시 중인 애셋의 끝난 편집을 기록
     void VerifyUnverified();              // 확인 전 씬 항목 중 아무것도 안 바꾼 것 지우기
+    void VerifyBeforeHistoryOp(bool evenIfBusy); // 기록을 바꾸기 전에 확인 전 항목부터 정리 (PIE 중·편집 중에는 하지 않음)
     void CancelLastChange(bool wasDirty); // 방금 BeginChange 한 것을 없던 일로 (실패한 붙여넣기 등)
     void MarkHistoryUnsaved();
 
@@ -252,6 +253,7 @@ private:
     std::vector<HistoryEntry> m_redo;
     bool                   m_dirty = false;
     unsigned int           m_activeEditId = 0;
+    bool                   m_editBusy = false; // 지난 프레임에 위젯·마우스로 편집 중이었는가 (편집 중에는 헛편집 확인을 미룬다)
     uint64_t               m_historyGen = 0;
 
     std::string            m_scenePath;

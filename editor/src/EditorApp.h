@@ -53,6 +53,8 @@ private:
     void BuildDefaultLayout(unsigned int dockspaceId);
     void HandleShortcuts();
     void DrawUnsavedChangesModal();
+    bool HasUnsavedAssets() const;  // 저장 안 한 애셋(Details·앙상블·실행 취소로 바뀐 애셋)이 있는가
+    bool SaveUnsavedAssets();       // 그 애셋들을 모두 저장. 하나라도 실패하면 false
     void DrawControlsHelp();
     void RequestAction(PendingAction a); // 저장 안 된 변경이 있으면 먼저 물어본다
     void RunAction(PendingAction a);

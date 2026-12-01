@@ -2,6 +2,7 @@
 #include "ce/World.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace ce {
 
@@ -58,12 +59,19 @@ Component* GameObject::AddComponent(const TypeInfo& type)
     Component* raw = c.get();
     m_components.push_back(std::move(c));
     // 플레이 중에 붙인 컴포넌트는 바로 BeginPlay (Unity AddComponent 동작)
-    if (m_world && m_world->IsPlaying() && m_begunPlay && raw->enabled) raw->BeginPlay();
+    // Tick 밖이면 BeginPlay 안의 Destroy·RemoveComponent 를 끝난 뒤로 미룬다 (호출 중 자기 오브젝트 해제 방지)
+    if (m_world && m_world->IsPlaying() && m_begunPlay && raw->enabled) {
+        World::DeferScope defer(*m_world);
+        raw->BeginPlay();
+    }
     return raw;
 }
 
 Component* GameObject::AddComponentWithRequirements(const TypeInfo& type)
 {
+    // 필수 컴포넌트를 다 붙일 때까지 이 오브젝트가 해제되지 않게 정리를 미룬다
+    std::optional<World::DeferScope> defer;
+    if (m_world && m_world->IsPlaying()) defer.emplace(*m_world);
     Component* c = AddComponent(type);
     if (c) AddRequiredComponents(type);
     return c;

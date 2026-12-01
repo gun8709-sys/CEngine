@@ -249,6 +249,17 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             for (size_t mi = 0; mi < scene->materials.count; ++mi) {
                 const ufbx_material* um = scene->materials.data[mi];
                 const std::string mname = um->name.data;
+                // 다시 가져오기: 이미 있는 머티리얼은 사용자가 고쳤을 수 있으니 덮어쓰지 않는다 (텍스처는 아래에서 새로 가져온다)
+                const std::string matName = SafeName(stem + "_" + mname);
+                const std::string matPath = AssetManager::ContentDir() + "/" + relDir + "/Materials/" + matName + AssetTypeExtension(AssetType::Material);
+                if (const AssetManager::Entry* existing = AssetManager::FindByPath(matPath)) {
+                    textureFor(um->pbr.base_color.texture ? um->pbr.base_color.texture : um->fbx.diffuse_color.texture, 1);
+                    textureFor(um->pbr.normal_map.texture ? um->pbr.normal_map.texture : um->fbx.normal_map.texture, 0);
+                    textureFor(um->pbr.emission_color.texture, 1);
+                    materialGuid[mname] = existing->guid;
+                    res.messages.push_back("기존 머티리얼 유지: " + matName);
+                    continue;
+                }
                 auto mat = std::make_shared<MaterialAsset>();
                 const ufbx_material_map& bc = um->pbr.base_color.has_value ? um->pbr.base_color : um->fbx.diffuse_color;
                 mat->baseColor = { static_cast<float>(bc.value_vec4.x), static_cast<float>(bc.value_vec4.y), static_cast<float>(bc.value_vec4.z), 1.0f };

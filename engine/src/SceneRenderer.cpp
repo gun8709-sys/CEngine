@@ -1020,6 +1020,8 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                         if (s_shadowDst[i] != UINT32_MAX) {
                             InstanceData& d = dst[s_shadowDst[i]];
                             std::memcpy(d.model, p.model.m, sizeof(d.model)); // 그림자는 모델 행렬만 쓴다
+                            std::memset(d.normal, 0, sizeof(d.normal));       // 나머지는 0 (업로드 버퍼의 이전 값이 남지 않게)
+                            std::memset(d.u, 0, sizeof(d.u));
                         }
                     }
                 });
@@ -1060,6 +1062,15 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             for (ModelDraw& md : models) {
                 md.boneOffset = 0;
                 md.boneCount = 1;
+            }
+            // 큰 버퍼 생성에 실패해 뼈 버퍼가 사라졌으면 단위 행렬 하나짜리 작은 버퍼라도 만들어
+            // FBX 모델 전체(정적 메시 포함)가 화면에서 사라지지 않게 한다
+            if (!m_boneBuffer) {
+                if (auto* one = static_cast<Mat4*>(MapDynamic(m_gpu->Device(), m_boneBuffer, m_boneTransfer, m_boneCapacity, 1, sizeof(Mat4),
+                                                               SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ))) {
+                    one[0] = Mat4::Identity();
+                    UnmapAndUpload(m_gpu->Device(), cmd, m_boneBuffer, m_boneTransfer, static_cast<uint32_t>(sizeof(Mat4)));
+                }
             }
         }
     }
@@ -1144,7 +1155,14 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         // 하늘이 모든 픽셀을 덮는다 (생성 시 클리어 값과 같게 — 다르면 D3D12 가 느린 클리어 경고).
         // 단색 배경(2D)도 클리어 색을 바꾸지 않고 하늘 셰이더에 같은 색 셋을 넣어 그린다
         const bool solidBg = options.useWorldBackground && ws.solidBackground;
-        ct.clear_color = options.useWorldBackground ? SDL_FColor{ 0, 0, 0, 0 } : options.clearColor;
+        SDL_FColor clearLinear = options.clearColor; // clearColor 는 sRGB — HDR 타깃은 선형이고 톤매핑이 노출을 곱하므로 되돌려 둔다
+        {
+            const float inv = ws.exposure > 1e-6f ? 1.0f / ws.exposure : 1.0f;
+            clearLinear.r = ToLinear(clearLinear.r) * inv;
+            clearLinear.g = ToLinear(clearLinear.g) * inv;
+            clearLinear.b = ToLinear(clearLinear.b) * inv;
+        }
+        ct.clear_color = options.useWorldBackground ? SDL_FColor{ 0, 0, 0, 0 } : clearLinear;
         ct.load_op = SDL_GPU_LOADOP_CLEAR;
         ct.store_op = SDL_GPU_STOREOP_STORE;
         SDL_GPUDepthStencilTargetInfo dt{};

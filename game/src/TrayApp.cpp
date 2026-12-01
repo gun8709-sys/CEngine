@@ -7,12 +7,75 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
+#include <cwchar>
+#ifdef _MSC_VER
+#pragma comment(lib, "shell32.lib")
+#endif
 #endif
 
 namespace ce::game {
 
 namespace {
 constexpr int kIconSize = 32;
+
+#ifdef _WIN32
+// SDL 트레이의 숨김 창(클래스 "SDL_TRAY"). SDL_Tray 는 불투명 구조체라 창을 직접 찾아 둔다
+HWND                         g_trayHwnd = nullptr;
+WNDPROC                      g_trayPrevProc = nullptr;
+TrayApp*                     g_trayApp = nullptr;
+LPTOP_LEVEL_EXCEPTION_FILTER g_prevCrashFilter = nullptr;
+
+// SDL 을 거치지 않고 알림 영역 아이콘을 바로 지운다 (크래시·세션 종료처럼 Shutdown 이 못 도는 경우).
+// SDL 은 트레이마다 1부터 매긴 uID 를 쓰고 이 프로세스엔 트레이가 하나뿐이라 앞쪽 몇 개만 지우면 된다
+void RemoveTrayIconNow()
+{
+    if (!g_trayHwnd) return;
+    for (UINT id = 1; id <= 8; ++id) {
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = g_trayHwnd;
+        nid.uID = id;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+LONG WINAPI TrayCrashFilter(EXCEPTION_POINTERS* info)
+{
+    RemoveTrayIconNow(); // 크래시 후 유령 아이콘이 남지 않게
+    return g_prevCrashFilter ? g_prevCrashFilter(info) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+LRESULT CALLBACK TraySubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg) {
+    case WM_CLOSE:
+        // /F 없는 taskkill·Restart Manager 의 종료 요청. 그대로 두면 이 창만 파괴되어 메뉴가 죽고 아이콘·프로세스는 남는다
+        if (g_trayApp) g_trayApp->Quit();
+        return 0;
+    case WM_ENDSESSION:
+        // 로그오프·종료: 이 메시지가 돌아가면 프로세스가 곧 끝나 Shutdown 이 못 돌 수 있으므로 아이콘부터 지운다
+        if (wParam) {
+            RemoveTrayIconNow();
+            if (g_trayApp) g_trayApp->Quit();
+        }
+        break;
+    default:
+        break;
+    }
+    return CallWindowProcW(g_trayPrevProc, hwnd, msg, wParam, lParam);
+}
+
+BOOL CALLBACK FindTrayWindow(HWND hwnd, LPARAM out)
+{
+    wchar_t cls[32] = {};
+    if (GetClassNameW(hwnd, cls, 32) && wcscmp(cls, L"SDL_TRAY") == 0) {
+        *reinterpret_cast<HWND*>(out) = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+#endif
 
 // 점이 볼록 사각형(시계 방향 꼭짓점 4개) 안에 있는지
 bool InQuad(const float (*q)[2], float x, float y)
@@ -159,7 +222,38 @@ bool TrayApp::CreateTrayIcon()
     add("PIP 닫기", [](void* self, SDL_TrayEntry*) { static_cast<TrayApp*>(self)->ClosePip(); });
     SDL_InsertTrayEntryAt(menu, -1, nullptr, SDL_TRAYENTRY_BUTTON); // 구분선
     add("종료", [](void* self, SDL_TrayEntry*) { static_cast<TrayApp*>(self)->Quit(); });
+#ifdef _WIN32
+    // 트레이 숨김 창을 가로채 바깥 종료 요청·세션 종료를 정상 종료로 돌리고, 크래시 때 아이콘을 지운다
+    HWND trayHwnd = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), FindTrayWindow, reinterpret_cast<LPARAM>(&trayHwnd));
+    if (trayHwnd) {
+        g_trayHwnd = trayHwnd;
+        g_trayApp = this;
+        g_trayPrevProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(trayHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TraySubclassProc)));
+        if (!g_trayPrevProc) {
+            g_trayApp = nullptr;
+            CE_LOG_WARN("트레이 창 가로채기 실패 (%lu) — 바깥 종료 요청 시 아이콘이 남을 수 있음", GetLastError());
+        }
+        g_prevCrashFilter = SetUnhandledExceptionFilter(TrayCrashFilter);
+    } else {
+        CE_LOG_WARN("트레이 숨김 창을 찾지 못했습니다 — 크래시·바깥 종료 시 아이콘이 남을 수 있음");
+    }
+#endif
     return true;
+}
+
+void TrayApp::ReleaseTrayHooks()
+{
+#ifdef _WIN32
+    if (!g_trayHwnd) return;
+    SetUnhandledExceptionFilter(g_prevCrashFilter);
+    g_prevCrashFilter = nullptr;
+    if (g_trayPrevProc && IsWindow(g_trayHwnd))
+        SetWindowLongPtrW(g_trayHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_trayPrevProc));
+    g_trayPrevProc = nullptr;
+    g_trayApp = nullptr;
+    g_trayHwnd = nullptr;
+#endif
 }
 
 void TrayApp::OpenPipAt(int screenX, int screenY)
@@ -216,10 +310,30 @@ void TrayApp::TogglePipRecording()
     m_pip->ToggleRecording();
 }
 
+void TrayApp::StripRecordArgs()
+{
+    std::vector<std::string> kept;
+    kept.reserve(m_pipArgs.size());
+    for (size_t i = 0; i < m_pipArgs.size(); ++i) {
+        const std::string& a = m_pipArgs[i];
+        if (a == "--record") {
+            if (i + 1 < m_pipArgs.size() && !m_pipArgs[i + 1].empty() && m_pipArgs[i + 1][0] != '-') ++i; // 경로 인자도 뺀다
+            continue;
+        }
+        kept.push_back(a); // --record-fps 등 녹화 옵션은 단축키 녹화에도 쓰이므로 남긴다
+    }
+    m_pipArgs = std::move(kept);
+}
+
 SDL_AppResult TrayApp::HandleEvent(const SDL_Event& e)
 {
     if (m_input.Dispatch(e)) return SDL_APP_CONTINUE;
-    if (e.type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS; // 로그오프 등 진짜 종료
+    if (e.type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS; // SDL 이 보내는 진짜 종료
+    // 대기용 숨김 창에 온 닫기 요청 = 바깥에서 온 정상 종료 요청 (/F 없는 taskkill 등은 최상위 창마다 WM_CLOSE 를 보낸다)
+    if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && m_wakeWindow && e.window.windowID == SDL_GetWindowID(m_wakeWindow)) {
+        CE_LOG_INFO("종료 요청을 받아 트레이 모드를 끝냅니다");
+        return SDL_APP_SUCCESS;
+    }
     if (m_pip && m_pip->HandleEvent(e) != SDL_APP_CONTINUE) ClosePip(); // Esc → PIP 만 닫기
     return SDL_APP_CONTINUE;
 }
@@ -257,6 +371,9 @@ SDL_AppResult TrayApp::Tick()
             for (std::string& a : m_pipArgs) args.push_back(a.data());
             if (pip->Init(static_cast<int>(args.size()), args.data())) {
                 m_pip = std::move(pip);
+                // --record 는 처음 연 PIP 에만 적용한다 (다시 열 때마다 새 녹화가 생기고, 숨겨도 녹화 때문에 대기로 못 들어감).
+                // 이후 녹화는 Ctrl+Alt+F9 로
+                StripRecordArgs();
             } else {
                 CE_LOG_ERROR("PIP 열기 실패");
                 pip->Shutdown();
@@ -284,6 +401,7 @@ void TrayApp::Shutdown()
         m_pip->Shutdown();
         m_pip.reset();
     }
+    ReleaseTrayHooks();
     if (m_tray) SDL_DestroyTray(m_tray);
     m_tray = nullptr;
     if (m_icon) SDL_DestroySurface(m_icon);

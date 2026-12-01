@@ -111,14 +111,18 @@ constexpr float kCornerBand = 20.0f; // 모서리는 둥근 만큼 넓게 잡는
 
 // 가장자리는 앱이 직접 크기 조절(NORMAL → 마우스 이벤트 수신), 나머지는 끌어서 창 이동.
 // (투명 픽셀은 레이어드 창이 애초에 클릭을 받지 않음)
-SDL_HitTestResult SDLCALL PipHitTest(SDL_Window*, const SDL_Point*, void* data)
+SDL_HitTestResult SDLCALL PipHitTest(SDL_Window*, const SDL_Point* area, void* data)
 {
 #ifdef _WIN32
-    POINT pt{};
+    // SDL 이 넘긴 점(WM_NCHITTEST 가 가리킨 클라이언트 좌표, 물리 px)으로 판정한다.
+    // GetCursorPos 는 메시지 처리가 늦어지면 클릭한 곳이 아니라 지금 커서 위치라 끌기·크기 조절·버튼이 뒤바뀐다
     const auto* pip = static_cast<const PipApp*>(data);
-    if (GetCursorPos(&pt) && (pip->EdgeAt(pt.x, pt.y) || pip->ButtonAt(pt.x, pt.y) || pip->UIBlocksAt(pt.x, pt.y)))
+    POINT pt{ area ? area->x : 0, area ? area->y : 0 };
+    if (area && ClientToScreen(static_cast<HWND>(pip->NativeWindow()), &pt) &&
+        (pip->EdgeAt(pt.x, pt.y) || pip->ButtonAt(pt.x, pt.y) || pip->UIBlocksAt(pt.x, pt.y)))
         return SDL_HITTEST_NORMAL; // 가장자리·창 버튼·게임 UI 는 앱이 직접 처리
 #else
+    (void)area;
     (void)data;
 #endif
     return SDL_HITTEST_DRAGGABLE;
@@ -224,7 +228,9 @@ void PipApp::SetCaptionButtons(uint32_t buttons, bool leftSide)
 uint32_t PipApp::ButtonAt(int sx, int sy) const
 {
 #ifdef _WIN32
-    if (!m_hwnd || m_hover <= 0.0f) return 0; // 버튼이 안 보일 땐 누를 수 없다
+    // 페이드 중이어도 판정한다 — 커서가 막 들어와 m_hover 가 0 인 첫 클릭이 창 끌기로 새지 않게
+    // (커서가 창 위에 있으면 버튼은 곧 보이기 시작한다)
+    if (!m_hwnd) return 0;
     RECT wr{};
     if (!GetWindowRect(static_cast<HWND>(m_hwnd), &wr)) return 0;
     const int x = sx - wr.left, y = sy - wr.top;
@@ -334,6 +340,15 @@ void PipApp::Minimize()
 void PipApp::Show()
 {
     if (!m_window) return;
+#ifdef _WIN32
+    // 숨긴 채 옮겨 달라는 요청(MoveCenterTo)이 있으면 보이기 전에 먼저 옮긴다.
+    // 안 그러면 숨길 때의 마지막 프레임이 예전 위치에 한 프레임 보였다가 다음 Present 에서 이동한다
+    if (m_hasPendingPos && m_hwnd) {
+        const HWND h = static_cast<HWND>(m_hwnd);
+        if (!IsWindowVisible(h) && !IsIconic(h))
+            SetWindowPos(h, nullptr, m_pendingX, m_pendingY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+#endif
     if (m_activateOnShow) {
         SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "1");
         SDL_ShowWindow(m_window);
@@ -661,9 +676,10 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
 #ifdef _WIN32
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
         if (e.button.button != SDL_BUTTON_LEFT) break;
-        POINT pt{};
+        // 지금 커서가 아니라 이벤트가 난 지점으로 판정 (프레임 대기 중 커서가 움직여도 누른 곳 기준)
+        POINT pt{ static_cast<LONG>(std::lround(e.button.x)), static_cast<LONG>(std::lround(e.button.y)) };
         RECT wr{};
-        if (!GetCursorPos(&pt) || !GetWindowRect(static_cast<HWND>(m_hwnd), &wr)) break;
+        if (!ClientToScreen(static_cast<HWND>(m_hwnd), &pt) || !GetWindowRect(static_cast<HWND>(m_hwnd), &wr)) break;
         if (const uint32_t btn = ButtonAt(pt.x, pt.y)) { // 창 버튼: 뗄 때 같은 버튼 위면 실행
             m_pressedButton = m_hotButton = btn;
             m_buttonsDirty = true;
@@ -690,9 +706,9 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
             m_uiReleasePending = true; // 한 프레임 안에 눌렀다 뗀 클릭도 UISystem 이 누름을 보게 한 프레임 유지
         }
         if (e.button.button == SDL_BUTTON_LEFT && m_pressedButton) {
-            POINT pt{};
+            POINT pt{ static_cast<LONG>(std::lround(e.button.x)), static_cast<LONG>(std::lround(e.button.y)) };
             const uint32_t pressed = m_pressedButton;
-            const uint32_t under = GetCursorPos(&pt) ? ButtonAt(pt.x, pt.y) : 0;
+            const uint32_t under = ClientToScreen(static_cast<HWND>(m_hwnd), &pt) ? ButtonAt(pt.x, pt.y) : 0;
             m_pressedButton = 0;
             m_buttonsDirty = true;
             SDL_CaptureMouse(false);
@@ -908,7 +924,12 @@ SDL_AppResult PipApp::Tick()
     // 최소화·숨김 중엔 그리지 않는다 (위치 계산도 -32000 좌표가 되므로 건너뜀).
     // 단 녹화 중이면 영상이 멈추거나 --record-seconds 가 끝나지 않으므로 화면 표시만 빼고 계속 그린다
     const bool shown = IsShown();
-    if (!shown && !m_recorder.IsRecording()) {
+    const bool idle = !shown && !m_recorder.IsRecording();
+    if (idle != m_audioPaused) { // 숨기면 월드와 함께 소리도 멈춘다
+        Audio::SetPaused(idle);
+        m_audioPaused = idle;
+    }
+    if (idle) {
         m_lastTicks = frameStart;
         SDL_Delay(15);
         return SDL_APP_CONTINUE;

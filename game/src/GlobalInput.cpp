@@ -17,6 +17,7 @@ namespace {
 GlobalInput* g_instance = nullptr; // 훅 프로시저는 사용자 데이터를 받지 못하므로 하나만 허용
 
 constexpr UINT      kPendingMs = 250;      // 첫 버튼 뒤 두 번째 버튼을 기다리는 시간
+constexpr uint64_t  kGestureStaleMs = 15000; // 제스처가 이보다 오래 이어진 채 새 누름이 오면 뗌을 놓친 것으로 본다
 constexpr int       kPendingMovePx = 8;    // 기다리는 동안 이만큼 넘게 움직이면 보통 끌기로 본다
 constexpr ULONG_PTR kReplayTag = 0xCE1A7E; // 다시 보낸 입력 표시 (훅이 자기 입력을 다시 잡지 않게)
 
@@ -134,7 +135,16 @@ bool GlobalInput::Start()
         return false;
     }
     g_instance = this;
+    // 이전 실행(Stop 후 재시작)에서 남은 훅 상태를 모두 지운다 (훅 스레드가 아직 없으므로 경합 없음)
     m_injectQueued = 0;
+    m_down = 0;
+    m_active = -1;
+    m_fired = false;
+    m_swallowed = 0;
+    m_pending = 0;
+    m_pendingTick = 0;
+    m_timer = 0; // 죽은 스레드의 타이머 ID 는 의미 없다
+    m_activeTick = 0;
     std::promise<bool> ready;
     std::future<bool> result = ready.get_future();
     DWORD hookError = 0; // 훅 스레드의 GetLastError (promise 가 넘겨주는 순간 이전에 쓰므로 메인에서 읽어도 안전)
@@ -220,6 +230,7 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
     }
 
     if (down) {
+        Reconcile(bit);
         m_down |= bit;
         if (m_active >= 0) { // 제스처 중 추가로 누른 버튼도 삼킨다
             m_swallowed |= bit;
@@ -230,6 +241,7 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
                 const Binding& b = m_bindings[i];
                 if ((b.buttons & bit) && (b.buttons & m_pending) && (m_down & b.buttons) == b.buttons && ModsHeld(b.mods)) {
                     m_active = static_cast<int>(i); // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작
+                    m_activeTick = GetTickCount64();
                     m_fired = false;
                     m_swallowed = m_pending | bit;
                     m_startX = m_pendingX;
@@ -321,6 +333,45 @@ void GlobalInput::OnTimer()
 {
 #ifdef _WIN32
     if (m_pending && GetTickCount64() - m_pendingTick >= kPendingMs) FlushPending(false); // 길게 누름 → 원래 동작
+#endif
+}
+
+void GlobalInput::Reconcile(uint32_t bit)
+{
+#ifdef _WIN32
+    // 보안 데스크톱 전환(Ctrl+Alt+Del·UAC)이나 권한 높은 창 위에서 뗀 입력은 저수준 훅에 안 올 수 있다.
+    // 1) 삼키지 않은 버튼(시스템에 그대로 전달된 것)은 GetAsyncKeyState 가 실제 상태를 알므로 그걸로 맞춘다.
+    //    삼킨·보류·재전송 대기 버튼은 시스템이 모르므로 기록을 믿는다. 지금 누른 bit 는 아직 반영 전이라 제외
+    const uint32_t trusted = m_swallowed | m_pending | m_injectQueued | bit;
+    m_down = (m_down & trusted) | (PhysicalButtons() & ~trusted);
+    // 2) 제스처가 비정상적으로 오래 이어지면 뗌을 놓친 것으로 보고 푼다 (안 그러면 이후 모든 클릭을 삼킨다)
+    if (m_active >= 0 && GetTickCount64() - m_activeTick > kGestureStaleMs) {
+        CE_LOG_WARN("전역 입력: 제스처의 뗌을 놓친 것으로 보고 상태를 초기화합니다");
+        m_down &= ~m_swallowed;
+        m_swallowed = 0;
+        m_active = -1;
+        m_fired = false;
+    }
+#else
+    (void)bit;
+#endif
+}
+
+uint32_t GlobalInput::PhysicalButtons()
+{
+#ifdef _WIN32
+    // GetAsyncKeyState 는 물리 버튼 기준이라, 왼손잡이 설정(좌우 바꿈)이면 논리 좌우와 반대로 읽는다
+    const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+    auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    uint32_t b = 0;
+    if (held(swapped ? VK_RBUTTON : VK_LBUTTON)) b |= kMouseLeft;
+    if (held(swapped ? VK_LBUTTON : VK_RBUTTON)) b |= kMouseRight;
+    if (held(VK_MBUTTON)) b |= kMouseMiddle;
+    if (held(VK_XBUTTON1)) b |= kMouseX1;
+    if (held(VK_XBUTTON2)) b |= kMouseX2;
+    return b;
+#else
+    return 0;
 #endif
 }
 
