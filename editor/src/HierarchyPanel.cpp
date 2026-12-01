@@ -6,6 +6,7 @@
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
 #include "ce/Tilemap2D.h"
+#include "ce/Events.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -64,6 +65,9 @@ const char* TypeLabel(const GameObject& o)
     if (o.GetComponent<FirstPersonController>()) return "플레이어";
     if (o.GetComponent<PlatformerController2D>()) return "2D 플레이어";
     if (o.GetComponent<Tilemap>()) return "타일맵";
+    if (o.GetComponent<Joint2D>()) return "조인트";
+    if (o.GetComponent<TriggerEvent2D>() || o.GetComponent<EventSender>()) return "이벤트 보내기";
+    if (o.GetComponent<EventResponse>() && !o.GetComponent<SpriteRenderer>()) return "이벤트 받기";
     if (o.GetComponent<Collectible2D>()) return "수집 아이템";
     if (auto* rb = o.GetComponent<Rigidbody2D>(); rb && rb->bodyType == BodyType2D::Dynamic) return "2D 물리";
     if (o.GetComponent<SpriteRenderer>())

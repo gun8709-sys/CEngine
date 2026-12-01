@@ -8,6 +8,7 @@
 #include "ce/Camera.h"
 #include "ce/Effects.h"
 #include "ce/GameObject.h"
+#include "ce/Events.h"
 #include "ce/UI.h"
 
 namespace ce {
@@ -49,6 +50,7 @@ public:
     // 게임
     float killZ = -50.0f; // 이 높이 아래로 떨어진 플레이어는 시작 위치로 (UE KillZ)
     Vec2  gravity2D{ 0.0f, -9.81f }; // 2D 물리 중력 (m/s²)
+    std::string layerNames = "Default,Player,Enemy,Item,Ground,Ghost"; // 2D 충돌 레이어 이름 (쉼표 구분, 0번부터)
 };
 
 // 씬 = 월드 (Unity Scene + UE UWorld). 루트 게임 오브젝트 목록과 월드 설정을 가진다.
@@ -97,6 +99,9 @@ public:
     // 게임 UI (캔버스 레이아웃·마우스 상호작용·이벤트)
     UISystem&           UI() { return m_ui; }
     const UISystem&     UI() const { return m_ui; }
+    // 이벤트 버스 (EventSender·TriggerEvent2D·UIButton·Collectible2D → EventResponse·코드 구독)
+    EventBus&           Events() { return m_events; }
+    const EventBus&     Events() const { return m_events; }
     // 2D 물리 (플레이 중에만 Running)
     PhysicsWorld2D&       Physics2D() { return *m_physics2D; }
     const PhysicsWorld2D& Physics2D() const { return *m_physics2D; }
@@ -140,6 +145,7 @@ private:
     std::vector<PendingReparent> m_pendingReparent; // Tick·정리 중 SetParent 는 순회 뒤에 적용
     EffectSystem m_effects;
     UISystem     m_ui;
+    EventBus     m_events;
     std::unique_ptr<PhysicsWorld2D> m_physics2D;
 };
 

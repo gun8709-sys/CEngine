@@ -529,6 +529,21 @@ const std::vector<Tool>& Tools()
                   }
               Fail("텍스처 애셋을 찾을 수 없습니다: " + key);
           } },
+        // ── 이벤트 (월드 이벤트 버스) ──
+        { "events_recent", "플레이 중 월드 이벤트 버스에 오간 최근 이벤트 (최대 50개)", "{}",
+          [](ToolCtx& t, const json&) {
+              json arr = json::array();
+              for (const auto& r : t.ctx.ActiveWorld().Events().Recent())
+                  arr.push_back({ { "time", r.time }, { "name", r.name }, { "sender", r.sender }, { "other", r.other } });
+              return json{ { "events", arr } };
+          } },
+        { "event_emit", "이벤트 보내기 (플레이 중). sender/other = 오브젝트 이름", R"({"name":{"type":"string"},"sender":{"type":"string"},"other":{"type":"string"},"value":{"type":"number"}})",
+          [](ToolCtx& t, const json& a) {
+              World& w = t.ctx.ActiveWorld();
+              if (!w.IsPlaying()) Fail("플레이 중에만 보낼 수 있습니다");
+              w.Events().Emit(a.value("name", ""), w.FindByName(a.value("sender", "")), w.FindByName(a.value("other", "")), a.value("value", 0.0f));
+              return json{ { "ok", true } };
+          } },
         { "tile_tool", "에디터 타일 칠하기 도구 선택: tool=none|brush|erase|rect, tile=칠할 타일 번호", R"({"tool":{"type":"string"},"tile":{"type":"integer"}})",
           [](ToolCtx& t, const json& a) {
               const std::string tool = a.value("tool", "");
@@ -703,10 +718,12 @@ const std::vector<Tool>& Tools()
               return json{ { "previewing", true } };
           } },
         // ── 뷰포트·로그 ──
-        { "viewport_set_camera", "에디터 뷰포트 카메라 위치·바라볼 점", R"({"position":{"type":"array","items":{"type":"number"}},"lookAt":{"type":"array","items":{"type":"number"}}})",
+        { "viewport_set_camera", "에디터 뷰포트 카메라 위치·바라볼 점. 2D 보기에서는 position 의 x,y 가 화면 가운데, orthoHalfHeight = 보이는 높이의 절반(m)",
+          R"({"position":{"type":"array","items":{"type":"number"}},"lookAt":{"type":"array","items":{"type":"number"}},"orthoHalfHeight":{"type":"number"}})",
           [](ToolCtx& t, const json& a) {
               Camera& cam = t.app.ViewportClient().Camera();
               if (a.contains("position")) detail::JsonToFloats(a["position"], cam.pos, 3);
+              if (a.contains("orthoHalfHeight")) cam.orthoHalfHeight = std::max(a["orthoHalfHeight"].get<float>(), 0.1f);
               if (a.contains("lookAt")) {
                   float target[3] = {};
                   detail::JsonToFloats(a["lookAt"], target, 3);

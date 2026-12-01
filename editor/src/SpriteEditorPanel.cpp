@@ -160,10 +160,13 @@ void DrawSpriteEditorPanel(bool* open, EditorContext& ctx, GpuContext& gpu)
         const ImVec2 size(static_cast<float>(t.width) * z, static_cast<float>(t.height) * z);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float ck = 8.0f * std::max(1.0f, std::floor(z / 2.0f));
-        for (float y = 0; y < size.y; y += ck)
-            for (float x = 0; x < size.x; x += ck)
+        const int ckx = static_cast<int>(std::ceil(size.x / ck)), cky = static_cast<int>(std::ceil(size.y / ck));
+        for (int iy = 0; iy < cky; ++iy)
+            for (int ix = 0; ix < ckx; ++ix) {
+                const float x = static_cast<float>(ix) * ck, y = static_cast<float>(iy) * ck;
                 dl->AddRectFilled(ImVec2(o.x + x, o.y + y), ImVec2(o.x + std::min(x + ck, size.x), o.y + std::min(y + ck, size.y)),
-                                  (static_cast<int>(x / ck + y / ck) & 1) ? IM_COL32(70, 70, 70, 255) : IM_COL32(52, 52, 52, 255));
+                                  ((ix + iy) & 1) ? IM_COL32(70, 70, 70, 255) : IM_COL32(52, 52, 52, 255));
+            }
         const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
         if (gtex) {
             if (pio.DrawCallback_SetSamplerNearest) dl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);

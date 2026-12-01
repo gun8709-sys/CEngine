@@ -347,6 +347,8 @@ void UISystem::Emit(World& world, UIButton& button)
         if (!live) break; // 이벤트를 낸 오브젝트가 사라짐
         s.fn(eventName, *live);
     }
+    // 월드 이벤트 버스로도 (Details 의 '이벤트 받기' 컴포넌트가 버튼 클릭에 반응)
+    if (GameObject* live = world.Find(srcId)) world.Events().Emit(eventName, live);
 }
 
 } // namespace ce

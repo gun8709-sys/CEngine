@@ -50,6 +50,8 @@ $ed = Get-Process ce_editor | Select-Object -First 1
 Start-Sleep -Milliseconds 300
 M object_select @{ id = "" } | Out-Null
 M tile_tool @{ tool = "none" } | Out-Null
+M viewport_set_camera @{ position = @(4.5, 3, 20); orthoHalfHeight = 6.2 } | Out-Null # 이전 작업의 카메라 위치와 상관없이 같은 화면
+Start-Sleep -Milliseconds 300
 MoveTo (Screen 0 -6)
 if (-not $NoRecord) { M record_start @{ target = "editor"; fps = 30; path = $Out } | Out-Null }
 $sw.Restart()

@@ -119,6 +119,8 @@ public:
     float gravity = 32.0f;
     float maxFallSpeed = 20.0f;
     float coyoteTime = 0.08f;     // 발판을 벗어난 직후에도 점프 허용(초)
+    float pushSpeed = 2.5f;       // 동적 물체를 미는 속도 (m/s, 0 = 밀지 않고 통과)
+    float maxPushMass = 10.0f;    // 이보다 무거운 물체는 못 민다 (kg). 무거울수록 천천히
     Vec2  colliderSize{ 0.7f, 1.0f };
     bool  flipSprite = true;      // 이동 방향으로 스프라이트 좌우 뒤집기
     // 애니메이션 칸 구간 (-1 이면 바꾸지 않음)
@@ -135,7 +137,7 @@ public:
     bool GetLocalBounds(Vec3& mn, Vec3& mx) const override;
 
 private:
-    struct Box2 { float x0, y0, x1, y1; bool landOnly; }; // landOnly = 동적 물리 몸체: 위에서 내려앉을 때만 막는다 (옆으로는 밀고 지나감)
+    struct Box2 { float x0, y0, x1, y1; bool landOnly; class Rigidbody2D* rb; }; // landOnly = 동적 몸체 (위에서만 막고, 옆은 pushSpeed 로 민다)
     void MoveAxis(int axis, float delta, const std::vector<Box2>& boxes);
     Vec3  m_pos;
     Vec3  m_spawn;
@@ -143,6 +145,8 @@ private:
     bool  m_onGround = false;
     float m_sinceGround = 1.0f;
     bool  m_jumpHeld = false;
+    struct Push { class Rigidbody2D* rb; float dir; };
+    std::vector<Push> m_pushes;
 };
 
 // 대상 오브젝트를 부드럽게 따라가는 카메라 (보통 카메라 오브젝트에 붙인다). Z 는 그대로 둔다

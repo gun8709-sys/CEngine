@@ -8,6 +8,7 @@
 #include <box2d/box2d.h>
 
 #include "ce/DebugDraw.h"
+#include "ce/Events.h"
 #include "ce/Log.h"
 #include "ce/Sprite2D.h"
 #include "ce/UI.h"
@@ -59,6 +60,8 @@ CE_IMPLEMENT_CLASS(Collider2D, "2D 충돌체")
 {
     type.Property(&Collider2D::offset, "offset", "오프셋(m)").Speed(0.01f);
     type.Property(&Collider2D::isTrigger, "isTrigger", "트리거").Tooltip("밀어내지 않고 들어옴·나감만 알린다");
+    type.Property(&Collider2D::layer, "layer", "레이어").Range(0.0f, 31.0f).Layer().Category("충돌 레이어");
+    type.Property(&Collider2D::collidesWith, "collidesWith", "부딪힐 레이어").LayerMask().Category("충돌 레이어");
     type.Property(&Collider2D::density, "density", "밀도(kg/m²)").Range(0.0f, 100000.0f).Speed(0.05f).Category("재질");
     type.Property(&Collider2D::friction, "friction", "마찰").Range(0.0f, 10.0f).Speed(0.01f).Category("재질");
     type.Property(&Collider2D::restitution, "restitution", "튕김").Range(0.0f, 1.0f).Speed(0.01f).Category("재질");
@@ -80,6 +83,44 @@ CE_IMPLEMENT_CLASS(CapsuleCollider2D, "2D 캡슐 충돌체")
     type.Property(&CapsuleCollider2D::size, "size", "크기(m)").Range(0.001f, 100000.0f).Speed(0.01f).Tooltip("전체 너비·높이 (세로 캡슐)");
 }
 
+CE_IMPLEMENT_CLASS(Joint2D, "2D 조인트")
+{
+    type.Require(Rigidbody2D::StaticType());
+    type.Property(&Joint2D::connectedObject, "connectedObject", "연결 상대 이름").Tooltip("비우면 월드의 고정점에 잇는다");
+    type.Property(&Joint2D::anchor, "anchor", "내 연결점(로컬)").Speed(0.01f);
+    type.Property(&Joint2D::autoConnectedAnchor, "autoConnectedAnchor", "상대 연결점 자동").Tooltip("시작할 때 내 연결점과 같은 위치");
+    type.Property(&Joint2D::connectedAnchor, "connectedAnchor", "상대 연결점").Speed(0.01f).Tooltip("상대 로컬 (상대가 없으면 월드 좌표)");
+    type.Property(&Joint2D::collideConnected, "collideConnected", "서로 부딪힘");
+}
+
+CE_IMPLEMENT_CLASS(HingeJoint2D, "2D 경첩 조인트")
+{
+    type.Property(&HingeJoint2D::useMotor, "useMotor", "모터 사용").Category("모터");
+    type.Property(&HingeJoint2D::motorSpeed, "motorSpeed", "모터 속도(도/초)").Speed(1.0f).Category("모터");
+    type.Property(&HingeJoint2D::maxMotorTorque, "maxMotorTorque", "최대 토크(N·m)").Range(0.0f, 1e6f).Speed(1.0f).Category("모터");
+    type.Property(&HingeJoint2D::useLimits, "useLimits", "각도 제한").Category("제한");
+    type.Property(&HingeJoint2D::lowerAngle, "lowerAngle", "최소 각도(도)").Range(-178.0f, 178.0f).Speed(0.5f).Category("제한");
+    type.Property(&HingeJoint2D::upperAngle, "upperAngle", "최대 각도(도)").Range(-178.0f, 178.0f).Speed(0.5f).Category("제한");
+}
+
+CE_IMPLEMENT_CLASS(DistanceJoint2D, "2D 거리 조인트")
+{
+    type.Property(&DistanceJoint2D::length, "length", "길이(m)").Range(-1.0f, 1000.0f).Speed(0.01f).Tooltip("음수면 시작할 때의 거리");
+    type.Property(&DistanceJoint2D::spring, "spring", "용수철");
+    type.Property(&DistanceJoint2D::frequency, "frequency", "진동수(Hz)").Range(0.01f, 60.0f).Speed(0.05f);
+    type.Property(&DistanceJoint2D::dampingRatio, "dampingRatio", "감쇠").Range(0.0f, 2.0f).Speed(0.01f);
+}
+
+CE_IMPLEMENT_CLASS(WheelJoint2D, "2D 바퀴 조인트")
+{
+    type.Property(&WheelJoint2D::axisAngle, "axisAngle", "서스펜션 방향(도)").Range(-180.0f, 180.0f).Speed(1.0f);
+    type.Property(&WheelJoint2D::frequency, "frequency", "서스펜션 Hz").Range(0.01f, 60.0f).Speed(0.05f);
+    type.Property(&WheelJoint2D::dampingRatio, "dampingRatio", "서스펜션 감쇠").Range(0.0f, 2.0f).Speed(0.01f);
+    type.Property(&WheelJoint2D::useMotor, "useMotor", "모터 사용").Category("모터");
+    type.Property(&WheelJoint2D::motorSpeed, "motorSpeed", "모터 속도(도/초)").Speed(1.0f).Tooltip("음수 = 시계 방향 = 오른쪽으로").Category("모터");
+    type.Property(&WheelJoint2D::maxMotorTorque, "maxMotorTorque", "최대 토크(N·m)").Range(0.0f, 1e6f).Speed(1.0f).Category("모터");
+}
+
 CE_IMPLEMENT_CLASS(Collectible2D, "2D 수집 아이템")
 {
     type.Require(Collider2D::StaticType(), &CircleCollider2D::StaticType(), &FitTriggerCircle);
@@ -87,6 +128,7 @@ CE_IMPLEMENT_CLASS(Collectible2D, "2D 수집 아이템")
     type.Property(&Collectible2D::value, "value", "점수").Range(-1000000.0f, 1000000.0f);
     type.Property(&Collectible2D::counterText, "counterText", "점수 글자 오브젝트").Tooltip("UIText 가 붙은 오브젝트 이름");
     type.Property(&Collectible2D::counterPrefix, "counterPrefix", "점수 앞 글자");
+    type.Property(&Collectible2D::eventName, "eventName", "수집 이벤트").Tooltip("수집하면 보낼 이벤트 이름 (이벤트 받기 컴포넌트와 연결)");
 }
 
 // ─── 공용 ───────────────────────────────────────────────────────────────────
@@ -188,6 +230,8 @@ b2ShapeDef MakeShapeDef(const Collider2D& c)
     d.isSensor = c.isTrigger;
     d.enableSensorEvents = true;
     d.enableContactEvents = true;
+    d.filter.categoryBits = 1ull << std::clamp(c.layer, 0, 31);
+    d.filter.maskBits = static_cast<uint64_t>(static_cast<uint32_t>(c.collidesWith));
     return d;
 }
 
@@ -226,6 +270,8 @@ struct PhysicsWorld2D::Impl
     std::unordered_map<GameObject*, Body> bodies;
     std::vector<Event> events;
     float acc = 0.0f;
+    std::vector<Joint2D*> pendingJoints; // 첫 계산 전에 연결할 조인트
+    b2BodyId ground = b2_nullBodyId;     // 월드 고정점 (조인트 상대가 없을 때)
 
     void ApplySettings(GameObject& o, Body& b)
     {
@@ -343,10 +389,50 @@ void PhysicsWorld2D::Stop()
     m->id = b2_nullWorldId;
     m->bodies.clear();
     m->events.clear();
+    m->pendingJoints.clear();
+    m->ground = b2_nullBodyId;
     m->world = nullptr;
 }
 
 bool PhysicsWorld2D::Running() const { return b2World_IsValid(m->id); }
+
+void PhysicsWorld2D::AddPendingJoint(Joint2D* joint)
+{
+    if (std::find(m->pendingJoints.begin(), m->pendingJoints.end(), joint) == m->pendingJoints.end()) m->pendingJoints.push_back(joint);
+}
+
+void PhysicsWorld2D::RemovePendingJoint(Joint2D* joint) { std::erase(m->pendingJoints, joint); }
+
+uint64_t PhysicsWorld2D::GroundBody()
+{
+    if (!Running()) return 0;
+    if (B2_IS_NULL(m->ground) || !b2Body_IsValid(m->ground)) {
+        b2BodyDef def = b2DefaultBodyDef();
+        m->ground = b2CreateBody(m->id, &def);
+    }
+    return b2StoreBodyId(m->ground);
+}
+
+uint32_t PhysicsWorld2D::WorldHandle() const { return b2StoreWorldId(m->id); }
+World*   PhysicsWorld2D::GetWorld() const { return m->world; }
+
+std::vector<std::string> PhysicsWorld2D::LayerNames(const World& world)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    for (char ch : world.settings.layerNames + ",") {
+        if (ch == ',') {
+            while (!cur.empty() && cur.front() == ' ') cur.erase(cur.begin());
+            while (!cur.empty() && cur.back() == ' ') cur.pop_back();
+            out.push_back(cur);
+            cur.clear();
+            if (out.size() >= 32) break;
+        } else {
+            cur += ch;
+        }
+    }
+    return out;
+}
 int  PhysicsWorld2D::BodyCount() const { return static_cast<int>(m->bodies.size()); }
 
 uint64_t PhysicsWorld2D::AcquireBody(GameObject& obj)
@@ -433,6 +519,14 @@ void PhysicsWorld2D::Step(float dt)
             b.k1 = now;
             break;
         }
+    }
+
+    // 조인트 연결 (모든 BeginPlay 가 끝난 뒤라 상대 몸체가 준비돼 있다)
+    if (!m->pendingJoints.empty()) {
+        std::vector<Joint2D*> list;
+        list.swap(m->pendingJoints);
+        for (Joint2D* j : list)
+            if (!j->TryCreate(*this)) m->pendingJoints.push_back(j);
     }
 
     // 2) 고정 간격 계산 (느린 프레임은 최대 횟수까지만 따라잡고 나머지는 버린다)
@@ -771,7 +865,189 @@ void Collectible2D::OnTriggerEnter2D(Collider2D* other)
                 ui->text = counterPrefix + std::to_string(cur + value);
             }
     CE_LOG_INFO("[2D] '%s' 수집 (%s)", Owner()->name.c_str(), who->name.c_str());
+    if (!eventName.empty()) w->Events().Emit(eventName, Owner(), who, static_cast<float>(value));
     w->Destroy(Owner());
 }
 
+// ─── 충돌 레이어 ────────────────────────────────────────────────────────────
+
+bool Collider2D::LayersCollide(const Collider2D& o) const
+{
+    const uint32_t catA = 1u << std::clamp(layer, 0, 31), catB = 1u << std::clamp(o.layer, 0, 31);
+    return (catA & static_cast<uint32_t>(o.collidesWith)) && (catB & static_cast<uint32_t>(collidesWith));
+}
+
+// ─── 조인트 ─────────────────────────────────────────────────────────────────
+
+void Joint2D::BeginPlay()
+{
+    m_joint = 0;
+    if (PhysicsWorld2D* p = PhysicsOf(*this)) p->AddPendingJoint(this);
+}
+
+void Joint2D::EndPlay()
+{
+    if (PhysicsWorld2D* p = PhysicsOf(*this)) {
+        p->RemovePendingJoint(this);
+        if (m_joint) {
+            const b2JointId j = b2LoadJointId(m_joint);
+            if (b2Joint_IsValid(j)) b2DestroyJoint(j); // 몸체가 먼저 지워졌으면 Box2D 가 이미 없앴다
+        }
+    }
+    m_joint = 0;
+}
+
+void Joint2D::WorldAnchors(Vec2& self, Vec2& other) const
+{
+    const Vec3 a = Owner()->WorldMatrix().TransformPoint({ anchor.x, anchor.y, 0.0f });
+    self = { a.x, a.y };
+    if (autoConnectedAnchor) {
+        other = self;
+        return;
+    }
+    World* w = GetWorld();
+    GameObject* o = (w && !connectedObject.empty()) ? w->FindByName(connectedObject) : nullptr;
+    if (o) {
+        const Vec3 b = o->WorldMatrix().TransformPoint({ connectedAnchor.x, connectedAnchor.y, 0.0f });
+        other = { b.x, b.y };
+    } else {
+        other = connectedAnchor; // 월드 좌표
+    }
+}
+
+bool Joint2D::TryCreate(PhysicsWorld2D& p)
+{
+    if (m_joint || !enabled) return true;
+    World* w = p.GetWorld();
+    if (!w) return true;
+    const uint64_t bodyB = p.BodyOf(*Owner());
+    if (!bodyB) return false; // 내 몸체가 아직 없다
+    uint64_t bodyA = 0;
+    if (connectedObject.empty()) {
+        bodyA = p.GroundBody();
+    } else {
+        GameObject* o = w->FindByName(connectedObject);
+        if (!o) {
+            CE_LOG_WARN("[2D 조인트] '%s' 의 연결 상대 '%s' 를 찾지 못함", Owner()->name.c_str(), connectedObject.c_str());
+            return true;
+        }
+        bodyA = p.AcquireBody(*o); // 몸체가 없으면 정적 몸체로
+    }
+    if (!bodyA || bodyA == bodyB) return true;
+    Vec2 ws, wo;
+    WorldAnchors(ws, wo);
+    const b2Vec2 la = b2Body_GetLocalPoint(b2LoadBodyId(bodyA), { wo.x, wo.y });
+    const b2Vec2 lb = b2Body_GetLocalPoint(b2LoadBodyId(bodyB), { ws.x, ws.y });
+    m_joint = CreateJoint(p.WorldHandle(), bodyA, bodyB, { la.x, la.y }, { lb.x, lb.y }, wo, ws);
+    return true;
+}
+
+void Joint2D::DrawGizmos(DebugLines& lines, bool selected) const
+{
+    Vec2 ws, wo;
+    WorldAnchors(ws, wo);
+    const float z = Owner()->WorldPosition().z;
+    const Color c = selected ? Color{ 1.0f, 0.55f, 0.2f, 1 } : Color{ 1.0f, 0.55f, 0.2f, 0.5f };
+    lines.Line({ ws.x, ws.y, z }, { wo.x, wo.y, z }, c, true);
+    lines.Circle({ ws.x, ws.y, z }, { 0.12f, 0, 0 }, { 0, 0.12f, 0 }, c, 12, true);
+    lines.Circle({ wo.x, wo.y, z }, { 0.08f, 0, 0 }, { 0, 0.08f, 0 }, c, 12, true);
+}
+
+namespace {
+b2JointDef BaseDef(uint64_t bodyA, uint64_t bodyB, const Vec2& la, const Vec2& lb, bool collide, void* user)
+{
+    b2JointDef d{};
+    d.bodyIdA = b2LoadBodyId(bodyA);
+    d.bodyIdB = b2LoadBodyId(bodyB);
+    d.localFrameA = { { la.x, la.y }, b2Rot_identity };
+    d.localFrameB = { { lb.x, lb.y }, b2Rot_identity };
+    d.collideConnected = collide;
+    d.userData = user;
+    return d;
+}
+constexpr float kJointDegToRad = kPhysPi / 180.0f;
+} // namespace
+
+uint64_t HingeJoint2D::CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& la, const Vec2& lb, const Vec2&, const Vec2&)
+{
+    b2RevoluteJointDef d = b2DefaultRevoluteJointDef();
+    const b2JointDef base = BaseDef(bodyA, bodyB, la, lb, collideConnected, this);
+    d.base.bodyIdA = base.bodyIdA;
+    d.base.bodyIdB = base.bodyIdB;
+    d.base.localFrameA = base.localFrameA;
+    d.base.localFrameB = base.localFrameB;
+    d.base.collideConnected = base.collideConnected;
+    d.base.userData = base.userData;
+    d.enableMotor = useMotor;
+    d.motorSpeed = motorSpeed * kJointDegToRad;
+    d.maxMotorTorque = maxMotorTorque;
+    d.enableLimit = useLimits;
+    d.lowerAngle = std::clamp(std::min(lowerAngle, upperAngle), -178.0f, 178.0f) * kJointDegToRad;
+    d.upperAngle = std::clamp(std::max(lowerAngle, upperAngle), -178.0f, 178.0f) * kJointDegToRad;
+    return b2StoreJointId(b2CreateRevoluteJoint(b2LoadWorldId(world), &d));
+}
+
+void HingeJoint2D::SetMotorSpeed(float degPerSecond)
+{
+    motorSpeed = degPerSecond;
+    useMotor = true;
+    if (!m_joint) return;
+    const b2JointId j = b2LoadJointId(m_joint);
+    if (!b2Joint_IsValid(j)) return;
+    b2RevoluteJoint_EnableMotor(j, true);
+    b2RevoluteJoint_SetTargetMotorSpeed(j, degPerSecond * kJointDegToRad);
+    b2Joint_WakeBodies(j);
+}
+
+uint64_t DistanceJoint2D::CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& la, const Vec2& lb, const Vec2& wa,
+                                      const Vec2& wb)
+{
+    b2DistanceJointDef d = b2DefaultDistanceJointDef();
+    const b2JointDef base = BaseDef(bodyA, bodyB, la, lb, collideConnected, this);
+    d.base.bodyIdA = base.bodyIdA;
+    d.base.bodyIdB = base.bodyIdB;
+    d.base.localFrameA = base.localFrameA;
+    d.base.localFrameB = base.localFrameB;
+    d.base.collideConnected = base.collideConnected;
+    d.base.userData = base.userData;
+    const float dx = wb.x - wa.x, dy = wb.y - wa.y;
+    d.length = length >= 0.0f ? length : std::sqrt(dx * dx + dy * dy);
+    d.enableSpring = spring;
+    d.hertz = frequency;
+    d.dampingRatio = dampingRatio;
+    return b2StoreJointId(b2CreateDistanceJoint(b2LoadWorldId(world), &d));
+}
+
+uint64_t WheelJoint2D::CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& la, const Vec2& lb, const Vec2&, const Vec2&)
+{
+    b2WheelJointDef d = b2DefaultWheelJointDef();
+    const b2JointDef base = BaseDef(bodyA, bodyB, la, lb, collideConnected, this);
+    d.base.bodyIdA = base.bodyIdA;
+    d.base.bodyIdB = base.bodyIdB;
+    // 서스펜션 축 = A 프레임의 x 축 (몸통이 회전해 있어도 몸통 기준 방향)
+    const b2Rot bodyRot = b2Body_GetRotation(base.bodyIdA);
+    d.base.localFrameA = { base.localFrameA.p, b2InvMulRot(bodyRot, b2MakeRot(axisAngle * kJointDegToRad)) };
+    d.base.localFrameB = { base.localFrameB.p, b2InvMulRot(b2Body_GetRotation(base.bodyIdB), b2MakeRot(axisAngle * kJointDegToRad)) };
+    d.base.collideConnected = base.collideConnected;
+    d.base.userData = base.userData;
+    d.enableSpring = true;
+    d.hertz = frequency;
+    d.dampingRatio = dampingRatio;
+    d.enableMotor = useMotor;
+    d.motorSpeed = motorSpeed * kJointDegToRad;
+    d.maxMotorTorque = maxMotorTorque;
+    return b2StoreJointId(b2CreateWheelJoint(b2LoadWorldId(world), &d));
+}
+
+void WheelJoint2D::SetMotorSpeed(float degPerSecond)
+{
+    motorSpeed = degPerSecond;
+    useMotor = true;
+    if (!m_joint) return;
+    const b2JointId j = b2LoadJointId(m_joint);
+    if (!b2Joint_IsValid(j)) return;
+    b2WheelJoint_EnableMotor(j, true);
+    b2WheelJoint_SetTargetMotorSpeed(j, degPerSecond * kJointDegToRad);
+    b2Joint_WakeBodies(j);
+}
 } // namespace ce

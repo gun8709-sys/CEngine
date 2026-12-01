@@ -6,6 +6,7 @@
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
 #include "ce/Tilemap2D.h"
+#include "ce/Events.h"
 #include "ce/GameObject.h"
 #include "ce/Object.h"
 #include "ce/World.h"
@@ -85,6 +86,13 @@ void RegisterEngineTypes()
     CapsuleCollider2D::StaticType();
     Collectible2D::StaticType();
     Tilemap::StaticType();
+    Joint2D::StaticType();
+    HingeJoint2D::StaticType();
+    DistanceJoint2D::StaticType();
+    WheelJoint2D::StaticType();
+    EventSender::StaticType();
+    TriggerEvent2D::StaticType();
+    EventResponse::StaticType();
     TilemapCollider2D::StaticType();
     // 게임 UI
     UICanvas::StaticType();

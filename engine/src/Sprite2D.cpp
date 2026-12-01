@@ -66,6 +66,8 @@ CE_IMPLEMENT_CLASS(PlatformerController2D, "2D 플랫포머 이동")
     type.Property(&PlatformerController2D::gravity, "gravity", "중력(m/s²)").Range(0.0f, 500.0f).Speed(0.1f);
     type.Property(&PlatformerController2D::maxFallSpeed, "maxFallSpeed", "최대 낙하 속도").Range(0.1f, 500.0f).Speed(0.1f);
     type.Property(&PlatformerController2D::coyoteTime, "coyoteTime", "코요테 타임(초)").Range(0.0f, 0.5f).Speed(0.005f).Tooltip("발판을 벗어난 직후에도 점프 허용");
+    type.Property(&PlatformerController2D::pushSpeed, "pushSpeed", "미는 속도(m/s)").Range(0.0f, 50.0f).Speed(0.05f).Tooltip("동적 물체를 미는 속도 (0 = 밀지 않고 통과)");
+    type.Property(&PlatformerController2D::maxPushMass, "maxPushMass", "밀 수 있는 최대 질량(kg)").Range(0.0f, 100000.0f).Speed(0.1f);
     type.Property(&PlatformerController2D::colliderSize, "colliderSize", "충돌 크기(m)").Range(0.01f, 100.0f).Speed(0.01f).Tooltip("발 아래 중앙 기준 너비·높이");
     type.Property(&PlatformerController2D::flipSprite, "flipSprite", "방향 따라 뒤집기");
     type.Property(&PlatformerController2D::idleFirst, "idleFirst", "대기 시작 칸").Range(-1.0f, 1048575.0f).Category("애니메이션 칸");
@@ -312,13 +314,17 @@ void PlatformerController2D::MoveAxis(int axis, float delta, const std::vector<B
     p += delta;
     const float hw = colliderSize.x * 0.5f;
     for (const Box2& b : boxes) {
-        // 동적 몸체: 옆·아래에서는 통과 (키네마틱 몸체가 밀어낸다), 직전 발 위치가 윗면 위일 때만 착지
-        if (b.landOnly && (axis == 0 || delta > 0.0f || m_pos.y - delta < b.y1 - 0.05f)) continue;
+        // 동적 몸체: 위에서 내려앉을 때만 착지. 옆은 pushSpeed 가 있으면 막고 밀며, 없으면 통과
+        if (b.landOnly) {
+            if (axis == 0 && pushSpeed <= 0.0f) continue;
+            if (axis == 1 && (delta > 0.0f || m_pos.y - delta < b.y1 - 0.05f)) continue;
+        }
         const float px0 = m_pos.x - hw, px1 = m_pos.x + hw, py0 = m_pos.y, py1 = m_pos.y + colliderSize.y;
         if (!(px1 > b.x0 && px0 < b.x1 && py1 > b.y0 && py0 < b.y1)) continue;
         if (axis == 0) {
             p = delta > 0.0f ? b.x0 - hw - kSkin2D : b.x1 + hw + kSkin2D;
             m_vel.x = 0.0f;
+            if (b.landOnly && b.rb) m_pushes.push_back({ b.rb, delta > 0.0f ? 1.0f : -1.0f });
         } else if (delta > 0.0f) {
             p = b.y0 - colliderSize.y - kSkin2D; // 머리
             m_vel.y = 0.0f;
@@ -337,9 +343,10 @@ void PlatformerController2D::Tick(float dt)
     if (dt <= 0.0f || !world) return;
     dt = std::min(dt, 0.05f); // 긴 프레임에 벽을 뚫지 않게
 
-    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider · 2D 충돌체(트리거 제외)의 XY 사각형
+    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider · 2D 충돌체(트리거 제외, 레이어 규칙 적용)의 XY 사각형
     static thread_local std::vector<Box2> boxes;
     boxes.clear();
+    const Collider2D* selfCol = o->GetComponent<Collider2D>();
     world->ForEach([&](GameObject& g) {
         if (!g.active) return false;
         if (&g == o || g.IsDescendantOf(o)) return true;
@@ -347,21 +354,22 @@ void PlatformerController2D::Tick(float dt)
             if (c->enabled && c->IsA<BoxCollider>()) {
                 Vec3 mn, mx;
                 static_cast<const BoxCollider*>(c.get())->WorldAabb(mn, mx);
-                boxes.push_back({ mn.x, mn.y, mx.x, mx.y, false });
+                boxes.push_back({ mn.x, mn.y, mx.x, mx.y, false, nullptr });
             } else if (c->enabled && c->IsA<TilemapCollider2D>()) {
                 const auto* tc = static_cast<const TilemapCollider2D*>(c.get());
-                if (tc->isTrigger) continue;
+                if (tc->isTrigger || (selfCol && !selfCol->LayersCollide(*tc))) continue;
                 static thread_local std::vector<TileRect> rects;
                 rects.clear();
                 tc->WorldRects(rects);
-                for (const TileRect& r : rects) boxes.push_back({ r.x0, r.y0, r.x1, r.y1, false });
+                for (const TileRect& r : rects) boxes.push_back({ r.x0, r.y0, r.x1, r.y1, false, nullptr });
             } else if (c->enabled && c->IsA<Collider2D>()) {
                 const auto* col = static_cast<const Collider2D*>(c.get());
-                if (col->isTrigger) continue;
+                if (col->isTrigger || (selfCol && !selfCol->LayersCollide(*col))) continue;
                 Vec2 mn, mx;
                 col->WorldBounds2D(mn, mx);
-                const auto* rb = g.GetComponent<Rigidbody2D>();
-                boxes.push_back({ mn.x, mn.y, mx.x, mx.y, rb && rb->enabled && rb->bodyType == BodyType2D::Dynamic });
+                auto* rb = g.GetComponent<Rigidbody2D>();
+                const bool dyn = rb && rb->enabled && rb->bodyType == BodyType2D::Dynamic;
+                boxes.push_back({ mn.x, mn.y, mx.x, mx.y, dyn, dyn ? rb : nullptr });
             }
         return true;
     });
@@ -393,7 +401,17 @@ void PlatformerController2D::Tick(float dt)
     m_vel.y = std::max(m_vel.y - gravity * dt, -maxFallSpeed);
 
     m_pos = o->WorldPosition(); // 다른 곳에서 옮겼으면 반영
+    m_pushes.clear();
     MoveAxis(0, m_vel.x * dt, boxes);
+    // 밀기: 가벼울수록 빠르게 (최대 질량을 넘으면 못 민다)
+    for (const Push& ps : m_pushes) {
+        const float mass = ps.rb->Mass();
+        if (maxPushMass <= 0.0f || mass > maxPushMass) continue;
+        Vec2 v = ps.rb->Velocity();
+        const float speed = pushSpeed * (1.0f - 0.5f * mass / maxPushMass);
+        if (v.x * ps.dir < speed) v.x = ps.dir * speed;
+        ps.rb->SetVelocity(v);
+    }
     m_onGround = false;
     MoveAxis(1, m_vel.y * dt, boxes);
     if (m_vel.y <= 0.0f && !m_onGround) {

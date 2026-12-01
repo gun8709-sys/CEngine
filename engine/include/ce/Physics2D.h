@@ -78,6 +78,8 @@ class Collider2D : public Component
 public:
     Vec2  offset{ 0, 0 };
     bool  isTrigger = false;
+    int   layer = 0;          // 충돌 레이어 0..31 (이름은 월드 설정 layerNames)
+    int   collidesWith = -1;  // 부딪힐 레이어 비트 (-1 = 모두). 두 쪽 모두 상대 레이어를 허용해야 부딪힌다
     float density = 1.0f;     // kg/m² — 동적 몸체 질량
     float friction = 0.6f;
     float restitution = 0.0f; // 튕김 0..1
@@ -92,6 +94,8 @@ public:
     void DrawGizmos(DebugLines& lines, bool selected) const override;
     bool GetLocalBounds(Vec3& mn, Vec3& mx) const override;
     bool HasShape() const { return m_shape != 0; }
+    // 레이어 규칙상 두 충돌체가 부딪히는가 (플랫포머 이동도 같은 규칙)
+    bool LayersCollide(const Collider2D& other) const;
 
 protected:
     friend class PhysicsWorld2D;
@@ -140,7 +144,88 @@ protected:
     void LocalOutline(std::vector<Vec2>& pts) const override;
 };
 
-// 트리거에 수집자가 닿으면 사라지고 점수 글자(UIText)의 숫자를 올린다 (코인·아이템)
+// ─── 조인트 (두 몸체를 잇는다. connectedObject 를 비우면 월드의 고정점에 잇는다) ──────────────
+// 몸체는 플레이 시작 후 첫 물리 계산 전에 연결된다 (상대 오브젝트가 계층 어디에 있든). 붙이면 2D 강체가 자동으로 붙는다
+class Joint2D : public Component
+{
+    CE_CLASS(Joint2D, Component)
+public:
+    std::string connectedObject;        // 상대 오브젝트 이름 (비우면 월드 고정점)
+    Vec2        anchor{ 0, 0 };         // 내 로컬 연결점
+    bool        autoConnectedAnchor = true; // 상대 연결점 = 시작할 때 내 연결점과 같은 곳
+    Vec2        connectedAnchor{ 0, 0 };    // 상대 로컬 연결점 (상대가 없으면 월드 좌표)
+    bool        collideConnected = false;
+
+    virtual void SetMotorSpeed(float /*degPerSecond*/) {}
+    bool IsConnected() const { return m_joint != 0; }
+
+    void BeginPlay() override;
+    void EndPlay() override;
+    void DrawGizmos(DebugLines& lines, bool selected) const override;
+
+protected:
+    friend class PhysicsWorld2D;
+    bool TryCreate(PhysicsWorld2D& physics); // 만들었거나 포기하면 true
+    void WorldAnchors(Vec2& self, Vec2& other) const;
+    virtual uint64_t CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& localA, const Vec2& localB,
+                                 const Vec2& worldA, const Vec2& worldB) = 0;
+    uint64_t m_joint = 0;
+};
+
+// 경첩: 한 점을 중심으로 돈다 (문·시소·풍차·진자). 모터·각도 제한
+class HingeJoint2D : public Joint2D
+{
+    CE_CLASS(HingeJoint2D, Joint2D)
+public:
+    bool  useMotor = false;
+    float motorSpeed = 90.0f;      // 도/초 (양수 = 반시계)
+    float maxMotorTorque = 200.0f; // N·m
+    bool  useLimits = false;
+    float lowerAngle = -45.0f;     // 도 (시작 자세 기준)
+    float upperAngle = 45.0f;
+
+    void SetMotorSpeed(float degPerSecond) override;
+
+protected:
+    uint64_t CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& localA, const Vec2& localB, const Vec2& worldA,
+                         const Vec2& worldB) override;
+};
+
+// 거리: 두 점 사이 길이를 유지 (막대) 하거나 용수철처럼 늘었다 줄었다 한다
+class DistanceJoint2D : public Joint2D
+{
+    CE_CLASS(DistanceJoint2D, Joint2D)
+public:
+    float length = -1.0f;       // m (음수면 시작할 때 거리)
+    bool  spring = true;
+    float frequency = 2.0f;     // 용수철 진동수 (Hz)
+    float dampingRatio = 0.2f;  // 0 = 계속 출렁, 1 = 바로 멈춤
+
+protected:
+    uint64_t CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& localA, const Vec2& localB, const Vec2& worldA,
+                         const Vec2& worldB) override;
+};
+
+// 바퀴: 축 방향 서스펜션 + 회전 모터 (수레·자동차). 몸통(상대)에 바퀴(자신)를 잇는다
+class WheelJoint2D : public Joint2D
+{
+    CE_CLASS(WheelJoint2D, Joint2D)
+public:
+    float axisAngle = 90.0f;     // 서스펜션 방향 (도, 90 = 위아래)
+    float frequency = 5.0f;      // 서스펜션 Hz
+    float dampingRatio = 0.7f;
+    bool  useMotor = false;
+    float motorSpeed = -360.0f;  // 도/초 (음수 = 시계 방향 = 오른쪽으로 굴러감)
+    float maxMotorTorque = 40.0f;
+
+    void SetMotorSpeed(float degPerSecond) override;
+
+protected:
+    uint64_t CreateJoint(uint32_t world, uint64_t bodyA, uint64_t bodyB, const Vec2& localA, const Vec2& localB, const Vec2& worldA,
+                         const Vec2& worldB) override;
+};
+
+// 트리거에 수집자가 닿으면 점수 글자(UIText)의 숫자를 올린다 (코인·아이템)
 class Collectible2D : public Component
 {
     CE_CLASS(Collectible2D, Component)
@@ -149,6 +234,7 @@ public:
     int         value = 1;
     std::string counterText;        // 점수를 표시할 UIText 오브젝트 이름 (비우면 표시 안 함)
     std::string counterPrefix = "코인 ";
+    std::string eventName;          // 수집하면 보낼 이벤트 (비우면 안 보냄, 상대 = 수집한 오브젝트)
 
     void OnTriggerEnter2D(Collider2D* other) override;
 
@@ -177,6 +263,14 @@ public:
     void     OnRigidbodyChanged(GameObject& obj); // Rigidbody2D 추가·제거
     uint64_t BodyOf(const GameObject& obj) const;
     void     ShapeAdded(GameObject& obj, int delta);
+    // 조인트: 첫 계산 전에 연결 (상대 몸체가 준비될 때까지 기다린다)
+    void     AddPendingJoint(Joint2D* joint);
+    void     RemovePendingJoint(Joint2D* joint);
+    uint64_t GroundBody();              // 월드 고정점용 정적 몸체
+    uint32_t WorldHandle() const;       // b2WorldId
+    World*   GetWorld() const;
+    // 레이어 이름 (월드 설정 layerNames, 쉼표 구분)
+    static std::vector<std::string> LayerNames(const World& world);
 
     // 질의
     bool Raycast(const Vec2& origin, const Vec2& dir, float distance, RaycastHit2D& hit,

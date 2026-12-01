@@ -306,6 +306,8 @@ void TilemapCollider2D::Build()
     def.isSensor = isTrigger;
     def.enableSensorEvents = true;
     def.enableContactEvents = true;
+    def.filter.categoryBits = 1ull << std::clamp(layer, 0, 31);
+    def.filter.maskBits = static_cast<uint64_t>(static_cast<uint32_t>(collidesWith));
     const b2BodyId bid = b2LoadBodyId(body);
     for (const TileRect& r : rects) {
         const float hx = (r.x1 - r.x0) * 0.5f * sx, hy = (r.y1 - r.y0) * 0.5f * sy;

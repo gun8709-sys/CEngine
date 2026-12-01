@@ -38,6 +38,7 @@ $ed = Get-Process ce_editor | Select-Object -First 1
 [AtIn]::SetForegroundWindow($ed.MainWindowHandle) | Out-Null
 Start-Sleep -Milliseconds 300
 M object_select @{ id = "" } | Out-Null
+M viewport_set_camera @{ position = @(4, 3, 20); orthoHalfHeight = 6 } | Out-Null # 이전 작업의 카메라 위치와 상관없이 같은 화면
 & (Join-Path $PSScriptRoot "slice_demo_textures.ps1") -Port $Port -Clear | Out-Null
 M sprite_editor_open @{ asset = "Items" } | Out-Null
 Start-Sleep -Milliseconds 500

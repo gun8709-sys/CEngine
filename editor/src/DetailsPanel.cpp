@@ -5,6 +5,8 @@
 #include "ce/Ensemble.h"
 #include "ce/MediaComponents.h"
 #include "ce/Components.h"
+#include "ce/Physics2D.h"
+#include "ce/World.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -130,6 +132,43 @@ bool DrawProperty(EditorContext& ctx, Object& obj, const PropertyInfo& p)
         changed = Edit(ctx, p.Get<bool>(&obj), [](bool& b) { return ImGui::Checkbox("##p", &b); });
         break;
     case PropertyType::Int:
+        if (p.intWidget == 1 || p.intWidget == 2) { // 충돌 레이어 (이름은 월드 설정 layerNames)
+            const std::vector<std::string> names = PhysicsWorld2D::LayerNames(ctx.ActiveWorld());
+            const auto nameOf = [&](int b) { return (b >= 0 && b < static_cast<int>(names.size()) && !names[b].empty()) ? names[b] : std::to_string(b); };
+            changed = Edit(ctx, p.Get<int>(&obj), [&](int& v) {
+                bool ch = false;
+                ImGui::SetNextItemWidth(-1);
+                if (p.intWidget == 1) {
+                    if (ImGui::BeginCombo("##p", (std::to_string(v) + ": " + nameOf(v)).c_str())) {
+                        for (int b = 0; b < std::max<int>(static_cast<int>(names.size()), 1); ++b)
+                            if (ImGui::Selectable((std::to_string(b) + ": " + nameOf(b)).c_str(), v == b)) { v = b; ch = true; }
+                        ImGui::EndCombo();
+                    }
+                } else {
+                    std::string preview;
+                    if (v == -1) preview = "모두";
+                    else if (v == 0) preview = "없음";
+                    else
+                        for (int b = 0; b < 32; ++b)
+                            if (v & (1 << b)) preview += (preview.empty() ? "" : ", ") + nameOf(b);
+                    if (ImGui::BeginCombo("##p", preview.c_str())) {
+                        if (ImGui::Selectable("모두", v == -1, ImGuiSelectableFlags_NoAutoClosePopups)) { v = -1; ch = true; }
+                        if (ImGui::Selectable("없음", v == 0, ImGuiSelectableFlags_NoAutoClosePopups)) { v = 0; ch = true; }
+                        ImGui::Separator();
+                        for (int b = 0; b < static_cast<int>(names.size()); ++b) {
+                            bool on = (v & (1 << b)) != 0;
+                            if (ImGui::Checkbox((std::to_string(b) + ": " + nameOf(b)).c_str(), &on)) {
+                                v = on ? (v | (1 << b)) : (v & ~(1 << b));
+                                ch = true;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+                return ch;
+            });
+            break;
+        }
         changed = Edit(ctx, p.Get<int>(&obj), [&](int& i) {
             return ImGui::DragInt("##p", &i, std::max(p.speed, 0.1f), static_cast<int>(p.min), static_cast<int>(p.max), "%d",
                                   clamp ? ImGuiSliderFlags_AlwaysClamp : 0);
