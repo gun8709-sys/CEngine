@@ -45,6 +45,7 @@ args = ["--port", "8765"]
 | 에디터 UI 자동 조작 | `editor_ui_rect`(패널 버튼·항목 화면 사각형), `panel_focus`(패널 탭 앞으로), `object_select` id 비우면 선택 해제 |
 | 플레이 | `play_start`(viewport/standalone/pip/tray, `captureMouse=false` 면 PIE 가 마우스를 잡지 않음), `play_stop`, `play_pause` |
 | 애셋 | `asset_list`, `asset_import`(FBX·WAV), `asset_create`(effect/ensemble/sound), `asset_get`, `asset_set_properties`, `asset_place` |
+| 포팅 | `port_import`(Unity 프로젝트 / Unreal 내보내기 폴더 → content, `dryRun`·`target`·`subFolder`), `port_window` — [PORTING.md](PORTING.md) |
 | 앙상블 | `ensemble_add_track`, `ensemble_add_task`, `ensemble_open`, `ensemble_preview` |
 | 화면 | `viewport_set_camera`, `viewport_capture`(PNG 이미지), `editor_capture`(UI 포함 창 전체) |
 | 녹화 | `record_start`(target viewport/editor, path, fps, seconds), `record_stop`, `record_status` — [RECORDING.md](RECORDING.md) |

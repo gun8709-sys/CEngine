@@ -355,6 +355,11 @@ void EditorApp::DrawMainMenu()
         if (ImGui::MenuItem("다른 이름으로 저장...", "Ctrl+Shift+S", false, !pie)) Save(true);
         ImGui::Separator();
         if (ImGui::MenuItem("프로젝트 설정...")) m_showProjectSettings = true;
+        if (ImGui::BeginMenu("다른 엔진에서 가져오기")) {
+            if (ImGui::MenuItem("Unity 프로젝트...")) OpenPortWindow(0);
+            if (ImGui::MenuItem("Unreal 내보내기 폴더...")) OpenPortWindow(1);
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("프로젝트 패키징", !m_packager.IsRunning())) {
             if (ImGui::MenuItem("Windows")) StartPackage("windows");
             if (ImGui::MenuItem("Android (APK)")) StartPackage("android");
@@ -723,6 +728,7 @@ SDL_AppResult EditorApp::Tick()
     DrawPackageWindow();
     DrawUnsavedChangesModal();
     DrawCrashReports();
+    DrawPortWindow(m_ctx, m_window);
     // 이번 프레임 편집 마무리: 아무것도 안 바뀐 실행 취소 항목 지우기, 끝난 애셋 편집 기록
     {
         const ImGuiIO& io = ImGui::GetIO();

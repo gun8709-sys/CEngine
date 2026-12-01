@@ -17,6 +17,7 @@
 #include "ce/SceneRenderer.h"
 #include "ce/Tilemap2D.h"
 #include "Packager.h"
+#include "Porting.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -686,6 +687,37 @@ const std::vector<Tool>& Tools()
               if (paths.empty()) Fail("paths 가 필요합니다");
               ImportFiles(t.ctx, paths, false);
               return json{ { "assets", AssetManager::Entries().size() } };
+          } },
+        { "port_import", "다른 엔진 애셋 포팅 (docs/PORTING.md). source: unity(프로젝트 폴더·Assets 하위 폴더) | unreal(ce_export.py 결과 폴더) | auto. target = content 기준 저장 폴더(생략 시 Ported/<이름>), dryRun = 파일을 만들지 않고 목록·경고만",
+          R"({"path":{"type":"string"},"source":{"type":"string"},"target":{"type":"string"},"subFolder":{"type":"string"},"scenes":{"type":"boolean"},"prefabs":{"type":"boolean"},"animations":{"type":"boolean"},"dryRun":{"type":"boolean"},"maxWarnings":{"type":"integer"}})",
+          [](ToolCtx&, const json& a) {
+              const std::string path = a.value("path", "");
+              if (path.empty()) Fail("path 가 필요합니다");
+              const std::string src = a.value("source", "auto");
+              if (src != "unity" && src != "unreal" && src != "auto") Fail("source 는 unity | unreal | auto");
+              PortOptions o;
+              o.targetDir = a.value("target", "");
+              if (!o.targetDir.empty()) CheckContentFolder(o.targetDir);
+              o.subFolder = a.value("subFolder", "");
+              if (o.subFolder.find("..") != std::string::npos) Fail("subFolder 에 .. 은 쓸 수 없습니다");
+              o.importScenes = a.value("scenes", true);
+              o.importPrefabs = a.value("prefabs", true);
+              o.importAnimations = a.value("animations", true);
+              o.dryRun = a.value("dryRun", false);
+              const PortResult r = RunPort(path, src == "unity" ? 0 : src == "unreal" ? 1 : -1, o);
+              if (!r.ok) Fail(r.error);
+              const size_t maxW = static_cast<size_t>(std::clamp(a.value("maxWarnings", 50), 0, 1000));
+              json warn = json::array();
+              for (size_t i = 0; i < r.warnings.size() && i < maxW; ++i) warn.push_back(r.warnings[i]);
+              return json{ { "summary", r.Summary() }, { "target", r.targetDir }, { "textures", r.textures }, { "meshes", r.meshes },
+                           { "materials", r.materials }, { "sounds", r.sounds }, { "prefabs", r.prefabs }, { "scenes", r.scenes }, { "objects", r.objects },
+                           { "scenePaths", r.scenePaths }, { "warningCount", r.warnings.size() }, { "warnings", warn } };
+          } },
+        { "port_window", "다른 엔진에서 가져오기 창 열기·닫기 (source: unity | unreal, path = 폴더 미리 채우기, close = 닫기). 버튼 위치는 editor_ui_rect port_run·port_dry·port_open_<i>",
+          R"({"source":{"type":"string"},"path":{"type":"string"},"close":{"type":"boolean"}})",
+          [](ToolCtx&, const json& a) {
+              OpenPortWindow(a.contains("source") ? (a["source"] == "unreal" ? 1 : 0) : -1, a.value("path", ""), a.value("close", false));
+              return json{ { "ok", true } };
           } },
         { "asset_create", "새 애셋 생성: type effect|ensemble|sound|material (sound 는 source = 같은 폴더의 wav 파일 이름)",
           R"({"type":{"type":"string"},"name":{"type":"string"},"folder":{"type":"string"},"properties":{"type":"object"}})",

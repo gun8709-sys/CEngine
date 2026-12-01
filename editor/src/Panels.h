@@ -69,6 +69,10 @@ void DrawContentBrowserPanel(bool* open, EditorContext& ctx, SDL_Window* window)
 // 파일 가져오기 (FBX → 옵션 창 또는 기본 옵션, WAV → 사운드 애셋). showModal=false 면 대화상자 없이
 void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool showModal);
 
+// 다른 엔진에서 가져오기 창 (Unity 프로젝트 / Unreal 내보내기 폴더, Porting.h). source: 0 Unity, 1 Unreal, -1 그대로
+void OpenPortWindow(int source, const std::string& path = "", bool close = false);
+void DrawPortWindow(EditorContext& ctx, SDL_Window* window);
+
 // 앙상블 편집기: 트랙·태스크 타임라인, 선택 오브젝트로 미리보기
 void DrawEnsembleEditor(bool* open, EditorContext& ctx);
 std::shared_ptr<EnsembleAsset> EnsembleEditorAsset();

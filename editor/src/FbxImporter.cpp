@@ -96,6 +96,13 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
     CE_LOGD(Import, "FBX 가져오기 시작: %s (배율 %.3f, 대상 %s)", fbxPath.c_str(), static_cast<double>(opt.scale), opt.targetDir.c_str());
     ufbx_load_opts lo = {};
     lo.target_axes = ufbx_axes_right_handed_y_up;
+    // Y 축 회전: 목표 좌표계의 오른쪽·앞 축을 돌려 메시·뼈·애니메이션을 한꺼번에 돌린다 (포팅 시 원본 엔진 좌표와 맞추기)
+    switch (((opt.yawDegrees % 360) + 360) % 360) {
+    case 90:  lo.target_axes = { UFBX_COORDINATE_AXIS_NEGATIVE_Z, UFBX_COORDINATE_AXIS_POSITIVE_Y, UFBX_COORDINATE_AXIS_POSITIVE_X }; break;
+    case 180: lo.target_axes = { UFBX_COORDINATE_AXIS_NEGATIVE_X, UFBX_COORDINATE_AXIS_POSITIVE_Y, UFBX_COORDINATE_AXIS_NEGATIVE_Z }; break;
+    case 270: lo.target_axes = { UFBX_COORDINATE_AXIS_POSITIVE_Z, UFBX_COORDINATE_AXIS_POSITIVE_Y, UFBX_COORDINATE_AXIS_NEGATIVE_X }; break;
+    default: break;
+    }
     lo.target_unit_meters = 1.0f / std::max(opt.scale, 1e-6f);
     lo.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY; // 루트를 단위 행렬로 — 축·단위 변환을 데이터에 굽는다
     lo.generate_missing_normals = true;
@@ -253,7 +260,7 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                 auto tex = ImportTexture(file, relDir + "/Textures", texExists ? -1 : srgb);
                 return tex ? tex->guid : "";
             };
-            for (size_t mi = 0; mi < scene->materials.count; ++mi) {
+            for (size_t mi = 0; opt.importMaterials && mi < scene->materials.count; ++mi) {
                 const ufbx_material* um = scene->materials.data[mi];
                 const std::string mname = um->name.data;
                 // 다시 가져오기: 이미 있는 머티리얼은 사용자가 고쳤을 수 있으니 덮어쓰지 않는다 (텍스처는 아래에서 새로 가져온다)

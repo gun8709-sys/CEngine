@@ -61,6 +61,7 @@ XY 평면 + 직교 카메라로 2D 게임 — 스프라이트·시트 애니메�
 - Details: Transform + 컴포넌트 속성, 컴포넌트 추가/제거/순서/초기화, 선택이 없으면 월드 설정
 - 실행 취소/다시 실행 (씬 스냅샷 + 애셋 상태 한 기록, 이름 붙은 항목, Undo History 창에서 클릭 점프, 변화 없는 항목 자동 제거, 저장 지점 기준 dirty — [UNDO.md](UNDO.md)), 복제·복사·붙여넣기, 저장하지 않은 변경 확인
 - 기능별 로그(카테고리·카테고리별 출력 수준, Output Log 카테고리 필터, `<앱>.log` + Saved/Logs 보관)와 크래시 보고(미니덤프 + 심볼 콜스택·앱 상태·최근 동작·최근 로그, 다음 시작 때 알림) — [LOGGING.md](LOGGING.md)
+- 다른 엔진 애셋 포팅: Unity 프로젝트(YAML 직접 읽기)·Unreal(UE 에디터 Python 내보내기) → 텍스처·메시·머티리얼·사운드·프리팹·씬·uGUI — [PORTING.md](PORTING.md)
 
 ## 자동 테스트 인자
 - `ce_editor --frames N --autoplay` / `--autolaunch standalone|pip|tray` / `--scene 경로` / `--reset-layout`

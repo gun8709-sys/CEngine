@@ -15,6 +15,9 @@ struct FbxImportOptions
     bool        autoShareSkeleton = true;
     float       scale = 1.0f;
     float       sampleRate = 30.0f; // 애니메이션 샘플링 (프레임/초)
+    // 포팅: 가져온 데이터를 Y 축으로 돌린다 (0·90·180·270도). Unity 씬 = 180, Unreal 씬 = 90 (docs/PORTING.md)
+    int         yawDegrees = 0;
+    bool        importMaterials = true; // false 면 FBX 재질로 머티리얼 애셋을 만들지 않는다 (포팅 도구가 원본 엔진 머티리얼로 채운다)
 };
 
 struct FbxImportResult
