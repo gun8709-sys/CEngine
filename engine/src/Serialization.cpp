@@ -526,4 +526,27 @@ void CopyProperties(const Object& from, Object& to)
     detail::ReadProperties(to, j);
 }
 
+void CopyTransientProperties(const Object& from, Object& to)
+{
+    const TypeInfo& ft = from.GetType();
+    to.GetType().ForEachTransientProperty([&](const PropertyInfo& p) {
+        const PropertyInfo* src = nullptr;
+        ft.ForEachTransientProperty([&](const PropertyInfo& q) {
+            if (!src && q.type == p.type && SDL_strcmp(q.name, p.name) == 0) src = &q;
+        });
+        if (!src) return;
+        switch (p.type) {
+        case PropertyType::Bool:   p.Get<bool>(&to) = src->Get<bool>(&from); break;
+        case PropertyType::Int:
+        case PropertyType::Enum:   p.Get<int>(&to) = src->Get<int>(&from); break;
+        case PropertyType::Float:  p.Get<float>(&to) = src->Get<float>(&from); break;
+        case PropertyType::Vec3:   p.Get<Vec3>(&to) = src->Get<Vec3>(&from); break;
+        case PropertyType::Vec2:   p.Get<Vec2>(&to) = src->Get<Vec2>(&from); break;
+        case PropertyType::Color:  p.Get<Color>(&to) = src->Get<Color>(&from); break;
+        case PropertyType::String: p.Get<std::string>(&to) = src->Get<std::string>(&from); break;
+        case PropertyType::Asset:  p.Get<AssetRef>(&to) = src->Get<AssetRef>(&from); break;
+        }
+    });
+}
+
 } // namespace ce::Serialization

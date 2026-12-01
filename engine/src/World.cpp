@@ -308,20 +308,25 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
         swaps.push_back({ &go, t.component, std::move(fresh), live });
     }
     std::vector<std::unique_ptr<Component>> olds;
+    std::vector<std::pair<Component*, Component*>> pairs; // (이전, 새)
     std::vector<std::pair<GameObject*, Component*>> started;
     for (Swap& s : swaps) {
         auto it = findIn(*s.owner, s.oldComp); // EndPlay 가 벡터를 바꿨을 수 있으니 다시 찾는다
         if (it == s.owner->m_components.end()) continue;
         olds.push_back(std::move(*it));
         *it = std::move(s.fresh);
+        pairs.emplace_back(olds.back().get(), it->get());
         if (s.live) started.emplace_back(s.owner, it->get());
     }
     const int replaced = static_cast<int>(olds.size());
-    olds.clear(); // 이전 객체 소멸 (이전 DLL 은 내리지 않으므로 소멸자 코드는 유효)
     for (const auto& [go, comp] : started) {
         auto it = findIn(*go, comp); // 앞선 BeginPlay 가 지웠을 수 있다
         if (it != go->m_components.end() && !(*it)->m_pendingRemove && comp->enabled) comp->BeginPlay();
     }
+    // 실행 상태(Transient)는 BeginPlay 뒤에 이어받는다 — BeginPlay 가 지금 위치 등으로 다시 잡은 기준값을 이전 값으로 되돌린다.
+    // 새 객체가 앞선 BeginPlay 로 지워졌어도(DeferScope 로 아직 살아 있음) 복사는 무해하다
+    for (const auto& [prev, now] : pairs) Serialization::CopyTransientProperties(*prev, *now);
+    olds.clear(); // 이전 객체 소멸 (이전 DLL 은 내리지 않으므로 소멸자 코드는 유효)
     return replaced;
 }
 

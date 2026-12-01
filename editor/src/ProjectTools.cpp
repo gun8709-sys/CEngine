@@ -211,6 +211,9 @@ CE_IMPLEMENT_CLASS(@CLASS@, "@DISPLAY@")
     type.Property(&@CLASS@::degreesPerSecond, "degreesPerSecond", "초당 회전(도)").Speed(1.0f);
     type.Property(&@CLASS@::bobHeight, "bobHeight", "흔들림 높이").Speed(0.01f);
     type.Property(&@CLASS@::bobSpeed, "bobSpeed", "흔들림 속도").Speed(0.05f);
+    // 실행 상태: 저장되지 않고 핫 리로드 때만 새 객체로 이어받는다 (흔들림 기준 높이가 리로드마다 밀리지 않게)
+    type.Transient(&@CLASS@::m_time, "m_time");
+    type.Transient(&@CLASS@::m_baseY, "m_baseY");
 }
 
 void @CLASS@::BeginPlay()

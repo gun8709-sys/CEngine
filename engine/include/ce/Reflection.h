@@ -165,6 +165,23 @@ struct TypeInfo
         p.enumEntries = entries;
         return p;
     }
+
+    // 실행 상태 (UE UPROPERTY(Transient) 대응): 저장·Details·MCP 에 나오지 않고, 핫 리로드로 객체를 다시 만들 때만
+    // 이름·종류가 같은 새 객체 멤버로 이어받는다 (재시작 BeginPlay 뒤에 덮어씀). 핸들·포인터처럼 BeginPlay 가 새로 만드는 값은 넣지 않는다
+    std::vector<PropertyInfo> transientProperties; // 이 클래스가 선언한 것만
+    template <class C, class T>
+    PropertyInfo& Transient(T C::*member, const char* name)
+    {
+        PropertyInfo p = Property(member, name, name);
+        properties.pop_back();
+        transientProperties.push_back(std::move(p));
+        return transientProperties.back();
+    }
+    void ForEachTransientProperty(const std::function<void(const PropertyInfo&)>& fn) const
+    {
+        if (super) super->ForEachTransientProperty(fn);
+        for (const PropertyInfo& p : transientProperties) fn(p);
+    }
 };
 
 // 전역 타입 목록 (이름 → TypeInfo)
@@ -216,6 +233,7 @@ void RegisterEngineTypes();
 public:                                                                                  \
     using Super = SuperClass;                                                            \
     static ::ce::TypeInfo& StaticType();                                                 \
+    static void FillTypeInfo(::ce::TypeInfo& type); /* CE_IMPLEMENT_CLASS 블록 */         \
     const ::ce::TypeInfo& GetType() const override { return ThisClass::StaticType(); }   \
                                                                                          \
 private:
@@ -229,15 +247,14 @@ private:
 
 // .cpp 에서 타입 정보와 속성 목록을 정의한다. 뒤따르는 { } 블록 안에서 `type` 으로 속성을 추가
 #define CE_IMPLEMENT_CLASS(ThisClass, DisplayName)                                                              \
-    static void ThisClass##_FillType(::ce::TypeInfo& type);                                                    \
     ::ce::TypeInfo& ThisClass::StaticType()                                                                    \
     {                                                                                                          \
         static ::ce::TypeInfo s_type = ::ce::detail::MakeTypeInfo<ThisClass>(#ThisClass, DisplayName,         \
                                                                             &ThisClass::Super::StaticType(),   \
-                                                                            &ThisClass##_FillType);            \
+                                                                            &ThisClass::FillTypeInfo);         \
         static const bool s_registered = (::ce::TypeRegistry::Register(s_type), true);                         \
         (void)s_registered;                                                                                    \
         return s_type;                                                                                         \
     }                                                                                                          \
     CE_PROJECT_AUTOREGISTER(ThisClass)                                                                         \
-    static void ThisClass##_FillType([[maybe_unused]] ::ce::TypeInfo& type)
+    void ThisClass::FillTypeInfo([[maybe_unused]] ::ce::TypeInfo& type)

@@ -56,6 +56,12 @@ C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 
   - 로드에 실패해 내려간 DLL 의 CDO 항목은 표에서 지운다 (다음 DLL 이 같은 주소에 올라와 TypeInfo 주소가 겹쳐도 낡은 CDO 를 돌려주지 않게).
   - 적용 직후 `CheckVTables` 가 지금 모듈 클래스의 CDO·월드 컴포넌트의 vtable 포인터가 새 DLL 이미지 안에 있는지 확인하고, 아니면 오류 로그를 남긴다 (`hot_reload_status.vtables`, `hot_reload_verify`, 콘솔 `hotreload.verify`).
   - 남는 한계: 다른 객체가 교체 전 컴포넌트를 날 포인터로 들고 있으면 매달린다 (UE 의 참조 치환 없음). 컴포넌트 간 참조는 `BeginPlay` 에서 다시 찾는다.
+- **이미 배치된 컴포넌트의 실행 상태** (UE `UPROPERTY(Transient)` 대응):
+  - 다시 만든 객체에는 리플렉션 속성만 옮겨지고, 등록하지 않은 멤버(`m_time` 같은 실행 상태)는 생성자 값으로 돌아간다. PIE 중이면 `BeginPlay` 가 다시 불린다.
+  - 그래서 `BeginPlay` 에서 "지금 위치" 를 기준으로 잡는 코드는 리로드마다 기준이 밀린다 (예: 흔들림 중심이 1.0 → 0.78 → 0.76 → 0.75).
+  - 해결: 실행 상태를 `type.Transient(&T::m_baseY, "m_baseY")` 로 등록한다. 저장·Details·MCP 에는 나오지 않고, 교체 때 재시작 `BeginPlay` **뒤에** 이전 값이 이름·종류가 같은 새 멤버로 복사된다. 등록 블록(`CE_IMPLEMENT_CLASS`)은 클래스 정적 멤버(`FillTypeInfo`)라 private 멤버도 등록할 수 있다.
+  - 핸들·구독 ID·포인터처럼 `BeginPlay` 가 새로 만드는 값은 Transient 로 등록하지 않는다 (덮어쓰면 이미 해제된 이전 핸들이 된다).
+  - 새 C++ 컴포넌트 템플릿은 `m_time`·`m_baseY` 를 Transient 로 등록해 둔다.
 - 실행 취소 기록은 직렬화 문자열이라 교체 영향을 받지 않는다.
 - 게임 실행 파일(Standalone/PIP/트레이 플레이)은 핫 리로드로 바뀌지 않는다 — 다음 전체 빌드 때 갱신.
 

@@ -31,6 +31,8 @@ bool VerifyDeltaRoundTrip(const World& world, std::string& report);
 // from 의 리플렉션 속성 중 from 클래스 기본값(CDO)과 다른 것만 이름이 같은 to 의 속성에 복사한다 (이름·종류가 맞는 것만).
 // 핫 리로드가 쓴다: 바뀌지 않은 값은 새 클래스의 기본값을 따른다
 void CopyProperties(const Object& from, Object& to);
+// 핫 리로드: from 의 실행 상태(TypeInfo::Transient) 를 이름·종류가 같은 to 의 실행 상태로 그대로 복사 (델타 아님)
+void CopyTransientProperties(const Object& from, Object& to);
 
 } // namespace Serialization
 } // namespace ce
