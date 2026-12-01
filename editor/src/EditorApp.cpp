@@ -614,6 +614,9 @@ SDL_AppResult EditorApp::Tick()
     if (m_panels.tilePalette) DrawTilePalettePanel(&m_panels.tilePalette, m_ctx, m_gpu);
     if (m_panels.spriteEditor) DrawSpriteEditorPanel(&m_panels.spriteEditor, m_ctx, m_gpu);
     if (m_panels.undoHistory) DrawUndoHistoryPanel(&m_panels.undoHistory, m_ctx);
+    else
+        for (auto it = m_ctx.uiRects.begin(); it != m_ctx.uiRects.end();) // 닫힌 창의 옛 좌표는 지운다
+            it = it->first.rfind("undo_", 0) == 0 ? m_ctx.uiRects.erase(it) : std::next(it);
     if (!m_ctx.focusWindowRequest.empty()) {
         if (m_ctx.focusWindowRequest == kUndoHistoryWindow) m_panels.undoHistory = true;
         ImGui::SetWindowFocus(m_ctx.focusWindowRequest.c_str());
@@ -625,7 +628,13 @@ SDL_AppResult EditorApp::Tick()
     DrawPackageWindow();
     DrawUnsavedChangesModal();
     // 이번 프레임 편집 마무리: 아무것도 안 바뀐 실행 취소 항목 지우기, 끝난 애셋 편집 기록
-    m_ctx.EndFrame(ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left));
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        bool input = io.MouseWheel != 0.0f || !io.InputQueueCharacters.empty();
+        for (int b = 0; b < ImGuiMouseButton_COUNT && !input; ++b) input = ImGui::IsMouseClicked(b) || ImGui::IsMouseReleased(b);
+        for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END && !input; ++k) input = ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false) || ImGui::IsKeyReleased(static_cast<ImGuiKey>(k));
+        m_ctx.EndFrame(ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left), input);
+    }
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
     UpdateTitle();
 

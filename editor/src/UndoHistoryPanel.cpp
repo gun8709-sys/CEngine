@@ -30,24 +30,24 @@ void FormatBytes(char* out, size_t n, size_t bytes)
 
 void DrawUndoHistoryPanel(bool* open, EditorContext& ctx)
 {
-    // 처음 보이면 Details 와 같은 자리에 탭으로 넣되, 앞에 보이는 탭은 Details 로 둔다
-    const bool firstUse = !ImGui::FindWindowSettingsByID(ImHashStr(kUndoHistoryWindow));
-    if (firstUse)
+    // 화면 사각형은 이번 프레임에 보이는 것만 남긴다 (탭이 가려지거나 항목 수가 줄면 옛 좌표가 남지 않게)
+    for (auto it = ctx.uiRects.begin(); it != ctx.uiRects.end();)
+        it = it->first.rfind("undo_", 0) == 0 ? ctx.uiRects.erase(it) : std::next(it);
+    // 처음 한 번: Details 와 같은 자리에 탭으로 넣고 앞 탭은 Details 로 둔다.
+    // (창 설정은 ini 를 저장할 때 생기므로 "설정이 없으면" 으로 판단하면 몇 초 동안 매 프레임 포커스를 빼앗는다 → 정적 플래그로 한 번만)
+    static bool s_placed = false;
+    const bool place = !s_placed && !ImGui::FindWindowSettingsByID(ImHashStr(kUndoHistoryWindow));
+    s_placed = true;
+    if (place)
         if (ImGuiWindow* d = ImGui::FindWindowByName(kDetailsWindow); d && d->DockId) ImGui::SetNextWindowDockID(d->DockId, ImGuiCond_FirstUseEver);
-    const bool visible = ImGui::Begin(kUndoHistoryWindow, open);
-    if (firstUse) {
-        ImGui::End();
-        ImGui::SetWindowFocus(kDetailsWindow);
-        return;
-    }
+    const bool visible = ImGui::Begin(kUndoHistoryWindow, open, place ? ImGuiWindowFlags_NoFocusOnAppearing : 0);
+    if (place) ImGui::SetWindowFocus(kDetailsWindow);
     if (!visible) {
         ImGui::End();
         return;
     }
     const bool pie = ctx.IsPlayingInEditor();
     const auto items = ctx.History();
-    for (auto it = ctx.uiRects.begin(); it != ctx.uiRects.end();) // 지난 프레임 항목 위치는 지운다 (항목 수가 줄 수 있음)
-        it = it->first.rfind("undo_row_", 0) == 0 ? ctx.uiRects.erase(it) : std::next(it);
     const int applied = ctx.AppliedCount();
 
     ImGui::BeginDisabled(pie || !ctx.CanUndo());
@@ -77,19 +77,19 @@ void DrawUndoHistoryPanel(bool* open, EditorContext& ctx)
         const bool current = count == applied;
         if (redoable) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         if (ImGui::Selectable(label, current, pie ? ImGuiSelectableFlags_Disabled : 0) && !current) ctx.JumpTo(count);
-        StoreRect(ctx, "undo_row_" + std::to_string(count));
+        if (ImGui::IsItemVisible()) StoreRect(ctx, "undo_row_" + std::to_string(count)); // 스크롤로 가려진 항목은 누를 수 없으니 빼고
         if (redoable) ImGui::PopStyleColor();
         if (detail && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", detail);
         if (current && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
         ImGui::PopID();
     };
-    row(0, "(처음 상태)", "모든 편집을 되돌린 지점", false);
+    row(0, "(처음 상태)###row", "모든 편집을 되돌린 지점", false);
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
         const auto& h = items[static_cast<size_t>(i)];
         const bool redoable = i >= applied;
         char label[320];
         const uint64_t ago = h.timeMs && now > h.timeMs ? (now - h.timeMs) / 1000 : 0;
-        SDL_snprintf(label, sizeof(label), "%s %s%s", h.asset.empty() ? "[씬]" : "[애셋]", h.label.c_str(), i + 1 == applied ? "   ◀ 현재" : "");
+        SDL_snprintf(label, sizeof(label), "%s %s%s###row", h.asset.empty() ? "[씬]" : "[애셋]", h.label.c_str(), i + 1 == applied ? "   ◀ 현재" : ""); // ### : "현재" 표시가 옮겨 가도 ID 는 그대로
         char detail[256], size[32];
         FormatBytes(size, sizeof(size), h.bytes);
         if (ago < 60) SDL_snprintf(detail, sizeof(detail), "%" PRIu64 "초 전 · %s%s", ago, size, redoable ? " · 클릭하면 여기까지 다시 실행" : " · 클릭하면 여기까지 되돌림");

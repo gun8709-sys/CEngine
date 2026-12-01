@@ -31,7 +31,8 @@ $h = Hist
 Check ($h.applied -eq 2) "같은 값으로 설정 = 항목이 늘지 않음 (지금 $($h.applied))"
 
 M undo | Out-Null
-Check ((PosX) -ne 3) "실행 취소 → 이동 전 위치"
+$x = PosX
+Check ($null -ne $x -and $x -ne 3) "실행 취소 → 이동 전 위치 (큐브는 남아 있음, x=$x)"
 M object_set_properties @{ id = "Undo_Cube"; properties = @{ name = "Undo_Cube" } } | Out-Null
 $h = Hist
 Check ($h.canRedo -and $h.applied -eq 1) "변화 없는 편집은 다시 실행 목록을 지우지 않음"
@@ -67,8 +68,31 @@ M undo | Out-Null # 원래대로 두고 끝낸다
 Check ((M texture_slice @{ asset = "Items" }).slices.Count -eq $orig.slices.Count) "끝: 텍스처 원래대로"
 Check (-not (Hist).dirty) "애셋 실행 취소는 씬 저장 상태를 바꾸지 않음"
 
+# 앙상블 "길이를 클립에 맞춤" 자동 보정이 실행 취소를 막지 않는지 (보정은 기록에 남지 않아야 한다)
+$clip = (M asset_list @{ type = "anim" }) | ForEach-Object { $_ } | Select-Object -First 1 # PS5 는 JSON 배열을 한 덩어리로 주므로 풀어서
+$en = M asset_create @{ type = "ensemble"; folder = "UndoTest"; name = "UndoTest_Ens" }
+M ensemble_open @{ guid = $en.guid } | Out-Null
+Start-Sleep -Milliseconds 400
+$base = (Hist).applied
+M ensemble_add_track @{ guid = $en.guid; kind = "animation" } | Out-Null
+M ensemble_add_task @{ guid = $en.guid; track = 0; type = "PlayAnimationTask"; start = 0; duration = 0.123; properties = @{ clip = $clip.guid } } | Out-Null
+Start-Sleep -Milliseconds 1200
+$h1 = (Hist).applied
+Start-Sleep -Milliseconds 1200
+$dur = (M asset_get @{ guid = $en.guid }).ensemble.tracks[0].tasks[0].duration
+Check ($clip.guid -is [string] -and [math]::Abs($dur - 0.123) -gt 0.01) "태스크 길이가 클립에 맞춰짐 (0.123 → $dur)"
+Check ($h1 -eq $base + 2 -and (Hist).applied -eq $h1) "앙상블 트랙·태스크 추가 = 항목 2개, 길이 보정은 기록 안 남음 ($base → $h1)"
+M undo | Out-Null
+Start-Sleep -Milliseconds 1200
+$h = Hist
+Check ($h.applied -eq $h1 - 1 -and $h.canRedo) "앙상블 실행 취소가 다시 보정으로 막히지 않음 (적용 $($h.applied))"
+M undo | Out-Null
+Start-Sleep -Milliseconds 800
+Check ((M asset_get @{ guid = $en.guid }).ensemble.tracks.Count -eq 0) "앙상블 트랙 추가까지 되돌림"
+M ensemble_open @{ guid = "" } | Out-Null
 M undo_clear | Out-Null
 Check ((Hist).entries.Count -eq 0) "기록 지우기"
 M scene_new @{ force = $true } | Out-Null
 Remove-Item $tmpScene -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $PSScriptRoot "..\..\content\UndoTest") -Recurse -Force -ErrorAction SilentlyContinue # 시험용 앙상블
 if ($fail) { "결과: 실패 $fail 건"; exit 1 } else { "결과: 모두 통과"; exit 0 }

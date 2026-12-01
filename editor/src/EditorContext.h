@@ -105,8 +105,13 @@ public:
     void WatchAsset(const std::string& guid, const std::string& label, bool autoSave);
     // 패널 밖(MCP 등)에서 애셋을 바꿨을 때: 바뀌기 전 상태(Asset::UndoState)를 넘겨 기록
     void RecordAssetChange(const std::string& guid, const std::string& label, std::string before, bool autoSave);
-    // 매 프레임 끝. busy = 마우스 왼쪽을 누르고 있거나 위젯을 편집 중 (그동안은 한 편집이 끝나지 않은 것)
-    void EndFrame(bool busy);
+    // 매 프레임 끝. busy = 마우스 왼쪽을 누르고 있거나 위젯을 편집 중 (그동안은 한 편집이 끝나지 않은 것),
+    // input = 이번 프레임에 마우스·키 입력이 있었는지 (없으면 감시 애셋 비교를 가끔만 한다)
+    void EndFrame(bool busy, bool input = true);
+    // 편집기가 기록에 남기지 않을 자동 보정(앙상블 길이 맞춤 등)을 한 뒤: 지금 상태를 감시 기준으로
+    void RebaselineAsset(const std::string& guid);
+    // 감시 중인 애셋의 끝나지 않은 편집을 지금 기록 (자동 보정 직전 등)
+    void CommitAssetEdit(const std::string& guid);
     // 애셋을 되돌리기 직전·직후에 불림 (앙상블 미리보기 정지 등). after=false 면 직전
     std::function<void(const std::string& guid, bool after)> onAssetRestore;
     // 실행 취소로 바뀐, 아직 파일에 저장하지 않은 애셋 (Details·앙상블 편집기의 "저장" 버튼 활성화)
@@ -223,12 +228,15 @@ private:
     bool Apply(const HistoryEntry& e);    // 대상을 e 상태로
     void TrimHistory();
     void CommitWatches();                 // 감시 중인 애셋의 끝난 편집을 기록
+    void VerifyUnverified();              // 확인 전 씬 항목 중 아무것도 안 바꾼 것 지우기
     void CancelLastChange(bool wasDirty); // 방금 BeginChange 한 것을 없던 일로 (실패한 붙여넣기 등)
     void MarkHistoryUnsaved();
 
     struct AssetWatch { std::string label; std::string baseline; bool autoSave = false; uint64_t frame = 0; };
     std::map<std::string, AssetWatch> m_watches;
+    bool CommitWatch(const std::string& guid, AssetWatch& w); // 바뀌었으면 기록 (true)
     uint64_t               m_frame = 0;
+    bool                   m_wasBusy = false;
     int                    m_unverified = 0;  // 아직 "정말 바뀌었나" 확인하지 않은 씬 항목 수 (맨 위부터)
     std::vector<HistoryEntry> m_redoBackup;   // 확인 전 항목이 아무것도 안 바꿨으면 되살릴 다시 실행 목록
 

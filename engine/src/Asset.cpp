@@ -126,6 +126,13 @@ bool Asset::RestoreUndoState(const std::string& state)
     return true;
 }
 
+bool SoundAsset::RestoreUndoState(const std::string& state)
+{
+    if (!Asset::RestoreUndoState(state)) return false;
+    decoded = false;
+    return true;
+}
+
 namespace {
 json TransformToJson(const Transform& t)
 {
@@ -723,44 +730,63 @@ std::string TextureAsset::UndoState() const
     return TextureMetaJson(*this); // WriteData 의 JSON 부분 (픽셀은 편집기에서 바뀌지 않으므로 빼고)
 }
 
+namespace {
+// 슬라이스 목록 읽기 (텍스처 밖으로 나가는 부분은 잘라 낸다)
+std::vector<SpriteSlice> ParseSlices(const json& j, uint32_t width, uint32_t height)
+{
+    std::vector<SpriteSlice> out;
+    auto it = j.find("slices");
+    if (it == j.end() || !it->is_array()) return out;
+    for (const json& e : *it) {
+        if (!e.is_object()) continue;
+        SpriteSlice s;
+        s.name = e.value("name", std::string());
+        if (auto r = e.find("rect"); r != e.end() && r->is_array() && r->size() == 4 && (*r)[0].is_number_integer()) {
+            s.x = (*r)[0].get<int>(); s.y = (*r)[1].get<int>(); s.w = (*r)[2].get<int>(); s.h = (*r)[3].get<int>();
+        }
+        if (auto pv = e.find("pivot"); pv != e.end() && pv->is_array() && pv->size() == 2 && (*pv)[0].is_number())
+            s.pivot = { (*pv)[0].get<float>(), (*pv)[1].get<float>() };
+        if (auto b = e.find("border"); b != e.end() && b->is_array() && b->size() == 4 && (*b)[0].is_number_integer()) {
+            s.borderL = (*b)[0].get<int>(); s.borderB = (*b)[1].get<int>(); s.borderR = (*b)[2].get<int>(); s.borderT = (*b)[3].get<int>();
+        }
+        s.x = std::clamp(s.x, 0, static_cast<int>(width));
+        s.y = std::clamp(s.y, 0, static_cast<int>(height));
+        s.w = std::clamp(s.w, 0, static_cast<int>(width) - s.x);
+        s.h = std::clamp(s.h, 0, static_cast<int>(height) - s.y);
+        if (s.w > 0 && s.h > 0) out.push_back(std::move(s));
+    }
+    return out;
+}
+} // namespace
+
 bool TextureAsset::RestoreUndoState(const std::string& state)
 {
-    const std::vector<uint8_t> px = pixels; // ReadData 가 블롭에서 픽셀을 다시 채우므로 지금 픽셀을 그대로 넘긴다
-    return ReadData(state, px.data(), px.size());
+    // 픽셀·크기는 그대로 두고 속성·슬라이스만 되돌린다 (그 사이 원본을 다시 가져와 크기가 바뀌었어도 픽셀이 깨지지 않게)
+    json j = json::parse(state, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    std::vector<SpriteSlice> restored = ParseSlices(j, width, height);
+    j.erase("width");
+    j.erase("height");
+    detail::ReadProperties(*this, j);
+    slices = std::move(restored);
+    ++revision;
+    return true;
 }
 
 bool TextureAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize)
 {
     json j = json::parse(jsonData, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return false;
+    const uint32_t w = detail::JsonValue(j, "width", 0u);
+    const uint32_t h = detail::JsonValue(j, "height", 0u);
+    if (w && h > SIZE_MAX / 4 / w) return false; // 크기 곱 넘침
+    const size_t need = static_cast<size_t>(w) * h * 4;
+    if (blobSize < need) return false; // 실패하면 아무것도 바꾸지 않는다
     detail::ReadProperties(*this, j);
-    width = detail::JsonValue(j, "width", 0u);
-    height = detail::JsonValue(j, "height", 0u);
-    if (width && height > SIZE_MAX / 4 / width) return false; // 크기 곱 넘침
-    const size_t need = static_cast<size_t>(width) * height * 4;
-    if (blobSize < need) return false;
+    width = w;
+    height = h;
     pixels.assign(blob, blob + need);
-    slices.clear();
-    if (auto it = j.find("slices"); it != j.end() && it->is_array())
-        for (const json& e : *it) {
-            if (!e.is_object()) continue;
-            SpriteSlice s;
-            s.name = e.value("name", std::string());
-            if (auto r = e.find("rect"); r != e.end() && r->is_array() && r->size() == 4 && (*r)[0].is_number_integer()) {
-                s.x = (*r)[0].get<int>(); s.y = (*r)[1].get<int>(); s.w = (*r)[2].get<int>(); s.h = (*r)[3].get<int>();
-            }
-            if (auto pv = e.find("pivot"); pv != e.end() && pv->is_array() && pv->size() == 2 && (*pv)[0].is_number())
-                s.pivot = { (*pv)[0].get<float>(), (*pv)[1].get<float>() };
-            if (auto b = e.find("border"); b != e.end() && b->is_array() && b->size() == 4 && (*b)[0].is_number_integer()) {
-                s.borderL = (*b)[0].get<int>(); s.borderB = (*b)[1].get<int>(); s.borderR = (*b)[2].get<int>(); s.borderT = (*b)[3].get<int>();
-            }
-            // 텍스처 밖으로 나가지 않게
-            s.x = std::clamp(s.x, 0, static_cast<int>(width));
-            s.y = std::clamp(s.y, 0, static_cast<int>(height));
-            s.w = std::clamp(s.w, 0, static_cast<int>(width) - s.x);
-            s.h = std::clamp(s.h, 0, static_cast<int>(height) - s.y);
-            if (s.w > 0 && s.h > 0) slices.push_back(std::move(s));
-        }
+    slices = ParseSlices(j, width, height);
     ++revision;
     return true;
 }

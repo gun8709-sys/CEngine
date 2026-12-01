@@ -94,7 +94,7 @@ Click "undo_row_0"
 Start-Sleep -Milliseconds 1800
 $h = Hist
 $p = Pos "Crate_0"
-Check ($h.applied -eq 0 -and [math]::Abs($p[0] - $crate0[0]) -lt 0.01 -and (Exists "Ball")) "처음 상태로 점프"
+Check ($null -ne $p -and $h.applied -eq 0 -and [math]::Abs($p[0] - $crate0[0]) -lt 0.01 -and (Exists "Ball")) "처음 상태로 점프"
 Mark "중간 항목 클릭: 상자를 다 옮긴 지점까지 한 번에 다시 실행"
 Click "undo_row_10"
 Start-Sleep -Milliseconds 1800
@@ -103,6 +103,7 @@ Check ($h.applied -eq 10) "10번째 항목으로 점프 (적용 $($h.applied))"
 
 Mark "같은 값으로 바꾼 편집은 기록에 남지 않는다 (다시 실행 목록도 그대로)"
 $p = Pos "Crate_0"
+if ($null -eq $p) { Check $false "Crate_0 없음"; $p = @(0, 0, 0) }
 M object_set_properties @{ id = "Crate_0"; properties = @{ position = @($p[0], $p[1], $p[2]) } } | Out-Null
 Start-Sleep -Milliseconds 1800
 $h = Hist

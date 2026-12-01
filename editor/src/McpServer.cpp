@@ -388,10 +388,11 @@ const std::vector<Tool>& Tools()
               t.ctx.Reparent(o, p, a.value("index", -1));
               return ObjectSummary(*o);
           } },
-        { "object_select", "오브젝트 선택 (에디터 Details·기즈모 대상). focus=true 면 카메라 초점. id 를 비우면 선택 해제", R"({"id":{"type":"string"},"focus":{"type":"boolean"}})",
+        { "object_select", "오브젝트 선택 (에디터 Details·기즈모 대상). focus=true 면 카메라 초점. id 를 비우면 선택 해제(오브젝트·애셋)", R"({"id":{"type":"string"},"focus":{"type":"boolean"}})",
           [](ToolCtx& t, const json& a) {
               if (a.value("id", "").empty()) {
                   t.ctx.Select(nullptr);
+                  t.ctx.SelectAsset(""); // 애셋 선택도 비운다 (스프라이트 편집기 "선택 따라가기" 가 옛 애셋을 잡지 않게)
                   return json{ { "selected", nullptr } };
               }
               GameObject* o = FindObject(t.ctx, a);
@@ -913,7 +914,8 @@ const std::vector<Tool>& Tools()
               GameObject* root = w.CreateGameObject("Stress_Root");
               for (int i = 0; i < count; ++i) {
                   GameObject* o = w.CreateGameObject("Stress_" + std::to_string(i), root);
-                  o->position = { (i % side - side * 0.5f) * sp, 0.5f, -(i / side) * sp - 4.0f };
+                  const int col = i % side, row = i / side; // 격자 칸 (정수 나눗셈 의도)
+                  o->position = { (static_cast<float>(col) - static_cast<float>(side) * 0.5f) * sp, 0.5f, -static_cast<float>(row) * sp - 4.0f };
                   if (!mesh.empty()) {
                       o->position.y = 0.0f;
                       o->AddComponent<ModelRenderer>()->mesh.guid = mesh;
@@ -1064,13 +1066,20 @@ json HandleRpc(EditorApp& app, EditorContext& ctx, const json& req)
 // ─── 네트워크 ───────────────────────────────────────────────────────────────
 
 namespace {
-constexpr size_t kMaxHeaderBytes = 64 * 1024;        // 헤더 상한 (넘으면 431)
+constexpr size_t kMaxHeaderBytes = size_t(64) * 1024;       // 헤더 상한 (넘으면 431)
 constexpr size_t kMaxBodyBytes = 64ull * 1024 * 1024; // 본문 상한 (넘으면 413)
 constexpr size_t kMaxConnections = 16;               // 동시 연결 상한 (넘으면 503)
 constexpr int    kSocketTimeoutMs = 120 * 1000;      // recv/send 시간 제한 (유휴 keep-alive 연결도 이 시간 뒤 끊는다)
 } // namespace
 
-McpServer::~McpServer() { Stop(); }
+McpServer::~McpServer()
+{
+    try {
+        Stop();
+    } catch (...) { // join/lock 의 system_error 가 소멸자 밖으로 나가 프로그램이 종료되지 않게
+        CE_LOG_ERROR("MCP 서버 정지 중 예외");
+    }
+}
 
 bool McpServer::Start(int port)
 {

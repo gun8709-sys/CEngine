@@ -6,6 +6,7 @@
 #include "ce/MediaComponents.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
 
 #include <algorithm>
@@ -20,6 +21,7 @@ struct EnsembleEditorState
     std::shared_ptr<EnsembleAsset> asset;
     std::string                    guid;
     bool                           dirty = false;
+    EditorContext*                 ctx = nullptr; // 저장 시 실행 취소 쪽 "저장 안 됨" 표시도 지우려고
     // 미리보기
     bool            playing = false;
     float           time = 0.0f;
@@ -97,6 +99,7 @@ void Open(EditorContext& ctx, const std::string& guid)
     g_e.worldGeneration = ctx.WorldGeneration();
     g_e.guid = guid;
     g_e.asset = AssetManager::Get<EnsembleAsset>(AssetRef{ guid });
+    g_e.dirty = ctx.dirtyAssets.count(guid) > 0; // 실행 취소로 바뀌고 아직 저장 안 한 애셋
 }
 
 void DrawToolbar(EditorContext& ctx)
@@ -406,6 +409,7 @@ void DrawTimeline(EditorContext& ctx)
 void DrawEnsembleEditor(bool* open, EditorContext& ctx)
 {
     if (!ctx.openEnsemble.empty()) Open(ctx, ctx.openEnsemble);
+    g_e.ctx = &ctx; // Open 이 상태를 새로 만들므로 그 뒤에
     // 편집을 실행 취소 기록에 남긴다 (트랙·태스크 추가·이동·속성 모두 — 편집이 끝난 뒤 바뀐 상태를 비교)
     if (g_e.asset && *open) ctx.WatchAsset(g_e.guid, "앙상블: " + g_e.asset->name, false);
     // 에디터 월드가 바뀌었으면(씬 열기·새 씬) 미리보기를 멈춘다
@@ -427,17 +431,27 @@ void DrawEnsembleEditor(bool* open, EditorContext& ctx)
                 }
             }
         }
-        // 애니메이션 태스크 길이를 클립에 맞춤
+        // 애니메이션 태스크 길이를 클립에 맞춤 — 기록에 남기지 않는 자동 보정.
+        // 편집 중(끌기·입력)에는 미루고, 끝나면 사용자 편집을 먼저 기록한 뒤 보정하고 감시 기준을 다시 잡는다
+        // (보정을 편집으로 기록하면 실행 취소 → 다시 보정 → 새 항목이 반복돼 실행 취소가 막힌다)
+        const bool editing = ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        bool needFit = false;
         for (EnsembleTrack& tr : g_e.asset->tracks)
             for (auto& t : tr.tasks)
-                if (auto* pa = dynamic_cast<PlayAnimationTask*>(t.get()); pa && pa->fitDurationToClip)
-                    if (auto c = AssetManager::Get<AnimClipAsset>(pa->clip)) {
-                        const float d = c->duration / std::max(std::fabs(pa->speed), 0.01f);
-                        if (std::fabs(d - pa->duration) > 1e-4f && !pa->loop) {
-                            pa->duration = d;
-                            g_e.dirty = true;
-                        }
-                    }
+                if (auto* pa = dynamic_cast<PlayAnimationTask*>(t.get()); pa && pa->fitDurationToClip && !pa->loop)
+                    if (auto c = AssetManager::Get<AnimClipAsset>(pa->clip))
+                        if (std::fabs(c->duration / std::max(std::fabs(pa->speed), 0.01f) - pa->duration) > 1e-4f) needFit = true;
+        if (needFit && !editing) {
+            ctx.CommitAssetEdit(g_e.guid);
+            for (EnsembleTrack& tr : g_e.asset->tracks)
+                for (auto& t : tr.tasks)
+                    if (auto* pa = dynamic_cast<PlayAnimationTask*>(t.get()); pa && pa->fitDurationToClip && !pa->loop)
+                        if (auto c = AssetManager::Get<AnimClipAsset>(pa->clip)) pa->duration = c->duration / std::max(std::fabs(pa->speed), 0.01f);
+            ctx.RebaselineAsset(g_e.guid);
+            g_e.dirty = true;
+            ctx.dirtyAssets.insert(g_e.guid); // Details 의 "저장 안 됨" 표시도 맞춘다
+            g_e.lastAppliedTime = -1.0f;
+        }
         ApplyPreview(ctx);
     }
 
@@ -492,8 +506,9 @@ void EnsembleEditorOnAssetRestore(EditorContext& ctx, const std::string& guid, b
         StopPreview(ctx); // 미리보기 상태가 지금 태스크 객체를 가리키므로 바뀌기 전에 끝낸다
         return;
     }
-    g_e.dirty = true;
+    g_e.dirty = ctx.dirtyAssets.count(guid) > 0; // 즉시 저장 항목(MCP)이면 파일과 같다
     g_e.dragging = g_e.resizing = false;
+    ImGui::ClearActiveID(); // 막대 끌기·입력 중이었다면 끊는다 (옛 값으로 다시 덮어쓰지 않게)
     g_e.lastAppliedTime = -1.0f;
     const int nt = static_cast<int>(g_e.asset->tracks.size());
     if (g_e.selTrack >= nt) g_e.selTrack = g_e.selTask = -1;
@@ -504,7 +519,10 @@ bool EnsembleEditorSave()
 {
     if (!g_e.asset) return false;
     const bool ok = AssetManager::Save(*g_e.asset);
-    if (ok) g_e.dirty = false;
+    if (ok) {
+        g_e.dirty = false;
+        if (g_e.ctx) g_e.ctx->dirtyAssets.erase(g_e.guid);
+    }
     return ok;
 }
 void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bool play)

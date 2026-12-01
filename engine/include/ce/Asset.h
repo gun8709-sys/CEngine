@@ -134,6 +134,7 @@ class SoundAsset : public Asset
     CE_CLASS(SoundAsset, Asset)
 public:
     AssetType Type() const override { return AssetType::Sound; }
+    bool RestoreUndoState(const std::string& state) override; // 원본 파일이 바뀌었을 수 있으니 다시 디코딩하게
 
     std::string source;   // 사운드 애셋 옆 원본 파일 이름 (.wav)
     float       volume = 1.0f;
