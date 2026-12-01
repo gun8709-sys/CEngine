@@ -30,7 +30,9 @@ set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(SDL3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG        release-3.4.20
+    # 3.4.22: D3D12 최소화 시 8x8 스왑체인, SDL_GPU 뷰포트·가위 검증이 장치 전역이라 생기던 거짓 assert,
+    #         Windows IME 후보/텍스트 오프셋, 깨우기 창 경쟁 상태(waitevent), DPI 다른 모니터 끌기 등 수정 포함
+    GIT_TAG        release-3.4.22
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(SDL3)
 
@@ -104,6 +106,33 @@ if(NOT imguizmo_POPULATED)
     FetchContent_Populate(imguizmo)
 endif()
 
+# imgui_impl_sdlgpu3 가위 사각형 보정: 클립 사각형 폭이 1픽셀 미만(예: 10.6~10.9)이면 (int) 버림으로 w/h 가 0 이 되어
+# D3D12 "Viewport is non-empty while the corresponding scissor rectangle is empty" [EXECUTION WARNING #695] 가 난다 (upstream docking 미수정).
+# 시작은 내림, 끝은 올림으로 정수화해 빈 가위가 나오지 않게 한다. 원본은 건드리지 않고 빌드 폴더에 고친 사본을 만든다
+set(_ce_sdlgpu3_src ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp)
+set(_ce_sdlgpu3_dst ${CMAKE_BINARY_DIR}/ce_patched/imgui_impl_sdlgpu3.cpp)
+file(READ ${_ce_sdlgpu3_src} _ce_sdlgpu3_text)
+set(_ce_sdlgpu3_old_w "scissor_rect.w = (int)(clip_max.x - clip_min.x);")
+set(_ce_sdlgpu3_old_h "scissor_rect.h = (int)(clip_max.y - clip_min.y);")
+string(FIND "${_ce_sdlgpu3_text}" "${_ce_sdlgpu3_old_w}" _ce_at_w)
+string(FIND "${_ce_sdlgpu3_text}" "${_ce_sdlgpu3_old_h}" _ce_at_h)
+if(_ce_at_w EQUAL -1 OR _ce_at_h EQUAL -1)
+    message(WARNING "imgui_impl_sdlgpu3.cpp 가위 보정 패치 위치를 못 찾음 — 원본을 그대로 쓴다 (ImGui 버전 변경 확인)")
+    set(_ce_sdlgpu3_dst ${_ce_sdlgpu3_src})
+else()
+    string(REPLACE "${_ce_sdlgpu3_old_w}" "scissor_rect.w = (int)SDL_ceilf(clip_max.x) - scissor_rect.x; // CustomEngine: 빈 가위 방지 (D3D12 #695)"
+           _ce_sdlgpu3_text "${_ce_sdlgpu3_text}")
+    string(REPLACE "${_ce_sdlgpu3_old_h}" "scissor_rect.h = (int)SDL_ceilf(clip_max.y) - scissor_rect.y;"
+           _ce_sdlgpu3_text "${_ce_sdlgpu3_text}")
+    set(_ce_sdlgpu3_existing "")
+    if(EXISTS ${_ce_sdlgpu3_dst})
+        file(READ ${_ce_sdlgpu3_dst} _ce_sdlgpu3_existing)
+    endif()
+    if(NOT _ce_sdlgpu3_existing STREQUAL _ce_sdlgpu3_text) # 같으면 다시 쓰지 않아 불필요한 재컴파일을 막는다
+        file(WRITE ${_ce_sdlgpu3_dst} "${_ce_sdlgpu3_text}")
+    endif()
+endif()
+
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -111,7 +140,7 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp
+    ${_ce_sdlgpu3_dst}
     ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
     ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp)
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp ${imguizmo_SOURCE_DIR}/src)

@@ -94,6 +94,8 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
 
 SDL_GPUBuffer* GpuContext::CreateBufferWithData(SDL_GPUBufferUsageFlags usage, const void* data, uint32_t size) const
 {
+    // SDL 3.4.22 부터 4바이트 미만 버퍼는 만들지 않는다 (libsdl-org/SDL#16819) — 빈 메시 등은 여기서 실패로 처리
+    if (!data || size < 4) return nullptr;
     SDL_GPUBufferCreateInfo bi{};
     bi.usage = usage;
     bi.size = size;

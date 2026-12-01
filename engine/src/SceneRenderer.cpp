@@ -1400,8 +1400,10 @@ SDL_GPUTexture* SceneRenderer::GetTexture(const AssetRef& ref, SDL_GPUTexture* f
     }
     SDL_GPUDevice* d = m_gpu->Device();
     uint32_t levels = 1;
+    // 밉 단계는 짧은 변 기준: SDL 3.4.22 D3D12 BeginRenderPass 가 밉 크기를 (크기 >> 단계)로 계산하며 1 로 올리지 않아
+    // 128x16 같은 긴 텍스처의 작은 밉은 가위 사각형이 0 이 되어 아무것도 그려지지 않는다 (#695 경고 + 쓰레기 밉)
     if (tex->generateMips)
-        for (uint32_t s = std::max(tex->width, tex->height); s > 1; s >>= 1) ++levels;
+        for (uint32_t s = std::min(tex->width, tex->height); s > 1; s >>= 1) ++levels;
     SDL_GPUTextureCreateInfo ti{};
     ti.type = SDL_GPU_TEXTURETYPE_2D;
     ti.format = tex->srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
