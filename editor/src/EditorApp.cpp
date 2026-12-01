@@ -100,6 +100,8 @@ bool EditorApp::Init(int argc, char** argv)
 #endif
     if (!m_gpu.Init(m_window, gpuDebug)) return false;
     if (!m_viewport.Init(m_gpu)) return false;
+    // 실행 취소로 애셋이 바뀌면 그 애셋을 들고 있는 편집기(앙상블 미리보기 등)에 알린다
+    m_ctx.onAssetRestore = [this](const std::string& guid, bool after) { EnsembleEditorOnAssetRestore(m_ctx, guid, after); };
 
     // --- 시작 씬: --scene > content/scenes/Main.scene > 데모 씬(Main.scene 으로 저장) ---
     const std::string mainScene = m_ctx.DefaultSceneDir() + "/Main.scene";
@@ -280,9 +282,15 @@ void EditorApp::DrawMainMenu()
         if (ImGui::MenuItem("종료", "Alt+F4")) RequestAction(PendingAction::Quit);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("편집")) {
-        if (ImGui::MenuItem("실행 취소", "Ctrl+Z", false, m_ctx.CanUndo())) m_ctx.Undo();
-        if (ImGui::MenuItem("다시 실행", "Ctrl+Y", false, m_ctx.CanRedo())) m_ctx.Redo();
+    const bool editMenu = ImGui::BeginMenu("편집");
+    m_ctx.uiRects["menu_edit"] = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y };
+    if (editMenu) {
+        // 무엇을 되돌리는지 이름을 보여 준다 (UE "Undo: 이동")
+        const std::string undoText = m_ctx.CanUndo() ? std::string("실행 취소: ") + m_ctx.UndoLabel() : std::string("실행 취소");
+        const std::string redoText = m_ctx.CanRedo() ? std::string("다시 실행: ") + m_ctx.RedoLabel() : std::string("다시 실행");
+        if (ImGui::MenuItem(undoText.c_str(), "Ctrl+Z", false, m_ctx.CanUndo())) m_ctx.Undo();
+        if (ImGui::MenuItem(redoText.c_str(), "Ctrl+Y", false, m_ctx.CanRedo())) m_ctx.Redo();
+        ImGui::MenuItem("실행 취소 기록...", nullptr, &m_panels.undoHistory);
         ImGui::Separator();
         const bool sel = m_ctx.Selected() != nullptr;
         if (ImGui::MenuItem("복사", "Ctrl+C", false, sel)) m_ctx.CopySelected();
@@ -326,6 +334,7 @@ void EditorApp::DrawMainMenu()
         ImGui::MenuItem(kEnsembleWindow, nullptr, &m_ctx.showEnsembleEditor);
         ImGui::MenuItem(kTilePaletteWindow, nullptr, &m_panels.tilePalette);
         ImGui::MenuItem(kSpriteEditorWindow, nullptr, &m_panels.spriteEditor);
+        ImGui::MenuItem(kUndoHistoryWindow, nullptr, &m_panels.undoHistory);
         ImGui::Separator();
         if (ImGui::MenuItem("레이아웃 초기화")) m_resetLayout = true;
         ImGui::EndMenu();
@@ -418,6 +427,7 @@ void EditorApp::BuildDefaultLayout(unsigned int dockspaceId)
 
     ImGui::DockBuilderDockWindow(kViewportWindow, center);
     ImGui::DockBuilderDockWindow(kHierarchyWindow, left);
+    ImGui::DockBuilderDockWindow(kUndoHistoryWindow, right); // Details 보다 먼저 넣어 Details 탭이 앞에 오게
     ImGui::DockBuilderDockWindow(kDetailsWindow, right);
     ImGui::DockBuilderDockWindow(kContentBrowserWindow, bottom);
     ImGui::DockBuilderDockWindow(kOutputLogWindow, bottom);
@@ -603,11 +613,19 @@ SDL_AppResult EditorApp::Tick()
     if (m_panels.contentBrowser) DrawContentBrowserPanel(&m_panels.contentBrowser, m_ctx, m_window);
     if (m_panels.tilePalette) DrawTilePalettePanel(&m_panels.tilePalette, m_ctx, m_gpu);
     if (m_panels.spriteEditor) DrawSpriteEditorPanel(&m_panels.spriteEditor, m_ctx, m_gpu);
+    if (m_panels.undoHistory) DrawUndoHistoryPanel(&m_panels.undoHistory, m_ctx);
+    if (!m_ctx.focusWindowRequest.empty()) {
+        if (m_ctx.focusWindowRequest == kUndoHistoryWindow) m_panels.undoHistory = true;
+        ImGui::SetWindowFocus(m_ctx.focusWindowRequest.c_str());
+        m_ctx.focusWindowRequest.clear();
+    }
     DrawEnsembleEditor(&m_ctx.showEnsembleEditor, m_ctx);
     DrawControlsHelp();
     DrawProjectSettings();
     DrawPackageWindow();
     DrawUnsavedChangesModal();
+    // 이번 프레임 편집 마무리: 아무것도 안 바뀐 실행 취소 항목 지우기, 끝난 애셋 편집 기록
+    m_ctx.EndFrame(ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left));
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
     UpdateTitle();
 

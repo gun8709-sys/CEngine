@@ -98,6 +98,8 @@ void DrawSpriteEditorPanel(bool* open, EditorContext& ctx, GpuContext& gpu)
         ImGui::End();
         return;
     }
+    // 슬라이스 편집을 실행 취소 기록에 남긴다 (되돌리면 파일에도 바로 저장 — 이 편집기는 즉시 저장 방식)
+    ctx.WatchAsset(g_guid, "스프라이트 슬라이스: " + tex->name, true);
     TextureAsset& t = *tex;
     bool changed = false;
 

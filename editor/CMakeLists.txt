@@ -30,6 +30,7 @@ add_executable(ce_editor
     src/EnsembleEditor.cpp
     src/TilePalettePanel.cpp
     src/SpriteEditorPanel.cpp
+    src/UndoHistoryPanel.cpp
     src/McpServer.h
     src/McpServer.cpp)
 target_link_libraries(ce_editor PRIVATE ce_engine imgui ufbx meshoptimizer nlohmann_json::nlohmann_json)

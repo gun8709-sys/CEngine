@@ -32,14 +32,16 @@ args = ["--port", "8765"]
 - PowerShell: `tools/mcp/mcp_call.ps1 <도구> '<JSON 인자>'` (예: `mcp_call.ps1 tools/list`)
 - 예시 시나리오: `tools/mcp/demo_scenario.ps1` — FBX 가져오기 → 캐릭터 배치 → 앙상블 구성 → 저장 → 캡처
 
-## 도구 (44개)
+## 도구
 
 | 분류 | 도구 |
 |---|---|
 | 상태·조회 | `editor_get_state`, `list_types`(컴포넌트·태스크·애셋 속성 스키마), `scene_list_objects`, `object_get`, `log_get` |
 | 오브젝트 | `object_create`, `object_delete`, `object_duplicate`, `object_set_properties`, `object_reparent`, `object_select` |
 | 컴포넌트 | `component_add`, `component_remove`, `component_set_properties` |
-| 씬 | `scene_save`, `scene_open`, `scene_new`, `undo`, `redo` |
+| 씬 | `scene_save`, `scene_open`, `scene_new` |
+| 실행 취소 | `undo`·`redo`(steps), `undo_history`, `undo_jump`, `undo_clear` — [UNDO.md](UNDO.md) |
+| 에디터 UI 자동 조작 | `editor_ui_rect`(패널 버튼·항목 화면 사각형), `panel_focus`(패널 탭 앞으로), `object_select` id 비우면 선택 해제 |
 | 플레이 | `play_start`(viewport/standalone/pip/tray, `captureMouse=false` 면 PIE 가 마우스를 잡지 않음), `play_stop`, `play_pause` |
 | 애셋 | `asset_list`, `asset_import`(FBX·WAV), `asset_create`(effect/ensemble/sound), `asset_get`, `asset_set_properties`, `asset_place` |
 | 앙상블 | `ensemble_add_track`, `ensemble_add_task`, `ensemble_open`, `ensemble_preview` |
@@ -55,7 +57,7 @@ args = ["--port", "8765"]
 규칙
 - 오브젝트는 16진수 ID 또는 이름으로 지정 (`"id": "Bot"`)
 - 애셋 속성은 GUID 문자열, enum 은 이름 (`"shape": "Sphere"`), 벡터는 배열 (`"position": [0, 1, 0]`)
-- 에디터에서 하는 편집(속성 변경·생성·삭제)은 실행 취소 기록에 남는다 (`undo` 가능)
+- 에디터에서 하는 편집(속성 변경·생성·삭제·애셋 변경)은 이름 붙은 실행 취소 항목으로 남는다 (`undo`, `undo_history`)
 
 ## 새 기능을 만들 때
 리플렉션에 등록(`CE_CLASS` + `CE_IMPLEMENT_CLASS` + `RegisterEngineTypes`)하면

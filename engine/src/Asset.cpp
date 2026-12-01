@@ -111,6 +111,21 @@ bool Asset::ReadData(const std::string& jsonData, const uint8_t*, size_t)
     return true;
 }
 
+std::string Asset::UndoState() const
+{
+    json j = json::object();
+    detail::WriteProperties(*this, j);
+    return j.dump();
+}
+
+bool Asset::RestoreUndoState(const std::string& state)
+{
+    json j = json::parse(state, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    detail::ReadProperties(*this, j);
+    return true;
+}
+
 namespace {
 json TransformToJson(const Transform& t)
 {
@@ -679,21 +694,39 @@ CE_IMPLEMENT_CLASS(MaterialAsset, "머티리얼")
     type.Property(&MaterialAsset::unlit, "unlit", "조명 없음(언릿)").Category("발광");
 }
 
-void TextureAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const
+namespace {
+std::string TextureMetaJson(const TextureAsset& t)
 {
     json j;
-    detail::WriteProperties(*this, j);
-    j["width"] = width;
-    j["height"] = height;
-    if (!slices.empty()) {
+    detail::WriteProperties(t, j);
+    j["width"] = t.width;
+    j["height"] = t.height;
+    if (!t.slices.empty()) {
         json arr = json::array();
-        for (const SpriteSlice& s : slices)
+        for (const SpriteSlice& s : t.slices)
             arr.push_back({ { "name", s.name }, { "rect", { s.x, s.y, s.w, s.h } }, { "pivot", { s.pivot.x, s.pivot.y } },
                             { "border", { s.borderL, s.borderB, s.borderR, s.borderT } } });
         j["slices"] = std::move(arr);
     }
-    jsonData = j.dump();
+    return j.dump();
+}
+} // namespace
+
+void TextureAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const
+{
+    jsonData = TextureMetaJson(*this);
     blob = pixels;
+}
+
+std::string TextureAsset::UndoState() const
+{
+    return TextureMetaJson(*this); // WriteData 의 JSON 부분 (픽셀은 편집기에서 바뀌지 않으므로 빼고)
+}
+
+bool TextureAsset::RestoreUndoState(const std::string& state)
+{
+    const std::vector<uint8_t> px = pixels; // ReadData 가 블롭에서 픽셀을 다시 채우므로 지금 픽셀을 그대로 넘긴다
+    return ReadData(state, px.data(), px.size());
 }
 
 bool TextureAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize)

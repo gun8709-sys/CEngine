@@ -233,7 +233,7 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
                 if (ctx.tileTool == TileTool::Erase) ctx.tileTool = TileTool::Brush;
             }
         } else {
-            ctx.BeginChange();
+            ctx.BeginChange(erase ? "타일 지우기" : ctx.tileTool == TileTool::Rect ? "타일 사각형 칠하기" : "타일 칠하기");
             s_stroke = true;
             s_erase = erase;
             s_startX = s_lastX = cx;
@@ -456,7 +456,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
             if (de && de->type == AssetType::Material) {
                 // 머티리얼은 마우스 아래 오브젝트에 지정 (UE 처럼)
                 if (GameObject* target = Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y)) {
-                    ctx.BeginChange();
+                    ctx.BeginChange("머티리얼 지정: " + target->name);
                     if (auto* mr = target->GetComponent<MeshRenderer>()) mr->material.guid = dropGuid;
                     else if (auto* md = target->GetComponent<ModelRenderer>()) md->materialOverride.guid = dropGuid;
                     ctx.Select(target);
@@ -512,7 +512,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
                 // 바뀌기 전 값으로 스냅샷을 남기고 다시 적용 (실행 취소 단위 = 한 번의 끌기)
                 const Vec3 nP = sel->position, nR = sel->rotation, nS = sel->scale;
                 sel->position = oldP; sel->rotation = oldR; sel->scale = oldS;
-                ctx.BeginChange();
+                ctx.BeginChange(std::string(op == ImGuizmo::TRANSLATE ? "이동: " : op == ImGuizmo::ROTATE ? "회전: " : "크기: ") + sel->name);
                 sel->position = nP; sel->rotation = nR; sel->scale = nS;
             }
             ctx.MarkDirty();

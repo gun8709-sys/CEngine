@@ -218,6 +218,16 @@ bool EnsembleAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t
     return true;
 }
 
+std::string EnsembleAsset::UndoState() const
+{
+    std::string data;
+    std::vector<uint8_t> none;
+    WriteData(data, none);
+    return data;
+}
+
+bool EnsembleAsset::RestoreUndoState(const std::string& state) { return ReadData(state, nullptr, 0); }
+
 std::vector<const TypeInfo*> EnsembleAsset::TaskTypesFor(EnsembleTrackKind kind)
 {
     std::vector<const TypeInfo*> out;

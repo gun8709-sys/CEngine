@@ -155,6 +155,8 @@ public:
     AssetType Type() const override { return AssetType::Ensemble; }
     void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
     bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
+    std::string UndoState() const override;
+    bool        RestoreUndoState(const std::string& state) override;
 
     float                      duration = 3.0f;
     bool                       loop = false;

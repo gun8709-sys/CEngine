@@ -1,8 +1,12 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <array>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -69,13 +73,25 @@ public:
     void         Select(GameObject* obj) { m_selectedId = obj ? obj->Id() : 0; if (obj) selectedAsset.clear(); }
     void         SelectId(uint64_t id) { m_selectedId = id; }
 
-    // ─── 실행 취소 (월드 스냅샷 방식 트랜잭션) ───
-    // 바뀌기 직전 상태를 저장한다. PIE 중에는 아무것도 안 함 (플레이 월드 변경은 정지 시 사라짐)
-    void BeginChange();
+    // ─── 실행 취소 (UE 트랜잭션 버퍼 대응) ───
+    // 씬 변경(월드 스냅샷)과 애셋 변경(애셋 상태)을 한 기록에 시간 순으로 쌓는다. 항목마다 이름이 붙는다.
+    // BeginChange: 바뀌기 직전 상태를 저장한다. PIE 중에는 아무것도 안 함 (플레이 월드 변경은 정지 시 사라짐).
+    // 아무것도 바뀌지 않은 항목(같은 값으로 끌기, 같은 칸 다시 칠하기 등)은 EndFrame 에서 저절로 지워진다.
+    void BeginChange(const std::string& label = "편집");
     void Undo();
     void Redo();
     bool CanUndo() const { return !m_undo.empty() && !IsPlayingInEditor(); }
     bool CanRedo() const { return !m_redo.empty() && !IsPlayingInEditor(); }
+    const char* UndoLabel() const { return m_undo.empty() ? "" : m_undo.back().label.c_str(); }
+    const char* RedoLabel() const { return m_redo.empty() ? "" : m_redo.back().label.c_str(); }
+    // 기록 목록 (실행 취소 기록 패널·MCP). 오래된 것부터: [0, AppliedCount()) = 적용됨, 그 뒤 = 다시 실행할 수 있는 것
+    struct HistoryItem { std::string label; std::string asset; size_t bytes = 0; uint64_t timeMs = 0; };
+    std::vector<HistoryItem> History() const;
+    int    AppliedCount() const { return static_cast<int>(m_undo.size()); }
+    // 기록의 한 지점으로 이동 (count = 그 지점까지 적용된 항목 수, 0 = 맨 처음 상태)
+    void   JumpTo(int count);
+    size_t HistoryBytes() const;
+    void   ClearHistory();
     void MarkDirty() { if (!IsPlayingInEditor()) m_dirty = true; }
     bool IsDirty() const { return m_dirty; }
     // 속성 위젯 하나를 드래그하는 동안 스냅샷을 한 번만 찍기 위한 활성 위젯 ID
@@ -83,6 +99,18 @@ public:
     void         SetActiveEditId(unsigned int id) { m_activeEditId = id; }
     // Undo/Redo 할 때마다 증가 (진행 중인 기즈모 끌기 등이 새 실행 취소 단위를 시작하도록)
     uint64_t     HistoryGeneration() const { return m_historyGen; }
+
+    // 애셋 편집 실행 취소: 애셋을 편집하는 패널이 매 프레임(편집 전에) 부른다. 편집이 끝나면(마우스·위젯을 놓으면)
+    // 바뀐 상태를 비교해 기록에 남긴다. autoSave = 되돌릴 때 파일에도 바로 저장 (스프라이트 편집기처럼 즉시 저장하는 편집기)
+    void WatchAsset(const std::string& guid, const std::string& label, bool autoSave);
+    // 패널 밖(MCP 등)에서 애셋을 바꿨을 때: 바뀌기 전 상태(Asset::UndoState)를 넘겨 기록
+    void RecordAssetChange(const std::string& guid, const std::string& label, std::string before, bool autoSave);
+    // 매 프레임 끝. busy = 마우스 왼쪽을 누르고 있거나 위젯을 편집 중 (그동안은 한 편집이 끝나지 않은 것)
+    void EndFrame(bool busy);
+    // 애셋을 되돌리기 직전·직후에 불림 (앙상블 미리보기 정지 등). after=false 면 직전
+    std::function<void(const std::string& guid, bool after)> onAssetRestore;
+    // 실행 취소로 바뀐, 아직 파일에 저장하지 않은 애셋 (Details·앙상블 편집기의 "저장" 버튼 활성화)
+    std::set<std::string> dirtyAssets;
 
     // ─── 씬 파일 ───
     const std::string& ScenePath() const { return m_scenePath; }
@@ -143,6 +171,9 @@ public:
     // 지난 프레임 Viewport 이미지 위치(ImGui 화면 좌표)와 카메라 — MCP 가 월드 점을 화면 점으로 바꿀 때 (시연 녹화·자동 시험)
     float    viewportRect[4] = { 0, 0, 0, 0 };
     Camera   viewportCamera;
+    // 패널이 그린 버튼·항목의 화면 사각형 (x, y, w, h — 데스크톱 픽셀). MCP editor_ui_rect 로 마우스 자동 조작·시연 녹화에 쓴다
+    std::map<std::string, std::array<float, 4>> uiRects;
+    std::string focusWindowRequest; // 다음 프레임에 앞으로 가져올 패널 창 이름 (MCP panel_focus)
     bool    focusRequested = false; // 선택 오브젝트로 카메라 이동 (F, 더블클릭)
     bool    capturePieOnStart = true; // PIE 시작 즉시 게임이 마우스를 잡는다 (UE 기본 동작)
     bool    pendingPieCapture = false;  // Viewport 패널이 다음 프레임에 처리
@@ -176,7 +207,30 @@ public:
 private:
     void RestoreSnapshot(const std::string& snapshot);
     std::string MakeSnapshot() const;
-    void ClearHistory();
+
+    struct HistoryEntry
+    {
+        std::string label;
+        std::string asset;      // 비어 있으면 씬(월드) 항목, 아니면 애셋 GUID
+        std::string state;      // 월드 스냅샷 또는 Asset::UndoState
+        uint64_t    selected = 0;
+        bool        dirty = false;    // 이 상태일 때 씬이 저장 안 된 상태였는지 (씬 항목만)
+        bool        autoSave = false; // 애셋 항목: 되돌리면 바로 파일에 저장
+        uint64_t    timeMs = 0;
+    };
+    void PushEntry(HistoryEntry e);       // 실행 취소 쪽에 쌓고 다시 실행 목록을 비운다
+    bool Capture(const HistoryEntry& like, HistoryEntry& out) const; // 같은 대상의 지금 상태
+    bool Apply(const HistoryEntry& e);    // 대상을 e 상태로
+    void TrimHistory();
+    void CommitWatches();                 // 감시 중인 애셋의 끝난 편집을 기록
+    void CancelLastChange(bool wasDirty); // 방금 BeginChange 한 것을 없던 일로 (실패한 붙여넣기 등)
+    void MarkHistoryUnsaved();
+
+    struct AssetWatch { std::string label; std::string baseline; bool autoSave = false; uint64_t frame = 0; };
+    std::map<std::string, AssetWatch> m_watches;
+    uint64_t               m_frame = 0;
+    int                    m_unverified = 0;  // 아직 "정말 바뀌었나" 확인하지 않은 씬 항목 수 (맨 위부터)
+    std::vector<HistoryEntry> m_redoBackup;   // 확인 전 항목이 아무것도 안 바꿨으면 되살릴 다시 실행 목록
 
     std::unique_ptr<World> m_editorWorld;
     std::unique_ptr<World> m_playWorld;
@@ -186,9 +240,8 @@ private:
     uint64_t               m_selectedId = 0;
     SDL_Window*            m_pieCaptured = nullptr;
 
-    struct Snapshot { std::string world; uint64_t selected; };
-    std::vector<Snapshot>  m_undo;
-    std::vector<Snapshot>  m_redo;
+    std::vector<HistoryEntry> m_undo;
+    std::vector<HistoryEntry> m_redo;
     bool                   m_dirty = false;
     unsigned int           m_activeEditId = 0;
     uint64_t               m_historyGen = 0;

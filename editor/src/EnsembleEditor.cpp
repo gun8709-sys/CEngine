@@ -106,7 +106,10 @@ void DrawToolbar(EditorContext& ctx)
     ImGui::SameLine();
     ImGui::BeginDisabled(!g_e.dirty);
     if (ImGui::Button("저장")) {
-        if (AssetManager::Save(a)) g_e.dirty = false;
+        if (AssetManager::Save(a)) {
+            g_e.dirty = false;
+            ctx.dirtyAssets.erase(g_e.guid);
+        }
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -403,6 +406,8 @@ void DrawTimeline(EditorContext& ctx)
 void DrawEnsembleEditor(bool* open, EditorContext& ctx)
 {
     if (!ctx.openEnsemble.empty()) Open(ctx, ctx.openEnsemble);
+    // 편집을 실행 취소 기록에 남긴다 (트랙·태스크 추가·이동·속성 모두 — 편집이 끝난 뒤 바뀐 상태를 비교)
+    if (g_e.asset && *open) ctx.WatchAsset(g_e.guid, "앙상블: " + g_e.asset->name, false);
     // 에디터 월드가 바뀌었으면(씬 열기·새 씬) 미리보기를 멈춘다
     // (대상 ID 는 이전 씬 것이므로 버린다 — 새 씬의 다른 오브젝트 포즈를 건드리지 않게)
     if (g_e.worldGeneration != ctx.WorldGeneration()) {
@@ -480,6 +485,21 @@ void DrawEnsembleEditor(bool* open, EditorContext& ctx)
 // MCP·자동화용 접근
 std::shared_ptr<EnsembleAsset> EnsembleEditorAsset() { return g_e.asset; }
 void EnsembleEditorMarkDirty() { g_e.dirty = true; }
+void EnsembleEditorOnAssetRestore(EditorContext& ctx, const std::string& guid, bool after)
+{
+    if (!g_e.asset || guid != g_e.guid) return;
+    if (!after) {
+        StopPreview(ctx); // 미리보기 상태가 지금 태스크 객체를 가리키므로 바뀌기 전에 끝낸다
+        return;
+    }
+    g_e.dirty = true;
+    g_e.dragging = g_e.resizing = false;
+    g_e.lastAppliedTime = -1.0f;
+    const int nt = static_cast<int>(g_e.asset->tracks.size());
+    if (g_e.selTrack >= nt) g_e.selTrack = g_e.selTask = -1;
+    if (g_e.selTrack >= 0 && g_e.selTask >= static_cast<int>(g_e.asset->tracks[static_cast<size_t>(g_e.selTrack)].tasks.size())) g_e.selTask = -1;
+    g_e.menuTrack = g_e.taskMenuTrack = g_e.taskMenuTask = -1;
+}
 bool EnsembleEditorSave()
 {
     if (!g_e.asset) return false;

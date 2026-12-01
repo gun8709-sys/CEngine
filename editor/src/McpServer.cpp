@@ -94,6 +94,20 @@ GameObject* FindObject(EditorContext& ctx, const json& args, const char* key = "
     Fail("오브젝트를 찾지 못했습니다: " + s);
 }
 
+// 실행 취소 상태 (full = 기록 목록까지)
+json HistoryJson(EditorContext& ctx, bool full)
+{
+    json j = { { "applied", ctx.AppliedCount() }, { "canUndo", ctx.CanUndo() }, { "canRedo", ctx.CanRedo() },
+               { "undoLabel", ctx.UndoLabel() }, { "redoLabel", ctx.RedoLabel() }, { "dirty", ctx.IsDirty() },
+               { "bytes", ctx.HistoryBytes() } };
+    if (full) {
+        json arr = json::array();
+        for (const auto& h : ctx.History()) arr.push_back({ { "label", h.label }, { "asset", h.asset }, { "bytes", h.bytes } });
+        j["entries"] = std::move(arr);
+    }
+    return j;
+}
+
 json ObjectSummary(const GameObject& o)
 {
     json comps = json::array();
@@ -362,7 +376,7 @@ const std::vector<Tool>& Tools()
           R"({"id":{"type":"string"},"properties":{"type":"object"}})",
           [](ToolCtx& t, const json& a) {
               GameObject* o = FindObject(t.ctx, a);
-              t.ctx.BeginChange();
+              t.ctx.BeginChange("속성 (MCP): " + o->name);
               detail::ReadProperties(*o, a.value("properties", json::object()));
               t.ctx.MarkDirty();
               return ObjectFull(*o);
@@ -374,8 +388,12 @@ const std::vector<Tool>& Tools()
               t.ctx.Reparent(o, p, a.value("index", -1));
               return ObjectSummary(*o);
           } },
-        { "object_select", "오브젝트 선택 (에디터 Details·기즈모 대상). focus=true 면 카메라 초점", R"({"id":{"type":"string"},"focus":{"type":"boolean"}})",
+        { "object_select", "오브젝트 선택 (에디터 Details·기즈모 대상). focus=true 면 카메라 초점. id 를 비우면 선택 해제", R"({"id":{"type":"string"},"focus":{"type":"boolean"}})",
           [](ToolCtx& t, const json& a) {
+              if (a.value("id", "").empty()) {
+                  t.ctx.Select(nullptr);
+                  return json{ { "selected", nullptr } };
+              }
               GameObject* o = FindObject(t.ctx, a);
               t.ctx.Select(o);
               t.ctx.focusRequested = a.value("focus", false);
@@ -386,7 +404,7 @@ const std::vector<Tool>& Tools()
               GameObject* o = FindObject(t.ctx, a);
               const TypeInfo* type = TypeRegistry::Find(a.value("type", ""));
               if (!type || !type->IsA(Component::StaticType())) Fail("컴포넌트 타입이 아닙니다");
-              t.ctx.BeginChange();
+              t.ctx.BeginChange(std::string("컴포넌트 추가 (MCP): ") + type->displayName);
               Component* c = o->AddComponentWithRequirements(*type);
               if (!c) Fail("추가 실패");
               if (a.contains("properties")) detail::ReadProperties(*c, a["properties"]);
@@ -397,7 +415,7 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               GameObject* o = FindObject(t.ctx, a);
               Component* c = FindComponent(*o, a);
-              t.ctx.BeginChange();
+              t.ctx.BeginChange(std::string("컴포넌트 제거 (MCP): ") + c->GetType().displayName);
               o->RemoveComponent(c);
               t.ctx.MarkDirty();
               return ObjectFull(*o);
@@ -407,7 +425,7 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               GameObject* o = FindObject(t.ctx, a);
               Component* c = FindComponent(*o, a);
-              t.ctx.BeginChange();
+              t.ctx.BeginChange(std::string("컴포넌트 속성 (MCP): ") + c->GetType().displayName);
               detail::ReadProperties(*c, a.value("properties", json::object()));
               t.ctx.MarkDirty();
               return ObjectFull(*o);
@@ -419,7 +437,7 @@ const std::vector<Tool>& Tools()
               GameObject* o = FindObject(t.ctx, a);
               auto* tm = o->GetComponent<Tilemap>();
               if (!tm) Fail("타일맵 컴포넌트가 없습니다");
-              t.ctx.BeginChange();
+              t.ctx.BeginChange("타일 칠하기 (MCP): " + o->name);
               int changed = 0;
               if (a.value("clear", false)) {
                   changed += tm->TileCount();
@@ -468,7 +486,7 @@ const std::vector<Tool>& Tools()
         // ── 스프라이트 슬라이스 (스프라이트 편집기) ──
         { "texture_slice", "텍스처를 슬라이스로 자르기·편집 (스프라이트 편집기와 같은 데이터, 바로 저장). asset=GUID 또는 이름. mode: grid(cellWidth,cellHeight,padding,skipEmpty)|auto|single|clear|set(slices=[{name,rect:[x,y,w,h],pivot:[x,y],border:[l,b,r,t]}])|edit(index 또는 name 의 name·pivot·border 만 바꿈)",
           R"({"asset":{"type":"string"},"mode":{"type":"string"},"cellWidth":{"type":"integer"},"cellHeight":{"type":"integer"},"padding":{"type":"integer"},"skipEmpty":{"type":"boolean"},"slices":{"type":"array"},"index":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"pivot":{"type":"array"},"border":{"type":"array"}})",
-          [](ToolCtx&, const json& a) {
+          [](ToolCtx& t, const json& a) {
               const std::string key = a.value("asset", "");
               std::string guid;
               for (const AssetManager::Entry& e : AssetManager::Entries())
@@ -476,6 +494,7 @@ const std::vector<Tool>& Tools()
               auto tex = AssetManager::Get<TextureAsset>(AssetRef{ guid });
               if (!tex) Fail("텍스처 애셋을 찾을 수 없습니다: " + key);
               const std::string mode = a.value("mode", "");
+              const std::string before = tex->UndoState();
               if (mode == "grid") tex->SliceGrid(a.value("cellWidth", 16), a.value("cellHeight", 16), 0, 0, a.value("padding", 0), a.value("padding", 0), a.value("skipEmpty", true));
               else if (mode == "auto") tex->SliceAuto();
               else if (mode == "single") tex->SliceSingle();
@@ -513,6 +532,7 @@ const std::vector<Tool>& Tools()
                   Fail("mode 는 grid|auto|single|clear|set|edit");
               }
               if (!mode.empty() && !AssetManager::Save(*tex)) Fail("텍스처 저장 실패");
+              if (!mode.empty()) t.ctx.RecordAssetChange(tex->guid, "슬라이스 (" + mode + "): " + tex->name, before, true);
               json arr = json::array();
               for (const SpriteSlice& s : tex->slices)
                   arr.push_back({ { "name", s.name }, { "rect", { s.x, s.y, s.w, s.h } }, { "pivot", { s.pivot.x, s.pivot.y } },
@@ -574,8 +594,45 @@ const std::vector<Tool>& Tools()
               t.ctx.NewScene(a.value("demo", false));
               return json{ { "objects", t.ctx.EditorWorld().ObjectCount() } };
           } },
-        { "undo", "실행 취소", "{}", [](ToolCtx& t, const json&) { t.ctx.Undo(); return json{ { "canUndo", t.ctx.CanUndo() } }; } },
-        { "redo", "다시 실행", "{}", [](ToolCtx& t, const json&) { t.ctx.Redo(); return json{ { "canRedo", t.ctx.CanRedo() } }; } },
+        { "undo", "실행 취소 (steps 번, 기본 1)", R"({"steps":{"type":"integer"}})", [](ToolCtx& t, const json& a) {
+              for (int i = std::max(1, a.value("steps", 1)); i > 0 && t.ctx.CanUndo(); --i) t.ctx.Undo();
+              return HistoryJson(t.ctx, false);
+          } },
+        { "redo", "다시 실행 (steps 번, 기본 1)", R"({"steps":{"type":"integer"}})", [](ToolCtx& t, const json& a) {
+              for (int i = std::max(1, a.value("steps", 1)); i > 0 && t.ctx.CanRedo(); --i) t.ctx.Redo();
+              return HistoryJson(t.ctx, false);
+          } },
+        { "editor_ui_rect", "패널 버튼·항목의 화면 사각형(데스크톱 픽셀)과 가운데 점 — 마우스 자동 조작용. name 생략 시 이름 목록 (예: undo_row_3, undo_button, redo_button, menu_edit)",
+          R"({"name":{"type":"string"}})",
+          [](ToolCtx& t, const json& a) {
+              if (!a.contains("name")) {
+                  json names = json::array();
+                  for (const auto& [k, v] : t.ctx.uiRects) names.push_back(k);
+                  return json{ { "names", names } };
+              }
+              auto it = t.ctx.uiRects.find(a["name"].get<std::string>());
+              if (it == t.ctx.uiRects.end()) Fail("그런 이름의 항목이 없습니다 (패널이 보이는지 확인)");
+              const auto& r = it->second;
+              return json{ { "rect", { r[0], r[1], r[2], r[3] } }, { "center", { r[0] + r[2] * 0.5f, r[1] + r[3] * 0.5f } } };
+          } },
+        { "panel_focus", "패널 창을 앞으로 (탭이면 그 탭 선택). name: Viewport|Hierarchy|Details|Undo History|Output Log|Content Browser|Tile Palette|Sprite Editor|Ensemble",
+          R"({"name":{"type":"string"}})",
+          [](ToolCtx& t, const json& a) {
+              t.ctx.focusWindowRequest = a.value("name", "");
+              return json{ { "requested", t.ctx.focusWindowRequest } };
+          } },
+        { "undo_history", "실행 취소 기록 목록 (오래된 것부터. applied = 지금까지 적용된 항목 수, 그 뒤는 다시 실행 가능)", "{}",
+          [](ToolCtx& t, const json&) { return HistoryJson(t.ctx, true); } },
+        { "undo_jump", "실행 취소 기록의 한 지점으로 이동 (applied = 그 지점까지 적용할 항목 수, 0 = 처음 상태)", R"({"applied":{"type":"integer"}})",
+          [](ToolCtx& t, const json& a) {
+              if (t.ctx.IsPlayingInEditor()) Fail("플레이 중에는 실행 취소할 수 없습니다");
+              t.ctx.JumpTo(a.value("applied", t.ctx.AppliedCount()));
+              return HistoryJson(t.ctx, false);
+          } },
+        { "undo_clear", "실행 취소 기록 지우기", "{}", [](ToolCtx& t, const json&) {
+              t.ctx.ClearHistory();
+              return HistoryJson(t.ctx, false);
+          } },
         // ── 플레이 ──
         { "play_start", "플레이 시작. mode: viewport(PIE)|standalone|pip|tray (생략 시 현재 설정). captureMouse=false 면 PIE 가 마우스를 잡지 않음 (시연 녹화 등)",
           R"({"mode":{"type":"string"},"captureMouse":{"type":"boolean"}})",
@@ -656,12 +713,14 @@ const std::vector<Tool>& Tools()
               return j;
           } },
         { "asset_set_properties", "애셋 속성 설정 후 저장 (사운드·이펙트·앙상블 길이/반복 등)", R"({"guid":{"type":"string"},"properties":{"type":"object"}})",
-          [](ToolCtx&, const json& a) {
+          [](ToolCtx& t, const json& a) {
               auto asset = AssetManager::Load(a.value("guid", ""));
               if (!asset) Fail("애셋을 찾지 못했습니다");
+              const std::string before = asset->UndoState();
               detail::ReadProperties(*asset, a.value("properties", json::object()));
               if (auto* s = asset->Cast<SoundAsset>()) s->decoded = false;
               if (!AssetManager::Save(*asset)) Fail("저장 실패");
+              t.ctx.RecordAssetChange(asset->guid, "애셋 속성: " + asset->name, before, true);
               json j;
               detail::WriteProperties(*asset, j);
               return j;
@@ -677,22 +736,25 @@ const std::vector<Tool>& Tools()
           } },
         // ── 앙상블 ──
         { "ensemble_add_track", "앙상블에 트랙 추가. kind: animation|effect|sound|event", R"({"guid":{"type":"string"},"kind":{"type":"string"},"name":{"type":"string"}})",
-          [](ToolCtx&, const json& a) {
+          [](ToolCtx& t, const json& a) {
               auto en = AssetManager::Get<EnsembleAsset>(AssetRef{ a.value("guid", "") });
               if (!en) Fail("앙상블을 찾지 못했습니다");
+              const std::string before = en->UndoState();
               const std::string k = a.value("kind", "animation");
               EnsembleTrack tr;
               tr.kind = k == "effect" ? EnsembleTrackKind::Effect : k == "sound" ? EnsembleTrackKind::Sound : k == "event" ? EnsembleTrackKind::Event : EnsembleTrackKind::Animation;
               tr.name = a.value("name", std::string(EnsembleTrackKindName(tr.kind)));
               en->tracks.push_back(std::move(tr));
               AssetManager::Save(*en);
+              t.ctx.RecordAssetChange(en->guid, "트랙 추가: " + en->name, before, true);
               return json{ { "trackIndex", en->tracks.size() - 1 } };
           } },
         { "ensemble_add_task", "앙상블 트랙에 태스크 추가 (type = list_types kind=task 의 이름, 예: PlayAnimationTask). properties 에 clip/effect/sound GUID 등",
           R"({"guid":{"type":"string"},"track":{"type":"integer"},"type":{"type":"string"},"start":{"type":"number"},"duration":{"type":"number"},"properties":{"type":"object"}})",
-          [](ToolCtx&, const json& a) {
+          [](ToolCtx& t, const json& a) {
               auto en = AssetManager::Get<EnsembleAsset>(AssetRef{ a.value("guid", "") });
               if (!en) Fail("앙상블을 찾지 못했습니다");
+              const std::string before = en->UndoState();
               const size_t ti = a.value("track", 0);
               if (ti >= en->tracks.size()) Fail("track 범위 밖");
               const TypeInfo* type = TypeRegistry::Find(a.value("type", ""));
@@ -704,6 +766,7 @@ const std::vector<Tool>& Tools()
               task->duration = a.value("duration", task->duration);
               en->tracks[ti].tasks.push_back(std::move(task));
               AssetManager::Save(*en);
+              t.ctx.RecordAssetChange(en->guid, "태스크 추가: " + en->name, before, true);
               return json{ { "taskIndex", en->tracks[ti].tasks.size() - 1 } };
           } },
         { "ensemble_open", "앙상블 편집기 창에서 열기", R"({"guid":{"type":"string"}})", [](ToolCtx& t, const json& a) {
@@ -846,7 +909,7 @@ const std::vector<Tool>& Tools()
               const float sp = a.value("spacing", 2.0f);
               const std::string shape = a.value("shape", "cube"), mesh = a.value("mesh", "");
               const int side = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))));
-              t.ctx.BeginChange();
+              t.ctx.BeginChange("부하 시험 오브젝트 생성");
               GameObject* root = w.CreateGameObject("Stress_Root");
               for (int i = 0; i < count; ++i) {
                   GameObject* o = w.CreateGameObject("Stress_" + std::to_string(i), root);
@@ -868,7 +931,7 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               WorldSettings& ws = t.ctx.ActiveWorld().settings;
               if (a.contains("properties")) {
-                  t.ctx.BeginChange();
+                  t.ctx.BeginChange("월드 설정 (MCP)");
                   detail::ReadProperties(ws, a["properties"]);
                   t.ctx.MarkDirty();
               }

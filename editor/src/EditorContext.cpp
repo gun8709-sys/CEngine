@@ -1,4 +1,5 @@
 #include "EditorContext.h"
+#include "ce/Asset.h"
 #include "ce/Components.h"
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
@@ -13,7 +14,8 @@
 namespace ce::editor {
 
 namespace {
-constexpr size_t kMaxUndo = 200;
+constexpr size_t kMaxUndo = 300;
+constexpr size_t kMaxUndoBytes = size_t(512) << 20; // 실행 취소 + 다시 실행 기록 합계 상한 (512MB)
 
 std::string WithSceneExt(std::string p)
 {
@@ -87,29 +89,123 @@ GameObject* EditorContext::Selected() { return ActiveWorld().Find(m_selectedId);
 
 std::string EditorContext::MakeSnapshot() const { return Serialization::WorldToString(*m_editorWorld, false); }
 
-void EditorContext::BeginChange()
-{
-    if (IsPlayingInEditor()) return;
-    m_undo.push_back({ MakeSnapshot(), m_selectedId });
-    if (m_undo.size() > kMaxUndo) m_undo.erase(m_undo.begin());
-    m_redo.clear();
-    m_dirty = true;
-}
-
 void EditorContext::RestoreSnapshot(const std::string& snapshot)
 {
     Serialization::WorldFromString(*m_editorWorld, snapshot);
 }
 
+void EditorContext::PushEntry(HistoryEntry e)
+{
+    e.timeMs = SDL_GetTicks();
+    m_undo.push_back(std::move(e));
+    m_redo.clear();
+    TrimHistory();
+}
+
+void EditorContext::TrimHistory()
+{
+    // 개수와 메모리 둘 다 제한 (큰 씬은 스냅샷 하나가 수 MB). 가장 오래된 것부터 버린다. 마지막 하나는 남긴다
+    size_t bytes = HistoryBytes();
+    size_t drop = 0;
+    while (m_undo.size() - drop > 1 && (m_undo.size() - drop > kMaxUndo || bytes > kMaxUndoBytes)) {
+        bytes -= m_undo[drop].state.size() + m_undo[drop].label.size();
+        ++drop;
+    }
+    if (drop) m_undo.erase(m_undo.begin(), m_undo.begin() + static_cast<long>(drop));
+    m_unverified = std::min(m_unverified, static_cast<int>(m_undo.size()));
+}
+
+size_t EditorContext::HistoryBytes() const
+{
+    size_t n = 0;
+    for (const auto& e : m_undo) n += e.state.size() + e.label.size();
+    for (const auto& e : m_redo) n += e.state.size() + e.label.size();
+    return n;
+}
+
+void EditorContext::BeginChange(const std::string& label)
+{
+    if (IsPlayingInEditor()) return;
+    CommitWatches(); // 애셋 편집이 먼저 끝났으면 그것부터 순서대로
+    HistoryEntry e;
+    e.label = label;
+    e.state = MakeSnapshot();
+    e.selected = m_selectedId;
+    e.dirty = m_dirty;
+    // 확인 전(아무것도 안 바꿨을 수도 있는) 첫 항목이면 다시 실행 목록을 잠시 보관한다
+    if (m_unverified == 0) m_redoBackup = m_redo;
+    ++m_unverified;
+    PushEntry(std::move(e));
+    m_dirty = true;
+}
+
+void EditorContext::CancelLastChange(bool wasDirty)
+{
+    if (IsPlayingInEditor() || m_unverified <= 0 || m_undo.empty() || !m_undo.back().asset.empty()) return;
+    m_undo.pop_back();
+    if (--m_unverified == 0) m_redo = std::move(m_redoBackup);
+    m_redoBackup.clear();
+    m_dirty = wasDirty;
+}
+
+bool EditorContext::Capture(const HistoryEntry& like, HistoryEntry& out) const
+{
+    out = HistoryEntry{};
+    out.label = like.label;
+    out.asset = like.asset;
+    out.autoSave = like.autoSave;
+    out.timeMs = like.timeMs;
+    if (like.asset.empty()) {
+        out.state = MakeSnapshot();
+        out.selected = m_selectedId;
+        out.dirty = m_dirty;
+        return true;
+    }
+    auto a = AssetManager::Get<Asset>(AssetRef{ like.asset });
+    if (!a) return false;
+    out.state = a->UndoState();
+    return true;
+}
+
+bool EditorContext::Apply(const HistoryEntry& e)
+{
+    if (e.asset.empty()) {
+        RestoreSnapshot(e.state);
+        m_selectedId = e.selected;
+        m_dirty = e.dirty;
+        return true;
+    }
+    auto a = AssetManager::Get<Asset>(AssetRef{ e.asset });
+    if (!a) return false;
+    if (onAssetRestore) onAssetRestore(e.asset, false);
+    const bool ok = a->RestoreUndoState(e.state);
+    if (auto it = m_watches.find(e.asset); it != m_watches.end()) it->second.baseline = a->UndoState();
+    if (ok) {
+        if (e.autoSave) AssetManager::Save(*a);
+        else dirtyAssets.insert(e.asset);
+    }
+    if (onAssetRestore) onAssetRestore(e.asset, true);
+    return ok;
+}
+
 void EditorContext::Undo()
 {
     if (!CanUndo()) return;
-    m_redo.push_back({ MakeSnapshot(), m_selectedId });
-    Snapshot s = std::move(m_undo.back());
-    m_undo.pop_back();
-    RestoreSnapshot(s.world);
-    m_selectedId = s.selected;
-    m_dirty = true;
+    CommitWatches();
+    m_unverified = 0;
+    m_redoBackup.clear();
+    while (!m_undo.empty()) {
+        HistoryEntry e = std::move(m_undo.back());
+        m_undo.pop_back();
+        HistoryEntry now;
+        if (!Capture(e, now) || !Apply(e)) { // 애셋이 지워졌으면 그 항목은 버리고 다음 것
+            CE_LOG_WARN("실행 취소 건너뜀: '%s' (애셋을 찾지 못함)", e.label.c_str());
+            continue;
+        }
+        CE_LOG_INFO("실행 취소: %s", e.label.c_str());
+        m_redo.push_back(std::move(now));
+        break;
+    }
     m_activeEditId = 0;
     ++m_historyGen;
 }
@@ -117,21 +213,144 @@ void EditorContext::Undo()
 void EditorContext::Redo()
 {
     if (!CanRedo()) return;
-    m_undo.push_back({ MakeSnapshot(), m_selectedId });
-    Snapshot s = std::move(m_redo.back());
-    m_redo.pop_back();
-    RestoreSnapshot(s.world);
-    m_selectedId = s.selected;
-    m_dirty = true;
+    CommitWatches();
+    m_unverified = 0;
+    m_redoBackup.clear();
+    while (!m_redo.empty()) {
+        HistoryEntry e = std::move(m_redo.back());
+        m_redo.pop_back();
+        HistoryEntry now;
+        if (!Capture(e, now) || !Apply(e)) {
+            CE_LOG_WARN("다시 실행 건너뜀: '%s' (애셋을 찾지 못함)", e.label.c_str());
+            continue;
+        }
+        CE_LOG_INFO("다시 실행: %s", e.label.c_str());
+        m_undo.push_back(std::move(now));
+        break;
+    }
     m_activeEditId = 0;
     ++m_historyGen;
+}
+
+void EditorContext::JumpTo(int count)
+{
+    count = std::clamp(count, 0, static_cast<int>(m_undo.size() + m_redo.size()));
+    while (static_cast<int>(m_undo.size()) > count && CanUndo()) Undo();
+    while (static_cast<int>(m_undo.size()) < count && CanRedo()) Redo();
+}
+
+std::vector<EditorContext::HistoryItem> EditorContext::History() const
+{
+    std::vector<HistoryItem> out;
+    out.reserve(m_undo.size() + m_redo.size());
+    auto add = [&](const HistoryEntry& e) { out.push_back({ e.label, e.asset, e.state.size(), e.timeMs }); };
+    for (const auto& e : m_undo) add(e);
+    for (auto it = m_redo.rbegin(); it != m_redo.rend(); ++it) add(*it);
+    return out;
+}
+
+// 저장한 뒤에는 기록의 다른 모든 지점이 "파일과 다른 상태" 다
+void EditorContext::MarkHistoryUnsaved()
+{
+    for (auto& e : m_undo) e.dirty = true;
+    for (auto& e : m_redo) e.dirty = true;
+    for (auto& e : m_redoBackup) e.dirty = true;
 }
 
 void EditorContext::ClearHistory()
 {
     m_undo.clear();
     m_redo.clear();
+    m_redoBackup.clear();
+    m_unverified = 0;
     m_activeEditId = 0;
+    ++m_historyGen;
+}
+
+// ─── 애셋 편집 감시 ─────────────────────────────────────────────────────────
+
+void EditorContext::WatchAsset(const std::string& guid, const std::string& label, bool autoSave)
+{
+    if (guid.empty()) return;
+    auto it = m_watches.find(guid);
+    if (it == m_watches.end()) {
+        auto a = AssetManager::Get<Asset>(AssetRef{ guid });
+        if (!a) return;
+        it = m_watches.emplace(guid, AssetWatch{ label, a->UndoState(), autoSave, m_frame }).first;
+    }
+    it->second.label = label;
+    it->second.autoSave = autoSave;
+    it->second.frame = m_frame;
+}
+
+void EditorContext::RecordAssetChange(const std::string& guid, const std::string& label, std::string before, bool autoSave)
+{
+    auto a = AssetManager::Get<Asset>(AssetRef{ guid });
+    if (!a) return;
+    std::string now = a->UndoState();
+    if (now == before) return;
+    // 이 애셋을 패널이 감시 중이면 감시 기준을 먼저 옮긴다 — 안 그러면 CommitWatches 가 이 변경을 한 번 더 기록한다.
+    // 패널에서 끝나지 않은 편집(기준 ≠ before)이 있었다면 그것은 따로 앞 항목으로 남긴다
+    if (auto it = m_watches.find(guid); it != m_watches.end()) {
+        if (it->second.baseline != before) {
+            HistoryEntry p;
+            p.label = it->second.label;
+            p.asset = guid;
+            p.state = std::move(it->second.baseline);
+            p.autoSave = it->second.autoSave;
+            PushEntry(std::move(p));
+        }
+        it->second.baseline = now;
+    }
+    CommitWatches(); // 다른 애셋의 끝난 편집
+    HistoryEntry e;
+    e.label = label;
+    e.asset = guid;
+    e.state = std::move(before);
+    e.autoSave = autoSave;
+    m_unverified = 0;
+    m_redoBackup.clear();
+    PushEntry(std::move(e));
+}
+
+void EditorContext::CommitWatches()
+{
+    for (auto& [guid, w] : m_watches) {
+        auto a = AssetManager::Get<Asset>(AssetRef{ guid });
+        if (!a) continue;
+        std::string now = a->UndoState();
+        if (now == w.baseline) continue;
+        HistoryEntry e;
+        e.label = w.label;
+        e.asset = guid;
+        e.state = std::move(w.baseline);
+        e.autoSave = w.autoSave;
+        w.baseline = std::move(now);
+        m_unverified = 0;
+        m_redoBackup.clear();
+        PushEntry(std::move(e));
+    }
+}
+
+void EditorContext::EndFrame(bool busy)
+{
+    if (!busy && !IsPlayingInEditor()) {
+        // 1) 확인 전 씬 항목: 지금 상태와 같으면 아무것도 안 바뀐 것 → 지운다
+        if (m_unverified > 0 && m_activeEditId == 0) {
+            if (!m_undo.empty() && m_undo.back().asset.empty() && m_undo.back().state == MakeSnapshot())
+                CancelLastChange(m_undo.back().dirty);
+            m_unverified = 0;
+            m_redoBackup.clear();
+        }
+        // 2) 끝난 애셋 편집
+        CommitWatches();
+    }
+    // 이번 프레임에 아무 패널도 감시하지 않은 애셋은 놓는다 (다시 열면 그때 상태가 기준)
+    for (auto it = m_watches.begin(); it != m_watches.end();) {
+        if (it->second.frame != m_frame) it = m_watches.erase(it);
+        else ++it;
+    }
+    ++m_frame;
 }
 
 // ─── 씬 파일 ────────────────────────────────────────────────────────────────
@@ -186,6 +405,7 @@ bool EditorContext::SaveScene()
     if (m_scenePath.empty()) return false;
     if (!Serialization::SaveWorld(*m_editorWorld, m_scenePath)) return false;
     m_dirty = false;
+    MarkHistoryUnsaved();
     return true;
 }
 
@@ -196,6 +416,7 @@ bool EditorContext::SaveSceneAs(const std::string& path)
     if (!Serialization::SaveWorld(*m_editorWorld, p)) return false;
     m_scenePath = p;
     m_dirty = false;
+    MarkHistoryUnsaved();
     return true;
 }
 
@@ -404,8 +625,12 @@ bool EditorContext::KeepPlayChanges(GameObject* playObj)
         CE_LOG_WARN("'%s' 는 플레이 중 생성된 오브젝트라 에디터 월드에 없습니다", playObj->name.c_str());
         return false;
     }
-    m_undo.push_back({ MakeSnapshot(), m_selectedId });
-    m_redo.clear();
+    HistoryEntry e; // PIE 중이라 BeginChange 대신 직접 (에디터 월드 스냅샷)
+    e.label = "플레이 중 값 유지: " + playObj->name;
+    e.state = MakeSnapshot();
+    e.selected = m_selectedId;
+    e.dirty = m_dirty;
+    PushEntry(std::move(e));
     CopyProperties(*playObj, *edObj);
     const auto& pc = playObj->Components();
     const auto& ec = edObj->Components();
@@ -420,10 +645,10 @@ bool EditorContext::KeepPlayChanges(GameObject* playObj)
 GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
 {
     World& w = ActiveWorld();
-    BeginChange();
     const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player",
                             "Sprite", "Player2D", "Camera2D", "Ground2D", "Crate", "Ball", "Trigger", "Tilemap",
                             "Canvas", "Panel", "Text", "Button", "Progress Bar" };
+    BeginChange(std::string("만들기: ") + names[static_cast<int>(kind)]);
     const bool isUI = kind >= CreateKind::UICanvas;
     // UI 요소는 캔버스 아래에 둔다: 부모 쪽에 캔버스가 없으면 캔버스를 먼저 만든다 (Unity 와 같은 동작)
     if (isUI && kind != CreateKind::UICanvas) {
@@ -586,7 +811,7 @@ void EditorContext::DeleteSelected()
 {
     GameObject* sel = Selected();
     if (!sel) return;
-    BeginChange();
+    BeginChange("삭제: " + sel->name);
     CE_LOG_INFO("삭제: %s", sel->name.c_str());
     ActiveWorld().Destroy(sel);
     m_selectedId = 0;
@@ -599,16 +824,13 @@ bool EditorContext::DuplicateSelected()
     if (!sel) return false;
     World& w = ActiveWorld();
     const bool wasDirty = m_dirty;
-    const size_t undoBefore = m_undo.size();
-    BeginChange();
+    BeginChange("복제: " + sel->name);
     const std::string text = Serialization::ObjectsToString({ sel });
     GameObject* parent = sel->Parent();
     const int index = w.SiblingIndex(sel);
     auto created = Serialization::ObjectsFromString(w, text, parent, true);
     if (created.empty()) {
-        // 아무것도 안 바뀌었으니 방금 찍은 실행 취소 스냅샷을 되돌린다
-        if (m_undo.size() > undoBefore) m_undo.pop_back();
-        m_dirty = wasDirty;
+        CancelLastChange(wasDirty); // 아무것도 안 바뀌었으니 방금 찍은 실행 취소 항목을 없던 일로
         return false;
     }
     GameObject* dup = created.front();
@@ -637,15 +859,12 @@ void EditorContext::Paste()
     if (text.empty()) return;
     World& w = ActiveWorld();
     const bool wasDirty = m_dirty;
-    const size_t undoBefore = m_undo.size();
-    BeginChange();
+    BeginChange("붙여넣기");
     GameObject* sel = Selected();
     GameObject* parent = sel ? sel->Parent() : nullptr;
     auto created = Serialization::ObjectsFromString(w, text, parent, true);
     if (created.empty()) {
-        // 깨진 클립보드: 아무것도 안 바뀌었으니 방금 찍은 실행 취소 스냅샷을 되돌린다
-        if (m_undo.size() > undoBefore) m_undo.pop_back();
-        m_dirty = wasDirty;
+        CancelLastChange(wasDirty); // 아무것도 안 바뀌었으니 방금 찍은 실행 취소 항목을 없던 일로
         return;
     }
     if (sel) w.SetParent(created.front(), parent, w.SiblingIndex(sel) + 1, false);
@@ -656,7 +875,7 @@ void EditorContext::Paste()
 void EditorContext::Reparent(GameObject* obj, GameObject* parent, int index)
 {
     if (!obj || obj == parent || (parent && parent->IsDescendantOf(obj))) return;
-    BeginChange();
+    BeginChange("계층 이동: " + obj->name);
     ActiveWorld().SetParent(obj, parent, index, true);
     MarkDirty();
 }
@@ -679,7 +898,7 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     if (e->type != AssetType::Mesh && e->type != AssetType::Effect && e->type != AssetType::Sound && e->type != AssetType::Ensemble &&
         e->type != AssetType::Texture)
         return nullptr;
-    BeginChange();
+    BeginChange("배치: " + e->name);
     GameObject* o = w.CreateGameObject(e->name);
     o->position = at;
     switch (e->type) {

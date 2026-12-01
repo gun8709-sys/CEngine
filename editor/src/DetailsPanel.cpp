@@ -39,6 +39,7 @@ bool MatchFilter(const char* text)
 // 애셋 편집 모드: 씬 실행 취소 대신 g_assetChanged 표시만 (애셋은 "저장" 버튼으로 파일에 기록)
 bool g_assetMode = false;
 bool g_assetChanged = false;
+const char* g_editLabel = "속성"; // 지금 그리는 속성 이름 (실행 취소 항목 이름에 쓴다)
 
 template <class T, class F>
 bool Edit(EditorContext& ctx, T& field, F&& widget)
@@ -53,7 +54,7 @@ bool Edit(EditorContext& ctx, T& field, F&& widget)
     if (changed && ctx.ActiveEditId() != id) {
         const T after = field;
         field = before;
-        ctx.BeginChange();
+        ctx.BeginChange(std::string("속성: ") + g_editLabel);
         field = after;
         ctx.SetActiveEditId(id);
     }
@@ -65,6 +66,7 @@ bool Edit(EditorContext& ctx, T& field, F&& widget)
 // 속성 이름 칸 (왼쪽 열)
 void LabelCell(const char* label, const char* tooltip)
 {
+    g_editLabel = label;
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::AlignTextToFramePadding();
@@ -110,7 +112,7 @@ bool Vec3Widget(EditorContext& ctx, Vec3& v, float speed, float mn, float mx, co
                                   ImVec2(tip.x + rad * 0.2f, tip.y + rad * 0.5f), col);
         }
         if (pressed && !(v == *resetValue)) {
-            ctx.BeginChange();
+            ctx.BeginChange(std::string("기본값으로: ") + g_editLabel);
             v = *resetValue;
             ctx.MarkDirty();
             changed = true;
@@ -330,7 +332,7 @@ void DrawComponents(EditorContext& ctx, GameObject& o)
             if (ImGui::MenuItem("위로", nullptr, false, i > 0)) { toMove = &c; moveTo = static_cast<int>(i) - 1; }
             if (ImGui::MenuItem("아래로", nullptr, false, i + 1 < comps.size())) { toMove = &c; moveTo = static_cast<int>(i) + 1; }
             if (ImGui::MenuItem("기본값으로 초기화")) {
-                ctx.BeginChange();
+                ctx.BeginChange(std::string("컴포넌트 초기화: ") + c.GetType().displayName);
                 ResetToDefaults(c);
                 ctx.MarkDirty();
             }
@@ -347,12 +349,12 @@ void DrawComponents(EditorContext& ctx, GameObject& o)
         ImGui::PopID();
     }
     if (toMove) {
-        ctx.BeginChange();
+        ctx.BeginChange(std::string("컴포넌트 순서: ") + toMove->GetType().displayName);
         o.MoveComponent(toMove, moveTo);
         ctx.MarkDirty();
     }
     if (toRemove) {
-        ctx.BeginChange();
+        ctx.BeginChange(std::string("컴포넌트 제거: ") + toRemove->GetType().displayName);
         o.RemoveComponent(toRemove);
         ctx.MarkDirty();
     }
@@ -379,7 +381,7 @@ void DrawComponents(EditorContext& ctx, GameObject& o)
             char label[128];
             SDL_snprintf(label, sizeof(label), "%s  (%s)", t->displayName, t->name);
             if (ImGui::Selectable(label)) {
-                ctx.BeginChange();
+                ctx.BeginChange(std::string("컴포넌트 추가: ") + t->displayName);
                 o.AddComponentWithRequirements(*t); // 필수 컴포넌트도 함께 (빈 오브젝트에 하나만 붙여도 동작)
                 ctx.MarkDirty();
             }
@@ -405,7 +407,6 @@ void DrawWorldSettings(EditorContext& ctx, World& w)
 
 // ─── 애셋 인스펙터 (콘텐츠 브라우저에서 애셋 선택 시) ─────────────────────────
 
-std::set<std::string> g_dirtyAssets; // 수정했지만 저장 안 한 애셋
 
 void InfoRow(const char* label, const char* fmt, ...)
 {
@@ -447,6 +448,8 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         ImGui::TextDisabled("애셋을 읽지 못했습니다");
         return;
     }
+    // 이 애셋의 속성 편집을 실행 취소 기록에 남긴다 (저장은 아래 "저장" 버튼)
+    ctx.WatchAsset(guid, "애셋 속성: " + e->name, false);
     {
         const float h = ImGui::GetFrameHeight() * 1.6f;
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -454,7 +457,7 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         DrawAssetIcon(ImGui::GetWindowDrawList(), p, ImVec2(p.x + h, p.y + h), e->type);
         ImGui::SameLine();
         ImGui::BeginGroup();
-        ImGui::Text("%s%s", e->name.c_str(), g_dirtyAssets.count(guid) ? " *" : "");
+        ImGui::Text("%s%s", e->name.c_str(), ctx.dirtyAssets.count(guid) ? " *" : "");
         const std::string where = e->relDir.empty() ? std::string("content/") : "content/" + e->relDir;
         ImGui::TextDisabled("%s · %s", AssetTypeName(e->type), where.c_str());
         ImGui::EndGroup();
@@ -477,7 +480,7 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         }
         ImGui::SeparatorText("재질 색");
         for (SubMesh& sm : m->submeshes)
-            if (ImGui::ColorEdit3(sm.name.c_str(), sm.color.Data())) g_dirtyAssets.insert(guid);
+            if (ImGui::ColorEdit3(sm.name.c_str(), sm.color.Data())) ctx.dirtyAssets.insert(guid);
         if (m->IsSkinned()) DrawSkeletonUsers(m->skeleton.guid);
         break;
     }
@@ -513,7 +516,7 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
     case AssetType::Sound: {
         auto s = std::static_pointer_cast<SoundAsset>(asset);
         if (DrawReflectedProperties(ctx, *s, true)) {
-            g_dirtyAssets.insert(guid);
+            ctx.dirtyAssets.insert(guid);
             s->decoded = false; // 원본 파일 이름이 바뀌었을 수 있으니 재생 때 다시 디코딩
         }
         ImGui::Text("길이 %.2f초 · %d Hz · %d ch%s", static_cast<double>(s->Length()), s->sampleRate, s->channels,
@@ -531,7 +534,7 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
     case AssetType::Effect: {
         auto fx = std::static_pointer_cast<EffectAsset>(asset);
         // 같은 애셋 객체를 쓰는 이펙트들이 바뀐 값으로 즉시 재생된다
-        if (DrawReflectedProperties(ctx, *fx, true)) g_dirtyAssets.insert(guid);
+        if (DrawReflectedProperties(ctx, *fx, true)) ctx.dirtyAssets.insert(guid);
         if (ImGui::Button("뷰포트에서 한 번 재생")) {
             EffectInstance* inst = ctx.ActiveWorld().Effects().Spawn(fx, Mat4::Translation(ctx.spawnPoint + Vec3{ 0, 0.5f, 0 }), 0, {}, true);
             if (inst && fx->loop) inst->Stop(false), inst->Play(); // 반복 이펙트는 한 주기만
@@ -554,14 +557,14 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         ImGui::Text("%u x %u  ·  %s", tex->width, tex->height, tex->srgb ? "색 (sRGB)" : "데이터 (선형)");
         if (DrawReflectedProperties(ctx, *tex, true)) {
             ++tex->revision; // 렌더러가 GPU 텍스처를 다시 만든다
-            g_dirtyAssets.insert(guid);
+            ctx.dirtyAssets.insert(guid);
         }
         break;
     }
     case AssetType::Material: {
         auto mat = std::static_pointer_cast<MaterialAsset>(asset);
         // 같은 애셋 객체를 쓰는 모든 오브젝트에 즉시 반영된다
-        if (DrawReflectedProperties(ctx, *mat, true)) g_dirtyAssets.insert(guid);
+        if (DrawReflectedProperties(ctx, *mat, true)) ctx.dirtyAssets.insert(guid);
         ImGui::TextDisabled("뷰포트의 오브젝트에 끌어다 놓으면 머티리얼이 지정됩니다");
         break;
     }
@@ -570,10 +573,10 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
 
     ImGui::Spacing();
     ImGui::Separator();
-    const bool dirty = g_dirtyAssets.count(guid) > 0;
+    const bool dirty = ctx.dirtyAssets.count(guid) > 0;
     ImGui::BeginDisabled(!dirty);
     if (ImGui::Button("저장")) {
-        if (AssetManager::Save(*asset)) g_dirtyAssets.erase(guid);
+        if (AssetManager::Save(*asset)) ctx.dirtyAssets.erase(guid);
     }
     ImGui::EndDisabled();
     if (e->type == AssetType::Mesh || e->type == AssetType::Effect || e->type == AssetType::Sound) {
@@ -635,10 +638,12 @@ void DrawDetailsPanel(bool* open, EditorContext& ctx)
 
     // 헤더: 활성 체크 + 이름 + ID (Unity Inspector 맨 위 줄)
     ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(o->Id())));
+    g_editLabel = "활성";
     Edit(ctx, o->active, [](bool& b) { return ImGui::Checkbox("##active", &b); });
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("활성 (끄면 자식까지 그리지도, 갱신하지도 않음)");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
+    g_editLabel = "이름";
     Edit(ctx, o->name, [](std::string& s) { return ImGui::InputText("##name", &s); });
     ImGui::TextDisabled("ID %016" PRIx64 " · 자식 %zu · 컴포넌트 %zu", o->Id(), o->Children().size(), o->Components().size());
     ImGui::Spacing();

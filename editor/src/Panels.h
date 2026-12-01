@@ -34,6 +34,7 @@ struct PanelVisibility
     bool contentBrowser = true;
     bool tilePalette = true;
     bool spriteEditor = true;
+    bool undoHistory = true;
 };
 
 // Viewport 패널 입출력
@@ -74,6 +75,8 @@ std::shared_ptr<EnsembleAsset> EnsembleEditorAsset();
 void EnsembleEditorMarkDirty();
 bool EnsembleEditorSave();
 void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bool play);
+// 실행 취소로 앙상블 애셋이 바뀌기 직전(after=false)·직후(after=true) — 미리보기를 멈추고 선택을 맞춘다
+void EnsembleEditorOnAssetRestore(EditorContext& ctx, const std::string& guid, bool after);
 
 // 타일 팔레트: 선택한 타일맵의 타일셋에서 타일·도구 고르기 (칠하기는 Viewport 가 한다)
 void DrawTilePalettePanel(bool* open, EditorContext& ctx, GpuContext& gpu);
@@ -86,6 +89,10 @@ inline constexpr const char* kSpriteEditorWindow = "Sprite Editor";
 void DrawSpriteEditorPanel(bool* open, EditorContext& ctx, GpuContext& gpu);
 void OpenSpriteEditor(const std::string& textureGuid); // 다음 프레임에 창을 앞으로
 const std::string& SpriteEditorTexture();
+
+// 실행 취소 기록 (UE Undo History): 편집 목록, 클릭하면 그 지점으로 이동
+inline constexpr const char* kUndoHistoryWindow = "Undo History";
+void DrawUndoHistoryPanel(bool* open, EditorContext& ctx);
 
 // 플레이 버튼 묶음 (Viewport 툴바와 메인 메뉴에서 공유)
 void DrawPlayControls(EditorContext& ctx);

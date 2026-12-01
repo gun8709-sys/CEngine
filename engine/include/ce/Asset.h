@@ -31,6 +31,10 @@ public:
     // 기본 구현은 리플렉션 속성만 쓴다 (사운드·이펙트 등). 메시·스켈레톤·애니메이션은 재정의
     virtual void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const;
     virtual bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize);
+
+    // 에디터 실행 취소용 상태 (편집할 수 있는 부분만, 큰 블롭 제외). 기본 = 리플렉션 속성
+    virtual std::string UndoState() const;
+    virtual bool        RestoreUndoState(const std::string& state);
 };
 
 // ─── 메시 ───────────────────────────────────────────────────────────────────
@@ -197,8 +201,10 @@ public:
     AssetType Type() const override { return AssetType::Texture; }
     void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
     bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
+    std::string UndoState() const override;                     // 속성 + 슬라이스 (픽셀 제외)
+    bool        RestoreUndoState(const std::string& state) override;
 
-    bool srgb = true;          // 색 데이터(베이스 컬러·발광). 노멀/ORM 맵은 false
+    bool srgb = true;         // 색 데이터(베이스 컬러·발광). 노멀/ORM 맵은 false
     bool generateMips = true;
     uint32_t width = 0, height = 0;
     std::vector<uint8_t> pixels; // width*height*4

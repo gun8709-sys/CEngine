@@ -197,7 +197,7 @@ void DrawRow(EditorContext& ctx, World& world, GameObject& o, int depth)
         const bool enter = ImGui::InputText("##rename", &g_h.renameBuffer, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
         if (enter || (ImGui::IsItemDeactivated() && !ImGui::IsKeyPressed(ImGuiKey_Escape))) {
             if (!g_h.renameBuffer.empty() && g_h.renameBuffer != o.name) {
-                ctx.BeginChange();
+                ctx.BeginChange("이름 바꾸기: " + o.name + " → " + g_h.renameBuffer);
                 o.name = g_h.renameBuffer;
                 ctx.MarkDirty();
             }
@@ -348,7 +348,7 @@ void DrawHierarchyPanel(bool* open, EditorContext& ctx)
             if (ImGui::MenuItem("초점 맞추기", "F")) ctx.focusRequested = true;
             if (ImGui::MenuItem("루트로 꺼내기", nullptr, false, target->Parent() != nullptr)) ctx.Reparent(target, nullptr, -1);
             if (ImGui::MenuItem(target->active ? "비활성화" : "활성화")) {
-                ctx.BeginChange();
+                ctx.BeginChange(std::string(target->active ? "비활성화: " : "활성화: ") + target->name);
                 target->active = !target->active;
                 ctx.MarkDirty();
             }
