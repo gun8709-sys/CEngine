@@ -6,6 +6,7 @@
 #include "JsonUtil.h" // 엔진 내부: 리플렉션 ↔ JSON
 #include "ce/Asset.h"
 #include "ce/Components.h"
+#include "ce/CrashReporter.h"
 #include "ce/Ensemble.h"
 #include "ce/Log.h"
 #include "ce/MediaComponents.h"
@@ -994,17 +995,107 @@ const std::vector<Tool>& Tools()
                   ev.push_back({ { "time", e.time }, { "event", e.name }, { "source", IdStr(e.source) }, { "sourceName", e.sourceName } });
               return json{ { "events", ev }, { "pointerOverUI", ui.IsPointerOverUI() }, { "wantsCursor", ui.WantsCursor() } };
           } },
-        { "log_get", "Output Log 최근 항목", R"({"count":{"type":"integer"},"filter":{"type":"string"}})",
+        { "log_get",
+          "Output Log 최근 항목. category(쉼표로 여러 개: Physics,Render)·level(최소 수준 verbose|debug|info|warn|error)·filter(글자) 로 거른다. "
+          "detailed=true 면 {time,level,category,text} 객체로 준다",
+          R"({"count":{"type":"integer"},"filter":{"type":"string"},"category":{"type":"string"},"level":{"type":"string"},"detailed":{"type":"boolean"}})",
           [](ToolCtx&, const json& a) {
-              const size_t count = a.value("count", 50);
+              const size_t count = std::clamp<size_t>(a.value("count", static_cast<size_t>(50)), 1, 5000);
               const std::string f = a.value("filter", "");
+              const bool detailed = a.value("detailed", false);
+              std::vector<bool> cats(static_cast<size_t>(LogCat::Count), true);
+              const std::string catArg = a.value("category", "");
+              if (!catArg.empty()) {
+                  std::fill(cats.begin(), cats.end(), false);
+                  size_t pos = 0;
+                  while (pos <= catArg.size()) {
+                      size_t end = catArg.find(',', pos);
+                      if (end == std::string::npos) end = catArg.size();
+                      const std::string n = catArg.substr(pos, end - pos);
+                      pos = end + 1;
+                      LogCat c{};
+                      if (!LogCatFromName(n.c_str(), c)) Fail("모르는 카테고리: " + n + " (log_categories 참고)");
+                      cats[static_cast<size_t>(c)] = true;
+                  }
+              }
+              SDL_LogPriority minLevel = SDL_LOG_PRIORITY_TRACE;
+              if (a.contains("level") && !ParsePriority(a.value("level", "").c_str(), minLevel)) Fail("level 은 verbose|debug|info|warn|error");
+              const bool narrowed = !catArg.empty() || a.contains("level") || !f.empty();
               json out = json::array();
               EditorLog::Read([&](std::vector<EditorLog::Entry>& e) {
-                  for (size_t i = e.size() > count * 4 ? e.size() - count * 4 : 0; i < e.size(); ++i)
-                      if (f.empty() || SDL_strcasestr(e[i].text.c_str(), f.c_str())) out.push_back(e[i].text);
+                  // 거르는 조건이 있으면 전체에서 찾고, 없으면 끝에서 count 개
+                  for (size_t i = (!narrowed && e.size() > count) ? e.size() - count : 0; i < e.size(); ++i) {
+                      const EditorLog::Entry& x = e[i];
+                      if (!cats[static_cast<size_t>(x.cat)] || x.priority < minLevel) continue;
+                      if (!f.empty() && !SDL_strcasestr(x.text.c_str(), f.c_str())) continue;
+                      if (detailed)
+                          out.push_back({ { "time", x.time }, { "level", LogPriorityName(x.priority) }, { "category", LogCatName(x.cat) }, { "text", x.text } });
+                      else
+                          out.push_back(x.text);
+                  }
               });
               if (out.size() > count) out.erase(out.begin(), out.begin() + static_cast<long>(out.size() - count));
               return out;
+          } },
+        { "log_categories", "로그 카테고리 목록과 각 출력 수준, 지금 로그 파일 경로", "{}",
+          [](ToolCtx&, const json&) {
+              json cats = json::array();
+              for (int i = 0; i < static_cast<int>(LogCat::Count); ++i) {
+                  const LogCat c = static_cast<LogCat>(i);
+                  cats.push_back({ { "name", LogCatName(c) }, { "level", LogPriorityName(GetLogLevel(c)) } });
+              }
+              return json{ { "categories", cats }, { "logFile", LogFilePath() }, { "logsDir", SavedDir() + "Logs/" } };
+          } },
+        { "log_set_level", "카테고리별 로그 출력 수준 바꾸기. spec 예: \"Physics=verbose,Render=warn\" 또는 \"*=info\"",
+          R"({"spec":{"type":"string"}})",
+          [](ToolCtx&, const json& a) {
+              const std::string spec = a.value("spec", "");
+              if (spec.empty()) Fail("spec 이 필요합니다 (예: Physics=verbose)");
+              const bool ok = ApplyLogSpec(spec.c_str());
+              CE_LOGI(Core, "로그 수준 변경: %s", spec.c_str());
+              json cats = json::object();
+              for (int i = 0; i < static_cast<int>(LogCat::Count); ++i)
+                  cats[LogCatName(static_cast<LogCat>(i))] = LogPriorityName(GetLogLevel(static_cast<LogCat>(i)));
+              if (!ok) Fail("일부 항목을 이해하지 못했습니다 (카테고리 이름·수준 확인). 나머지는 적용됨");
+              return json{ { "levels", cats } };
+          } },
+        { "crash_list", "크래시 보고서 목록 (에디터·게임, 최신순). new=아직 확인 안 한 보고서", R"({"count":{"type":"integer"}})",
+          [](ToolCtx&, const json& a) {
+              json out = json::array();
+              for (const Crash::ReportInfo& r : Crash::ListReports(std::clamp<size_t>(a.value("count", static_cast<size_t>(10)), 1, 200)))
+                  out.push_back({ { "dir", r.dir }, { "app", r.app }, { "time", r.time }, { "summary", r.summary }, { "new", r.isNew } });
+              return json{ { "reports", out }, { "crashesDir", Crash::CrashesDir() } };
+          } },
+        { "crash_get", "크래시 보고서 내용 (report.txt: 요약·콜스택·앱 상태·최근 동작·최근 로그). dir 비우면 가장 최근 것",
+          R"({"dir":{"type":"string"},"maxBytes":{"type":"integer"}})",
+          [](ToolCtx&, const json& a) {
+              std::string dir = a.value("dir", "");
+              if (dir.empty()) {
+                  const auto list = Crash::ListReports(1);
+                  if (list.empty()) Fail("크래시 보고서가 없습니다");
+                  dir = list.front().dir;
+              }
+              if (dir.find("..") != std::string::npos) Fail("잘못된 경로");
+              const std::string text = Crash::ReadReport(dir, std::clamp<size_t>(a.value("maxBytes", size_t{ 64 } * 1024), 1024, size_t{ 1024 } * 1024));
+              if (text.empty()) Fail("report.txt 를 읽지 못했습니다: " + dir);
+              return json{ { "dir", dir }, { "report", text } };
+          } },
+        { "crash_mark_seen", "지금까지의 크래시 보고서를 확인한 것으로 표시 (다음 시작 알림에서 빠짐)", "{}",
+          [](ToolCtx&, const json&) {
+              Crash::MarkReportsSeen();
+              return json{ { "ok", true } };
+          } },
+        { "debug_crash",
+          "시험용: 에디터를 일부러 크래시시켜 크래시 보고서를 만든다 (에디터가 종료됨!). confirm=true 필요. "
+          "kind: access|divzero|abort|terminate|purecall|stack|invalidparam|throw",
+          R"({"kind":{"type":"string"},"confirm":{"type":"boolean"}})",
+          [](ToolCtx& t, const json& a) {
+              if (!a.value("confirm", false)) Fail("에디터가 종료됩니다. 정말 하려면 confirm=true");
+              const std::string kind = a.value("kind", "access");
+              static const char* kKinds[] = { "access", "divzero", "abort", "terminate", "purecall", "stack", "invalidparam", "throw" };
+              if (std::none_of(std::begin(kKinds), std::end(kKinds), [&](const char* k) { return kind == k; })) Fail("모르는 kind: " + kind);
+              t.ctx.pendingTestCrash = kind; // 응답을 보낸 뒤 다음 프레임에 일으킨다
+              return json{ { "scheduled", kind } };
           } },
     };
     return tools;
@@ -1042,16 +1133,18 @@ json HandleRpcImpl(EditorApp& app, EditorContext& ctx, const json& req, const js
         for (const Tool& t : Tools()) {
             if (name != t.name) continue;
             ToolCtx tc{ app, ctx };
+            Crash::Breadcrumb("MCP", name);
             try {
                 json r = t.run(tc, args);
                 json content = json::array({ { { "type", "text" }, { "text", r.dump(1, ' ', false, json::error_handler_t::replace) } } });
                 for (auto& c : tc.extraContent) content.push_back(c);
-                CE_LOG_INFO("[MCP] %s", name.c_str());
+                CE_LOGI(MCP, "%s", name.c_str());
                 return result({ { "content", content }, { "isError", false } });
             } catch (const ToolError& e) {
-                CE_LOG_WARN("[MCP] %s 실패: %s", name.c_str(), e.message.c_str());
+                CE_LOGW(MCP, "%s 실패: %s", name.c_str(), e.message.c_str());
                 return result({ { "content", json::array({ { { "type", "text" }, { "text", e.message } } }) }, { "isError", true } });
             } catch (const std::exception& e) {
+                CE_LOGW(MCP, "%s 잘못된 인자: %s", name.c_str(), e.what());
                 return result({ { "content", json::array({ { { "type", "text" }, { "text", std::string("잘못된 인자: ") + e.what() } } }) }, { "isError", true } });
             }
         }
@@ -1092,7 +1185,7 @@ McpServer::~McpServer()
     try {
         Stop();
     } catch (...) { // join/lock 의 system_error 가 소멸자 밖으로 나가 프로그램이 종료되지 않게
-        CE_LOG_ERROR("MCP 서버 정지 중 예외");
+        CE_LOGE(MCP, "MCP 서버 정지 중 예외");
     }
 }
 
@@ -1109,7 +1202,7 @@ bool McpServer::Start(int port)
     addr.sin_port = htons(static_cast<u_short>(port));
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // 로컬 전용
     if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(s, 8) != 0) {
-        CE_LOG_WARN("MCP 서버 시작 실패 (포트 %d 사용 중?)", port);
+        CE_LOGW(MCP, "MCP 서버 시작 실패 (포트 %d 사용 중?)", port);
         closesocket(s);
         return false;
     }
@@ -1117,7 +1210,7 @@ bool McpServer::Start(int port)
     m_port = port;
     m_running = true;
     m_thread = std::thread([this] { ServeLoop(); });
-    CE_LOG_INFO("MCP 서버: http://127.0.0.1:%d/mcp  (Claude Code: claude mcp add --transport http customengine http://127.0.0.1:%d/mcp)", port, port);
+    CE_LOGI(MCP, "MCP 서버: http://127.0.0.1:%d/mcp  (Claude Code: claude mcp add --transport http customengine http://127.0.0.1:%d/mcp)", port, port);
     return true;
 }
 

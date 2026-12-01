@@ -10,13 +10,13 @@ bool GpuContext::Init(SDL_Window* window, bool debug)
     const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL;
     m_device = SDL_CreateGPUDevice(formats, debug, nullptr);
     if (!m_device) {
-        CE_LOG_ERROR("SDL_CreateGPUDevice 실패: %s", SDL_GetError());
+        CE_LOGE(Render, "SDL_CreateGPUDevice 실패: %s", SDL_GetError());
         return false;
     }
     // window 가 없으면 스왑체인 없이 오프스크린 전용으로 쓴다 (PIP 창 등)
     if (window) {
         if (!SDL_ClaimWindowForGPUDevice(m_device, window)) {
-            CE_LOG_ERROR("SDL_ClaimWindowForGPUDevice 실패: %s", SDL_GetError());
+            CE_LOGE(Render, "SDL_ClaimWindowForGPUDevice 실패: %s", SDL_GetError());
             SDL_DestroyGPUDevice(m_device); // 클레임 안 된 창으로 Shutdown 이 Release 하지 않게 정리
             m_device = nullptr;
             m_window = nullptr;
@@ -24,7 +24,7 @@ bool GpuContext::Init(SDL_Window* window, bool debug)
         }
         SDL_SetGPUSwapchainParameters(m_device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
     }
-    CE_LOG_INFO("GPU 백엔드: %s", BackendName());
+    CE_LOGI(Render, "GPU 백엔드: %s", BackendName());
     return true;
 }
 
@@ -58,7 +58,7 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
     if (supported & SDL_GPU_SHADERFORMAT_DXIL)       { format = SDL_GPU_SHADERFORMAT_DXIL;  ext = "dxil"; }
     else if (supported & SDL_GPU_SHADERFORMAT_SPIRV) { format = SDL_GPU_SHADERFORMAT_SPIRV; ext = "spv"; }
     else if (supported & SDL_GPU_SHADERFORMAT_MSL)   { format = SDL_GPU_SHADERFORMAT_MSL;   ext = "msl"; entry = "main0"; }
-    else { CE_LOG_ERROR("지원하는 셰이더 포맷 없음"); return nullptr; }
+    else { CE_LOGE(Render, "지원하는 셰이더 포맷 없음"); return nullptr; }
 
     char path[1024];
 #if defined(__ANDROID__)
@@ -71,7 +71,7 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
     size_t size = 0;
     void* code = SDL_LoadFile(path, &size);
     if (!code) {
-        CE_LOG_ERROR("셰이더 파일 읽기 실패 %s: %s", path, SDL_GetError());
+        CE_LOGE(Render, "셰이더 파일 읽기 실패 %s: %s", path, SDL_GetError());
         return nullptr;
     }
 
@@ -88,7 +88,7 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
 
     SDL_GPUShader* shader = SDL_CreateGPUShader(m_device, &info);
     SDL_free(code);
-    if (!shader) CE_LOG_ERROR("SDL_CreateGPUShader 실패 %s: %s", path, SDL_GetError());
+    if (!shader) CE_LOGE(Render, "SDL_CreateGPUShader 실패 %s: %s", path, SDL_GetError());
     return shader;
 }
 
@@ -106,7 +106,7 @@ SDL_GPUBuffer* GpuContext::CreateBufferWithData(SDL_GPUBufferUsageFlags usage, c
     SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(m_device, &ti);
     void* mapped = transfer ? SDL_MapGPUTransferBuffer(m_device, transfer, false) : nullptr;
     if (!mapped) { // 메모리 부족 등 — 만든 자원을 돌려주고 실패
-        CE_LOG_ERROR("업로드 버퍼 준비 실패 (%u 바이트): %s", size, SDL_GetError());
+        CE_LOGE(Render, "업로드 버퍼 준비 실패 (%u 바이트): %s", size, SDL_GetError());
         if (transfer) SDL_ReleaseGPUTransferBuffer(m_device, transfer);
         SDL_ReleaseGPUBuffer(m_device, buffer);
         return nullptr;

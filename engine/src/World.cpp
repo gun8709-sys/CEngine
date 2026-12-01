@@ -277,7 +277,7 @@ void World::BeginPlay()
     for (size_t i = 0; i < m_roots.size(); ++i) BeginPlayObject(*m_roots[i]);
     m_ticking = false;
     FlushDestroyed();
-    CE_LOG_INFO("[%s] BeginPlay (오브젝트 %zu개)", name.c_str(), ObjectCount());
+    CE_LOGI(Scene, "[%s] BeginPlay (오브젝트 %zu개)", name.c_str(), ObjectCount());
 }
 
 void World::Tick(float dt)
@@ -333,7 +333,7 @@ void World::EndPlay()
     m_effects.Clear();
     m_ui.Reset();
     Audio::StopOwner(this); // 이 월드가 낸 소리만 끈다
-    CE_LOG_INFO("[%s] EndPlay (%.2f초 플레이)", name.c_str(), m_time);
+    CE_LOGI(Scene, "[%s] EndPlay (%.2f초 플레이)", name.c_str(), m_time);
 }
 
 bool World::GetActiveCamera(Camera& out) const

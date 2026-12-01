@@ -142,7 +142,7 @@ void Animator::Play(const AssetRef& clipRef, bool loopClip, float blendTime, flo
 {
     auto c = AssetManager::Get<AnimClipAsset>(clipRef);
     if (!c) {
-        CE_LOG_WARN("애니메이션을 찾지 못함: %s", clipRef.guid.c_str());
+        CE_LOGW(Asset, "애니메이션을 찾지 못함: %s", clipRef.guid.c_str());
         return;
     }
     if (m_current.clip && blendTime > 0.0f) {

@@ -1,4 +1,5 @@
 #include "ce/Serialization.h"
+#include "ce/CrashReporter.h"
 #include "ce/GameObject.h"
 #include "ce/Log.h"
 #include "ce/World.h"
@@ -147,7 +148,7 @@ void EnsureWritable(const std::string& path)
     }
     if (!SDL_GetPathInfo(path.c_str(), nullptr)) return; // 새 파일
     if (g_checkoutHook && g_checkoutHook(path)) return;
-    CE_LOG_WARN("읽기 전용 파일입니다 (체크아웃 필요): %s", path.c_str());
+    CE_LOGW(Scene, "읽기 전용 파일입니다 (체크아웃 필요): %s", path.c_str());
 }
 
 bool WriteFileAtomic(const std::string& path, const std::vector<std::pair<const void*, size_t>>& chunks)
@@ -156,7 +157,7 @@ bool WriteFileAtomic(const std::string& path, const std::vector<std::pair<const 
     const std::string tmp = path + ".tmp";
     SDL_IOStream* io = SDL_IOFromFile(tmp.c_str(), "wb");
     if (!io) {
-        CE_LOG_ERROR("파일 쓰기 실패 %s: %s", tmp.c_str(), SDL_GetError());
+        CE_LOGE(Scene, "파일 쓰기 실패 %s: %s", tmp.c_str(), SDL_GetError());
         return false;
     }
     bool ok = true;
@@ -165,7 +166,7 @@ bool WriteFileAtomic(const std::string& path, const std::vector<std::pair<const 
     if (!SDL_CloseIO(io)) ok = false; // 닫을 때 플러시 실패도 실패로
     // SDL_RenamePath 는 Windows 에서 MoveFileEx(REPLACE_EXISTING), POSIX 에서 rename — 기존 파일을 한 번에 교체한다
     if (ok && !SDL_RenamePath(tmp.c_str(), path.c_str())) {
-        CE_LOG_ERROR("파일 교체 실패 %s: %s", path.c_str(), SDL_GetError());
+        CE_LOGE(Scene, "파일 교체 실패 %s: %s", path.c_str(), SDL_GetError());
         ok = false;
     }
     if (!ok) SDL_RemovePath(tmp.c_str());
@@ -241,11 +242,11 @@ constexpr int kMaxObjectDepth = 512;
 GameObject* ObjectFromJsonImpl(World& world, const json& j, GameObject* parent, bool newIds, int depth)
 {
     if (depth > kMaxObjectDepth) {
-        CE_LOG_WARN("오브젝트 중첩이 %d 단계를 넘음 — 하위 항목 건너뜀", kMaxObjectDepth);
+        CE_LOGW(Scene, "오브젝트 중첩이 %d 단계를 넘음 — 하위 항목 건너뜀", kMaxObjectDepth);
         return nullptr;
     }
     if (!j.is_object()) {
-        CE_LOG_WARN("오브젝트 항목이 JSON 객체가 아님 — 건너뜀");
+        CE_LOGW(Scene, "오브젝트 항목이 JSON 객체가 아님 — 건너뜀");
         return nullptr;
     }
     const uint64_t id = newIds ? 0 : IdFromJson(JsonMember(j, "id"));
@@ -257,7 +258,7 @@ GameObject* ObjectFromJsonImpl(World& world, const json& j, GameObject* parent, 
             const std::string typeName = JsonValue(cj, "type", "");
             const TypeInfo* type = TypeRegistry::Find(typeName);
             if (!type || !type->factory) {
-                CE_LOG_WARN("알 수 없는 컴포넌트 타입 '%s' (오브젝트 '%s') — 건너뜀", typeName.c_str(), o->name.c_str());
+                CE_LOGW(Scene, "알 수 없는 컴포넌트 타입 '%s' (오브젝트 '%s') — 건너뜀", typeName.c_str(), o->name.c_str());
                 continue;
             }
             if (Component* c = o->AddComponent(*type)) ReadProperties(*c, cj);
@@ -313,7 +314,7 @@ bool WorldFromString(World& world, const std::string& text, std::string* error)
         for (const json& oj : JsonArray(j, "objects")) ObjectFromJson(world, oj, nullptr, false);
     } catch (const nlohmann::json::exception& e) {
         // 남은 형식 오류로 에디터가 죽지 않게 — 읽은 데까지만 남기고 실패로 알린다
-        CE_LOG_ERROR("씬 JSON 형식 오류: %s", e.what());
+        CE_LOGE(Scene, "씬 JSON 형식 오류: %s", e.what());
         if (error) *error = std::string("씬 JSON 형식 오류: ") + e.what();
         return false;
     }
@@ -323,25 +324,30 @@ bool WorldFromString(World& world, const std::string& text, std::string* error)
 bool SaveWorld(const World& world, const std::string& path)
 {
     const bool ok = WriteTextFile(path, WorldToString(world, true));
-    if (ok) CE_LOG_INFO("씬 저장: %s", path.c_str());
+    Crash::Breadcrumb("Scene", "save " + path);
+    if (ok) CE_LOGI(Scene, "씬 저장: %s (오브젝트 %zu개)", path.c_str(), world.ObjectCount());
+    else CE_LOGE(Scene, "씬 저장 실패: %s", path.c_str());
     return ok;
 }
 
 bool LoadWorld(World& world, const std::string& path, std::string* error)
 {
+    Crash::Breadcrumb("Scene", "load " + path);
     std::string text;
     if (!ReadTextFile(path, text)) {
         if (error) *error = SDL_GetError();
-        CE_LOG_ERROR("씬 읽기 실패 %s: %s", path.c_str(), SDL_GetError());
+        CE_LOGE(Scene, "씬 읽기 실패 %s: %s", path.c_str(), SDL_GetError());
         return false;
     }
     std::string err;
     if (!WorldFromString(world, text, &err)) {
         if (error) *error = err;
-        CE_LOG_ERROR("씬 해석 실패 %s: %s", path.c_str(), err.c_str());
+        CE_LOGE(Scene, "씬 해석 실패 %s: %s", path.c_str(), err.c_str());
         return false;
     }
-    CE_LOG_INFO("씬 열기: %s (오브젝트 %zu개)", path.c_str(), world.ObjectCount());
+    CE_LOGI(Scene, "씬 열기: %s (오브젝트 %zu개)", path.c_str(), world.ObjectCount());
+    Crash::SetContext("scene", world.name.empty() ? path : world.name);
+    Crash::SetContext("scenePath", path);
     return true;
 }
 
@@ -364,7 +370,7 @@ std::vector<GameObject*> ObjectsFromString(World& world, const std::string& text
         for (const json& oj : JsonArray(j, "objects"))
             if (GameObject* o = ObjectFromJson(world, oj, parent, newIds)) out.push_back(o);
     } catch (const nlohmann::json::exception& e) {
-        CE_LOG_ERROR("오브젝트 JSON 형식 오류: %s", e.what()); // 이미 만든 것은 돌려줘 호출자가 선택·되돌리기에 쓴다
+        CE_LOGE(Scene, "오브젝트 JSON 형식 오류: %s", e.what()); // 이미 만든 것은 돌려줘 호출자가 선택·되돌리기에 쓴다
     }
     return out;
 }

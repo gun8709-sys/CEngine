@@ -379,13 +379,17 @@ void PhysicsWorld2D::Start(World& world)
     b2WorldDef def = b2DefaultWorldDef();
     def.gravity = { world.settings.gravity2D.x, world.settings.gravity2D.y };
     m->id = b2CreateWorld(&def);
+    CE_LOGD(Physics, "2D 물리 월드 생성 ('%s', 중력 %.2f, %.2f)", world.name.c_str(), static_cast<double>(def.gravity.x), static_cast<double>(def.gravity.y));
     m->acc = 0.0f;
     m_stepsLastFrame = 0;
 }
 
 void PhysicsWorld2D::Stop()
 {
-    if (b2World_IsValid(m->id)) b2DestroyWorld(m->id);
+    if (b2World_IsValid(m->id)) {
+        CE_LOGD(Physics, "2D 물리 월드 해제 (몸체 %zu개)", m->bodies.size());
+        b2DestroyWorld(m->id);
+    }
     m->id = b2_nullWorldId;
     m->bodies.clear();
     m->events.clear();
@@ -877,7 +881,7 @@ void Collectible2D::OnTriggerEnter2D(Collider2D* other)
                 if (ui->text.rfind(counterPrefix, 0) == 0) cur = std::strtol(ui->text.c_str() + counterPrefix.size(), nullptr, 10);
                 ui->text = counterPrefix + std::to_string(cur + value);
             }
-    CE_LOG_INFO("[2D] '%s' 수집 (%s)", Owner()->name.c_str(), who->name.c_str());
+    CE_LOGI(Physics, "'%s' 수집 (%s)", Owner()->name.c_str(), who->name.c_str());
     if (!eventName.empty()) w->Events().Emit(eventName, Owner(), who, static_cast<float>(value));
     w->Destroy(Owner());
 }
@@ -941,7 +945,7 @@ bool Joint2D::TryCreate(PhysicsWorld2D& p)
     } else {
         GameObject* o = w->FindByName(connectedObject);
         if (!o) {
-            CE_LOG_WARN("[2D 조인트] '%s' 의 연결 상대 '%s' 를 찾지 못함", Owner()->name.c_str(), connectedObject.c_str());
+            CE_LOGW(Physics, "조인트: '%s' 의 연결 상대 '%s' 를 찾지 못함", Owner()->name.c_str(), connectedObject.c_str());
             return true;
         }
         bodyA = p.AcquireBody(*o); // 몸체가 없으면 정적 몸체로

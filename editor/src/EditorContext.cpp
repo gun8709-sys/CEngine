@@ -1,6 +1,7 @@
 #include "EditorContext.h"
 #include "ce/Asset.h"
 #include "ce/Components.h"
+#include "ce/CrashReporter.h"
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
 #include "ce/Tilemap2D.h"
@@ -80,7 +81,10 @@ EditorContext::EditorContext() : m_editorWorld(std::make_unique<World>()) {}
 
 EditorContext::~EditorContext()
 {
-    StopAll();
+    try {
+        StopAll();
+    } catch (...) { // NOLINT(bugprone-empty-catch) 종료 중 외부 프로세스 정리 실패는 무시 (소멸자 밖으로 던지면 terminate)
+    }
 }
 
 GameObject* EditorContext::Selected() { return ActiveWorld().Find(m_selectedId); }
@@ -206,10 +210,10 @@ void EditorContext::Undo()
         m_undo.pop_back();
         HistoryEntry now;
         if (!Capture(e, now) || !Apply(e)) { // 애셋이 지워졌으면 그 항목은 버리고 다음 것
-            CE_LOG_WARN("실행 취소 건너뜀: '%s' (애셋을 찾지 못함)", e.label.c_str());
+            CE_LOGW(Editor, "실행 취소 건너뜀: '%s' (애셋을 찾지 못함)", e.label.c_str());
             continue;
         }
-        CE_LOG_INFO("실행 취소: %s", e.label.c_str());
+        CE_LOGI(Editor, "실행 취소: %s", e.label.c_str());
         m_redo.push_back(std::move(now));
         break;
     }
@@ -229,10 +233,10 @@ void EditorContext::Redo()
         m_redo.pop_back();
         HistoryEntry now;
         if (!Capture(e, now) || !Apply(e)) {
-            CE_LOG_WARN("다시 실행 건너뜀: '%s' (애셋을 찾지 못함)", e.label.c_str());
+            CE_LOGW(Editor, "다시 실행 건너뜀: '%s' (애셋을 찾지 못함)", e.label.c_str());
             continue;
         }
-        CE_LOG_INFO("다시 실행: %s", e.label.c_str());
+        CE_LOGI(Editor, "다시 실행: %s", e.label.c_str());
         m_undo.push_back(std::move(now));
         break;
     }
@@ -452,15 +456,20 @@ void EditorContext::NewScene(bool demo)
     m_dirty = false;
     ClearHistory();
     ++m_worldGeneration;
-    CE_LOG_INFO("새 씬 (%s)", demo ? "데모" : "빈 씬");
+    CE_LOGI(Editor, "새 씬 (%s)", demo ? "데모" : "빈 씬");
+    Crash::Breadcrumb("Editor", demo ? "새 씬 (데모)" : "새 씬");
 }
 
 bool EditorContext::OpenScene(const std::string& path)
 {
     StopAll();
+    Crash::Breadcrumb("Editor", "씬 열기 " + path);
     auto w = std::make_unique<World>();
     std::string err;
-    if (!Serialization::LoadWorld(*w, path, &err)) return false;
+    if (!Serialization::LoadWorld(*w, path, &err)) {
+        CE_LOGW(Editor, "씬 열기 실패: %s (%s)", path.c_str(), err.c_str());
+        return false;
+    }
     m_editorWorld = std::move(w);
     ++m_worldGeneration;
     m_scenePath = path;
@@ -470,12 +479,14 @@ bool EditorContext::OpenScene(const std::string& path)
     m_selectedId = 0;
     m_dirty = false;
     ClearHistory();
+    CE_LOGD(Editor, "씬 열기 완료: %s (루트 오브젝트 %zu개)", path.c_str(), m_editorWorld->Roots().size());
     return true;
 }
 
 bool EditorContext::SaveScene()
 {
     if (m_scenePath.empty()) return false;
+    Crash::Breadcrumb("Editor", "씬 저장 " + m_scenePath);
     if (!Serialization::SaveWorld(*m_editorWorld, m_scenePath)) return false;
     m_dirty = false;
     MarkHistoryUnsaved();
@@ -485,6 +496,7 @@ bool EditorContext::SaveScene()
 bool EditorContext::SaveSceneAs(const std::string& path)
 {
     const std::string p = WithSceneExt(path);
+    Crash::Breadcrumb("Editor", "씬 다른 이름으로 저장 " + p);
     if (m_editorWorld->name.empty() || m_editorWorld->name == "Untitled") m_editorWorld->name = FileStem(p);
     if (!Serialization::SaveWorld(*m_editorWorld, p)) return false;
     m_scenePath = p;
@@ -569,7 +581,7 @@ void EditorContext::StartPIE()
     // 에디터 월드를 직렬화→역직렬화해 복제 (UE 의 PIE 월드 복제와 같은 개념). 에디터 월드는 건드리지 않는다
     auto w = std::make_unique<World>();
     if (!Serialization::WorldFromString(*w, Serialization::WorldToString(*m_editorWorld, false))) {
-        CE_LOG_ERROR("PIE 월드 복제 실패");
+        CE_LOGE(Editor, "PIE 월드 복제 실패");
         return;
     }
     VerifyUnverified(); // 플레이 전 편집의 확인을 끝낸다 (플레이 중에는 확인하지 않음)
@@ -578,7 +590,8 @@ void EditorContext::StartPIE()
     m_paused = false;
     m_activeEditId = 0;
     Input::SetEnabled(false);
-    CE_LOG_INFO("▶ 뷰포트에서 플레이 시작 (PIE)");
+    CE_LOGI(Editor, "▶ 뷰포트에서 플레이 시작 (PIE)");
+    Crash::Breadcrumb("Editor", "PIE 시작");
     pendingPieCapture = capturePieOnStart;
     m_playWorld->BeginPlay();
 }
@@ -587,12 +600,13 @@ void EditorContext::StopPIE()
 {
     if (!m_playWorld) return;
     ReleasePieMouse();
+    Crash::Breadcrumb("Editor", "PIE 정지");
     m_playWorld->EndPlay();
     m_playWorld.reset();
     m_paused = false;
     m_activeEditId = 0;
     Input::SetEnabled(false);
-    CE_LOG_INFO("■ 플레이 정지 — 에디터 월드로 복귀");
+    CE_LOGI(Editor, "■ 플레이 정지 — 에디터 월드로 복귀");
 }
 
 // ce_game 의 "Local\CE_GameQuit_<pid>" 이벤트를 켜서 정상 종료를 요청한다 (정의는 파일 끝 — windows.h 매크로를 이 파일 앞쪽에 퍼뜨리지 않으려고)
@@ -606,7 +620,9 @@ void EditorContext::StopAll()
     bool requested = false;
     for (SDL_Process* p : m_processes) {
         const Sint64 pid = SDL_GetNumberProperty(SDL_GetProcessProperties(p), SDL_PROP_PROCESS_PID_NUMBER, 0);
-        if (pid > 0 && RequestGameQuit(pid)) requested = true;
+        const bool ok = pid > 0 && RequestGameQuit(pid);
+        CE_LOGD(Editor, "외부 실행 pid %lld 에 정상 종료 요청 %s", static_cast<long long>(pid), ok ? "보냄" : "실패");
+        if (ok) requested = true;
     }
     if (requested) {
         const Uint64 deadline = SDL_GetTicks() + 2000;
@@ -615,13 +631,14 @@ void EditorContext::StopAll()
     }
     for (SDL_Process* p : m_processes) {
         if (!SDL_WaitProcess(p, false, nullptr)) {
-            CE_LOG_WARN("외부 실행이 정상 종료 요청에 응답하지 않아 강제 종료합니다");
+            CE_LOGW(Editor, "외부 실행(pid %lld)이 정상 종료 요청에 응답하지 않아 강제 종료합니다",
+                    static_cast<long long>(SDL_GetNumberProperty(SDL_GetProcessProperties(p), SDL_PROP_PROCESS_PID_NUMBER, 0)));
             SDL_KillProcess(p, true);
         }
         SDL_WaitProcess(p, true, nullptr);
         SDL_DestroyProcess(p);
     }
-    if (!m_processes.empty()) CE_LOG_INFO("외부 실행 %zu개 종료", m_processes.size());
+    if (!m_processes.empty()) CE_LOGI(Editor, "외부 실행 %zu개 종료", m_processes.size());
     m_processes.clear();
 }
 
@@ -635,8 +652,8 @@ void EditorContext::TickPlay(float dt)
 void EditorContext::CapturePieMouse(SDL_Window* window)
 {
     if (!m_playWorld || !window || m_pieCaptured) return;
-    if (!SDL_SetWindowRelativeMouseMode(window, true)) CE_LOG_WARN("마우스 잡기 실패: %s", SDL_GetError());
-    CE_LOG_INFO("PIE 마우스 잡음 (Shift+F1 로 놓기)");
+    if (!SDL_SetWindowRelativeMouseMode(window, true)) CE_LOGW(Editor, "마우스 잡기 실패: %s", SDL_GetError());
+    CE_LOGI(Editor, "PIE 마우스 잡음 (Shift+F1 로 놓기)");
     m_pieCaptured = window;
     Input::SetEnabled(true);
 }
@@ -654,7 +671,7 @@ bool EditorContext::LaunchExternal(PlayMode mode)
     if (!base) return false;
     const std::string exe = std::string(base) + "ce_game.exe";
     if (!SDL_GetPathInfo(exe.c_str(), nullptr)) {
-        CE_LOG_ERROR("ce_game.exe 를 찾지 못했습니다: %s", exe.c_str());
+        CE_LOGE(Editor, "ce_game.exe 를 찾지 못했습니다: %s", exe.c_str());
         return false;
     }
     // 저장하지 않은 편집도 그대로 플레이되도록 현재 에디터 월드를 임시 씬으로 저장해 넘긴다
@@ -689,11 +706,16 @@ bool EditorContext::LaunchExternal(PlayMode mode)
     argv.push_back(nullptr);
     SDL_Process* p = SDL_CreateProcess(argv.data(), false);
     if (!p) {
-        CE_LOG_ERROR("%s 실행 실패: %s", PlayModeName(mode), SDL_GetError());
+        CE_LOGE(Editor, "%s 실행 실패: %s", PlayModeName(mode), SDL_GetError());
         return false;
     }
     m_processes.push_back(p);
-    CE_LOG_INFO("▶ %s 실행 (씬 %s)", PlayModeName(mode), scene.c_str());
+    const Sint64 pid = SDL_GetNumberProperty(SDL_GetProcessProperties(p), SDL_PROP_PROCESS_PID_NUMBER, 0);
+    CE_LOGI(Editor, "▶ %s 실행 (씬 %s, pid %lld)", PlayModeName(mode), scene.c_str(), static_cast<long long>(pid));
+    std::string cmd;
+    for (const std::string& a : args) cmd += (cmd.empty() ? "" : " ") + a;
+    CE_LOGD(Editor, "실행 인자: %s", cmd.c_str());
+    Crash::Breadcrumb("Editor", std::string("외부 실행 ") + PlayModeName(mode));
     return true;
 }
 
@@ -702,7 +724,9 @@ void EditorContext::PollExternalProcesses()
     for (size_t i = 0; i < m_processes.size();) {
         int code = 0;
         if (SDL_WaitProcess(m_processes[i], false, &code)) {
-            CE_LOG_INFO("외부 실행 종료 (코드 %d)", code);
+            if (code == 0) CE_LOGI(Editor, "외부 실행 종료 (코드 0)");
+            else // 크래시면 게임이 남긴 보고서를 가리킨다 (도움말 > 크래시 보고서, MCP crash_list)
+                CE_LOGW(Editor, "외부 실행이 비정상 종료 (코드 %d / 0x%08X). 크래시 보고서: %s", code, static_cast<unsigned>(code), Crash::CrashesDir().c_str());
             SDL_DestroyProcess(m_processes[i]);
             m_processes.erase(m_processes.begin() + static_cast<long>(i));
         } else {
@@ -716,7 +740,7 @@ bool EditorContext::KeepPlayChanges(GameObject* playObj)
     if (!m_playWorld || !playObj) return false;
     GameObject* edObj = m_editorWorld->Find(playObj->Id());
     if (!edObj) {
-        CE_LOG_WARN("'%s' 는 플레이 중 생성된 오브젝트라 에디터 월드에 없습니다", playObj->name.c_str());
+        CE_LOGW(Editor, "'%s' 는 플레이 중 생성된 오브젝트라 에디터 월드에 없습니다", playObj->name.c_str());
         return false;
     }
     HistoryEntry e; // PIE 중이라 BeginChange 대신 직접 (에디터 월드 스냅샷)
@@ -732,7 +756,7 @@ bool EditorContext::KeepPlayChanges(GameObject* playObj)
     const auto& ec = edObj->Components();
     for (size_t i = 0; i < pc.size() && i < ec.size(); ++i) CopyProperties(*pc[i], *ec[i]);
     m_dirty = true;
-    CE_LOG_INFO("'%s' 플레이 중 값 → 에디터 월드에 반영", playObj->name.c_str());
+    CE_LOGI(Editor, "'%s' 플레이 중 값 → 에디터 월드에 반영", playObj->name.c_str());
     return true;
 }
 
@@ -908,7 +932,7 @@ void EditorContext::DeleteSelected()
     GameObject* sel = Selected();
     if (!sel) return;
     BeginChange("삭제: " + sel->name);
-    CE_LOG_INFO("삭제: %s", sel->name.c_str());
+    CE_LOGI(Editor, "삭제: %s", sel->name.c_str());
     ActiveWorld().Destroy(sel);
     m_selectedId = 0;
     MarkDirty();
@@ -1037,7 +1061,7 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     }
     Select(o);
     MarkDirty();
-    CE_LOG_INFO("배치: %s (%s)", e->name.c_str(), AssetTypeName(e->type));
+    CE_LOGI(Editor, "배치: %s (%s)", e->name.c_str(), AssetTypeName(e->type));
     return o;
 }
 

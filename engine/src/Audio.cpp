@@ -32,7 +32,7 @@ bool DecodeSound(SoundAsset& s)
     if (s.source.empty() || s.path.empty()) return false;
     // source 는 애셋 옆 파일 이름만 허용 (경로 구분자·'..' 로 콘텐츠 폴더 밖 파일을 읽지 않게)
     if (s.source.find_first_of("/\\:") != std::string::npos || s.source == "." || s.source == "..") {
-        CE_LOG_WARN("사운드 source 는 파일 이름만 허용: %s", s.source.c_str());
+        CE_LOGW(Audio, "사운드 source 는 파일 이름만 허용: %s", s.source.c_str());
         return false;
     }
     const std::string dir = s.path.substr(0, s.path.find_last_of('/'));
@@ -41,7 +41,7 @@ bool DecodeSound(SoundAsset& s)
     Uint8* buf = nullptr;
     Uint32 len = 0;
     if (!SDL_LoadWAV(file.c_str(), &spec, &buf, &len)) {
-        CE_LOG_WARN("사운드 디코딩 실패 %s: %s", file.c_str(), SDL_GetError());
+        CE_LOGW(Audio, "사운드 디코딩 실패 %s: %s", file.c_str(), SDL_GetError());
         return false;
     }
     SDL_AudioSpec dst{ SDL_AUDIO_F32, spec.channels, spec.freq };
@@ -73,17 +73,17 @@ bool Init()
     if (g_initTried) return false;
     g_initTried = true;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        CE_LOG_WARN("오디오 초기화 실패: %s", SDL_GetError());
+        CE_LOGW(Audio, "오디오 초기화 실패: %s", SDL_GetError());
         return false;
     }
     SDL_AudioSpec want{ SDL_AUDIO_F32, 2, 48000 };
     g_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want);
     if (!g_device) {
-        CE_LOG_WARN("오디오 장치를 열지 못했습니다: %s (소리 없이 진행)", SDL_GetError());
+        CE_LOGW(Audio, "오디오 장치를 열지 못했습니다: %s (소리 없이 진행)", SDL_GetError());
         return false;
     }
     SDL_GetAudioDeviceFormat(g_device, &g_spec, nullptr);
-    CE_LOG_INFO("오디오 장치: %s (%d Hz, %d ch)", SDL_GetAudioDeviceName(g_device), g_spec.freq, g_spec.channels);
+    CE_LOGI(Audio, "오디오 장치: %s (%d Hz, %d ch)", SDL_GetAudioDeviceName(g_device), g_spec.freq, g_spec.channels);
     return true;
 }
 

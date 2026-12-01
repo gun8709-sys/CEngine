@@ -40,7 +40,7 @@ std::string TextureFromSelection(EditorContext& ctx)
 
 void Save(TextureAsset& tex)
 {
-    if (AssetManager::Save(tex)) CE_LOG_INFO("스프라이트 슬라이스 저장: %s (%zu개)", tex.name.c_str(), tex.slices.size());
+    if (AssetManager::Save(tex)) CE_LOGI(Editor, "스프라이트 슬라이스 저장: %s (%zu개)", tex.name.c_str(), tex.slices.size());
     g_dirty = false;
 }
 } // namespace

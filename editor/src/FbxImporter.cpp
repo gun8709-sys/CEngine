@@ -1,6 +1,7 @@
 #include "FbxImporter.h"
 #include "TextureImporter.h"
 #include "ce/Asset.h"
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 
 #include <SDL3/SDL.h>
@@ -90,6 +91,9 @@ struct VertexHash
 FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& opt)
 {
     FbxImportResult res;
+    const Uint64 importStart = SDL_GetTicksNS();
+    Crash::Breadcrumb("Import", "FBX " + fbxPath);
+    CE_LOGD(Import, "FBX 가져오기 시작: %s (배율 %.3f, 대상 %s)", fbxPath.c_str(), static_cast<double>(opt.scale), opt.targetDir.c_str());
     ufbx_load_opts lo = {};
     lo.target_axes = ufbx_axes_right_handed_y_up;
     lo.target_unit_meters = 1.0f / std::max(opt.scale, 1e-6f);
@@ -101,7 +105,7 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         char buf[512];
         ufbx_format_error(buf, sizeof(buf), &err);
         res.error = std::string("FBX 읽기 실패: ") + buf;
-        CE_LOG_ERROR("%s", res.error.c_str());
+        CE_LOGE(Import, "%s", res.error.c_str());
         return res;
     }
     // 예외(bad_alloc 등)로 빠져나가도 씬이 새지 않게 RAII 로 해제
@@ -243,7 +247,10 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                     res.messages.push_back(std::string("텍스처 파일을 찾지 못함: ") + (t->relative_filename.length ? t->relative_filename.data : "?"));
                     return "";
                 }
-                auto tex = ImportTexture(file, relDir + "/Textures", srgb);
+                // 다시 가져오기: 이미 있는 텍스처는 사용자가 고친 sRGB·밉맵을 유지한다 (-1 = 옛 애셋 값 유지, ImportTexture 참고)
+                const std::string texPath = AssetManager::ContentDir() + "/" + relDir + "/Textures/" + FileStem(file) + AssetTypeExtension(AssetType::Texture);
+                const bool texExists = AssetManager::FindByPath(texPath) != nullptr;
+                auto tex = ImportTexture(file, relDir + "/Textures", texExists ? -1 : srgb);
                 return tex ? tex->guid : "";
             };
             for (size_t mi = 0; mi < scene->materials.count; ++mi) {
@@ -282,13 +289,21 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         std::vector<uint32_t> tri(64);
         Vec3 bmin{ 1e30f, 1e30f, 1e30f }, bmax{ -1e30f, -1e30f, -1e30f };
 
-        for (size_t ni = 0; ni < scene->nodes.count; ++ni) {
-            const ufbx_node* node = scene->nodes.data[ni];
-            const ufbx_mesh* m = node->mesh;
-            if (!m || boneIndex.count(node)) continue;
-            const ufbx_skin_deformer* skin = (skeleton && m->skin_deformers.count) ? m->skin_deformers.data[0] : nullptr;
-            if (skin) {
-                anySkinned = true;
+        auto inverseTranspose = [](const Mat4& m) {
+            const Mat4 inv = m.Inverse();
+            Mat4 t;
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r) t.m[c * 4 + r] = inv.m[r * 4 + c];
+            return t;
+        };
+        // 역바인드를 먼저 모두 채운다: 뼈에 붙은 강체 메시는 그 뼈의 역바인드로 바인드 공간 위치를 계산하므로
+        // 스킨 메시보다 먼저 나와도 같은 값을 써야 한다
+        if (skeleton) {
+            for (size_t ni = 0; ni < scene->nodes.count; ++ni) {
+                const ufbx_node* node = scene->nodes.data[ni];
+                const ufbx_mesh* m = node->mesh;
+                if (!m || boneIndex.count(node) || !m->skin_deformers.count) continue;
+                const ufbx_skin_deformer* skin = m->skin_deformers.data[0];
                 for (size_t c = 0; c < skin->clusters.count; ++c) {
                     const ufbx_skin_cluster* cl = skin->clusters.data[c];
                     if (!cl->bone_node || !boneIndex.count(cl->bone_node)) continue;
@@ -298,14 +313,57 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                     mesh->inverseBind[sb] = ToMat4(cl->bind_to_world).Inverse();
                 }
             }
+        }
+        // 스킨 FBX 안의, 어느 뼈 아래에도 없는 정적 파트(받침대 등)용 뼈: 애니메이션 트랙이 없는 단위 행렬 뼈.
+        // 예전에는 0번 뼈(보통 엉덩이)를 따라 움직였다. 스켈레톤에 없으면 끝에 추가한다 (공유 스켈레톤이면 그 애셋에)
+        constexpr const char* kStaticBoneName = "__Static";
+        int staticBone = -1;
+        bool staticBoneNew = false, staticUsed = false, staticOverflow = false;
+        if (skeleton) {
+            staticBone = skeleton->FindBone(kStaticBoneName);
+            if (staticBone < 0) {
+                staticBone = static_cast<int>(skeleton->bones.size());
+                staticBoneNew = true;
+            }
+            if (staticBone >= kMaxSkinBones) staticBone = -1;
+        }
+        Mat4 skelParentInv = Mat4::Identity(); // 뼈 루트의 부모 노드(Armature 등) 월드 변환의 역
+        if (!boneNodes.empty() && boneNodes[0]->parent) skelParentInv = ToMat4(boneNodes[0]->parent->node_to_world).Inverse();
+
+        for (size_t ni = 0; ni < scene->nodes.count; ++ni) {
+            const ufbx_node* node = scene->nodes.data[ni];
+            const ufbx_mesh* m = node->mesh;
+            if (!m || boneIndex.count(node)) continue;
+            const ufbx_skin_deformer* skin = (skeleton && m->skin_deformers.count) ? m->skin_deformers.data[0] : nullptr;
+            if (skin) anySkinned = true;
             const Mat4 geomToWorld = ToMat4(node->geometry_to_world);
-            const Mat4 normalMat = [&] {
-                const Mat4 inv = geomToWorld.Inverse();
-                Mat4 t;
-                for (int c = 0; c < 4; ++c)
-                    for (int r = 0; r < 4; ++r) t.m[c * 4 + r] = inv.m[r * 4 + c];
-                return t;
-            }();
+            const Mat4 normalMat = inverseTranspose(geomToWorld);
+            // 스킨이 없는 메시: 가장 가까운 조상 뼈에 강체로 붙인다. 지금 포즈에서의 뼈 기준 상대 위치를
+            // 그 뼈의 바인드 포즈 위에 놓아 역바인드와 같은 공간에 저장한다 (지금 포즈 = 바인드 포즈면 그대로 월드 위치)
+            int rigidBone = -1;
+            Mat4 rigidMat = geomToWorld;
+            if (skeleton && !skin) {
+                for (const ufbx_node* p = node->parent; p && !p->is_root; p = p->parent) {
+                    const auto it = boneIndex.find(p);
+                    if (it == boneIndex.end()) continue;
+                    const int sb = toSkel[static_cast<size_t>(it->second)];
+                    if (sb < 0 || sb >= kMaxSkinBones || static_cast<size_t>(sb) >= mesh->inverseBind.size()) continue; // 공유 스켈레톤에 없으면 더 위로
+                    rigidBone = sb;
+                    rigidMat = mesh->inverseBind[static_cast<size_t>(sb)].Inverse() * ToMat4(p->node_to_world).Inverse() * geomToWorld;
+                    break;
+                }
+                if (rigidBone < 0) {
+                    if (staticBone >= 0) {
+                        rigidBone = staticBone;
+                        staticUsed = true;
+                        // 스킨 정점은 렌더 때 (스켈레톤 모델 공간) = (월드) × (뼈 루트 부모의 월드)⁻¹ 로 놓이므로 같은 공간으로 맞춘다
+                        rigidMat = skelParentInv * geomToWorld;
+                    } else {
+                        staticOverflow = true;
+                    }
+                }
+            }
+            const Mat4 rigidNormal = rigidBone >= 0 ? inverseTranspose(rigidMat) : normalMat;
             for (size_t pi = 0; pi < m->material_parts.count; ++pi) {
                 const ufbx_mesh_part& part = m->material_parts.data[pi];
                 if (part.num_triangles == 0) continue;
@@ -360,27 +418,33 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                                 }
                                 ++count;
                             }
-                            if (wsum > 0.0f)
+                            if (wsum > 0.0f) {
                                 for (int w = 0; w < 4; ++w) v.weights[w] /= wsum;
-                            else
+                            } else { // 유효한 가중치가 없는 정점: 0번 뼈를 따라가지 않게 정적 뼈에 묶는다
                                 v.weights[0] = 1.0f;
+                                if (staticBone >= 0) {
+                                    v.bones[0] = static_cast<uint8_t>(staticBone);
+                                    staticUsed = true;
+                                }
+                            }
                             if (haveBind) {
                                 pos = bindWorld.TransformPoint(pos);
                                 nor = Normalize(bindWorld.TransformDir(nor));
+                            } else if (staticBone >= 0) {
+                                const Mat4 sm = skelParentInv * geomToWorld;
+                                pos = sm.TransformPoint(pos);
+                                nor = Normalize(inverseTranspose(sm).TransformDir(nor));
                             } else {
                                 pos = geomToWorld.TransformPoint(pos);
                                 nor = Normalize(normalMat.TransformDir(nor));
                             }
                         } else {
-                            pos = geomToWorld.TransformPoint(pos);
-                            nor = Normalize(normalMat.TransformDir(nor));
-                            if (skeleton && node->parent && boneIndex.count(node->parent)) {
-                                // 뼈에 붙은 강체 메시: 부모 뼈를 100% 따른다
-                                const int sb = toSkel[boneIndex[node->parent]];
-                                if (sb >= 0 && sb < kMaxSkinBones) { // 셰이더 뼈 배열 밖이면 강체로 두지 않고 정적으로 남긴다
-                                    v.bones[0] = static_cast<uint8_t>(sb);
-                                    anySkinned = true;
-                                }
+                            pos = rigidMat.TransformPoint(pos);
+                            nor = Normalize(rigidNormal.TransformDir(nor));
+                            if (rigidBone >= 0) {
+                                // 뼈에 붙은 강체 메시는 그 뼈를 100% 따르고, 뼈 밖 정적 파트는 움직이지 않는 __Static 뼈에 묶는다
+                                v.bones[0] = static_cast<uint8_t>(rigidBone);
+                                if (rigidBone != staticBone) anySkinned = true;
                             }
                         }
                         std::memcpy(v.pos, &pos, sizeof(v.pos));
@@ -459,6 +523,22 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         if (!mesh->vertices.empty()) {
             mesh->boundsMin = bmin;
             mesh->boundsMax = bmax;
+            if (skeleton && anySkinned && staticUsed) {
+                if (staticBoneNew) {
+                    Bone b; // 부모 없음·단위 변환·애니메이션 트랙 없음 → 언제나 제자리
+                    b.name = kStaticBoneName;
+                    b.parent = -1;
+                    skeleton->bones.push_back(b);
+                    if (AssetManager::Save(*skeleton))
+                        res.messages.push_back("뼈에 붙지 않은 정적 파트용 '" + std::string(kStaticBoneName) + "' 뼈를 스켈레톤 " + skeleton->name + " 에 추가");
+                    else
+                        res.messages.push_back("경고: 스켈레톤 저장 실패 — 정적 파트가 제자리에 있지 않을 수 있습니다");
+                }
+                if (mesh->inverseBind.size() <= static_cast<size_t>(staticBone)) mesh->inverseBind.resize(static_cast<size_t>(staticBone) + 1, Mat4::Identity());
+                mesh->inverseBind[static_cast<size_t>(staticBone)] = Mat4::Identity();
+            }
+            if (skeleton && anySkinned && staticOverflow)
+                res.messages.push_back("경고: 뼈가 128개라 정적 파트용 뼈를 추가하지 못했습니다 — 뼈에 붙지 않은 파트가 0번 뼈를 따라 움직입니다");
             if (skeleton && anySkinned) mesh->skeleton.guid = skeleton->guid;
             else mesh->inverseBind.clear();
             if (!SaveAsset(mesh, relDir, stem)) {
@@ -522,7 +602,9 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
 
     AssetManager::Rescan();
     res.ok = true;
-    for (const std::string& m : res.messages) CE_LOG_INFO("[FBX] %s", m.c_str());
+    for (const std::string& m : res.messages) CE_LOGI(Import, "FBX: %s", m.c_str());
+    CE_LOGD(Import, "FBX 가져오기 완료: %s (뼈 %zu, 메시지 %zu줄, %.0f ms)", fbxPath.c_str(), boneNodes.size(), res.messages.size(),
+            static_cast<double>(SDL_GetTicksNS() - importStart) * 1e-6);
     return res;
 }
 

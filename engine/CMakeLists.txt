@@ -1,5 +1,6 @@
 add_library(ce_engine STATIC
     src/Log.cpp
+    src/CrashReporter.cpp
     src/Math.cpp
     src/GpuContext.cpp
     src/Camera.cpp
@@ -33,6 +34,7 @@ add_library(ce_engine STATIC
     src/Ensemble.cpp
     src/JsonUtil.h
     include/ce/Log.h
+    include/ce/CrashReporter.h
     include/ce/Math.h
     include/ce/GpuContext.h
     include/ce/Camera.h
@@ -73,5 +75,5 @@ if(MSVC)
 endif()
 if(WIN32)
     # 개발용 동영상 녹화 (Media Foundation H.264, OS 내장)
-    target_link_libraries(ce_engine PRIVATE mfplat mfreadwrite mfuuid ole32)
+    target_link_libraries(ce_engine PRIVATE mfplat mfreadwrite mfuuid ole32 dbghelp shell32)
 endif()

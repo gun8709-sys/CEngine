@@ -115,7 +115,7 @@ void UnpackPoint(const void* p, int& x, int& y)
 void GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback)
 {
     if (m_thread.joinable()) {
-        CE_LOG_ERROR("GlobalInput: Start() 이후에는 바인딩을 추가할 수 없습니다");
+        CE_LOGE(Input, "GlobalInput: Start() 이후에는 바인딩을 추가할 수 없습니다");
         return;
     }
     m_bindings.push_back({ mods, buttons, std::move(callback) });
@@ -126,12 +126,12 @@ bool GlobalInput::Start()
 #ifdef _WIN32
     if (m_thread.joinable()) return true;
     if (g_instance) {
-        CE_LOG_ERROR("GlobalInput 은 프로세스에 하나만 둘 수 있습니다");
+        CE_LOGE(Input, "GlobalInput 은 프로세스에 하나만 둘 수 있습니다");
         return false;
     }
     m_eventType = SDL_RegisterEvents(1);
     if (!m_eventType) {
-        CE_LOG_ERROR("SDL_RegisterEvents 실패: %s", SDL_GetError());
+        CE_LOGE(Input, "SDL_RegisterEvents 실패: %s", SDL_GetError());
         return false;
     }
     g_instance = this;
@@ -182,13 +182,13 @@ bool GlobalInput::Start()
     if (!result.get()) {
         m_thread.join();
         g_instance = nullptr;
-        CE_LOG_ERROR("전역 마우스 훅 설치 실패 (%lu)", hookError);
+        CE_LOGE(Input, "전역 마우스 훅 설치 실패 (%lu)", hookError);
         return false;
     }
-    CE_LOG_INFO("전역 입력 시작 (마우스 코드 %zu개)", m_bindings.size());
+    CE_LOGI(Input, "전역 입력 시작 (마우스 코드 %zu개)", m_bindings.size());
     return true;
 #else
-    CE_LOG_ERROR("전역 입력은 아직 Windows 전용입니다");
+    CE_LOGE(Input, "전역 입력은 아직 Windows 전용입니다");
     return false;
 #endif
 }
@@ -346,7 +346,7 @@ void GlobalInput::Reconcile(uint32_t bit)
     m_down = (m_down & trusted) | (PhysicalButtons() & ~trusted);
     // 2) 제스처가 비정상적으로 오래 이어지면 뗌을 놓친 것으로 보고 푼다 (안 그러면 이후 모든 클릭을 삼킨다)
     if (m_active >= 0 && GetTickCount64() - m_activeTick > kGestureStaleMs) {
-        CE_LOG_WARN("전역 입력: 제스처의 뗌을 놓친 것으로 보고 상태를 초기화합니다");
+        CE_LOGW(Input, "전역 입력: 제스처의 뗌을 놓친 것으로 보고 상태를 초기화합니다");
         m_down &= ~m_swallowed;
         m_swallowed = 0;
         m_active = -1;

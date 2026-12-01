@@ -22,7 +22,7 @@ void LoadSceneFromArgs(World& world, int argc, char** argv, void (*fallback)(Wor
         if (SDL_GetPathInfo(def.c_str(), nullptr)) path = def;
     }
     if (!path.empty() && Serialization::LoadWorld(world, path)) return;
-    if (!path.empty()) CE_LOG_WARN("씬을 읽지 못해 기본 씬으로 시작합니다: %s", path.c_str());
+    if (!path.empty()) CE_LOGW(Game, "씬을 읽지 못해 기본 씬으로 시작합니다: %s", path.c_str());
     fallback(world);
 }
 
@@ -50,7 +50,7 @@ bool GameApp::Init(int argc, char** argv)
     SDL_SetAppMetadata(ps.gameName.c_str(), ps.version.c_str(), ps.identifier.c_str());
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"); // 비활성 창의 UI 도 첫 클릭으로 누를 수 있게
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
+        CE_LOGE(Game, "SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
     RegisterEngineTypes();
@@ -64,7 +64,7 @@ bool GameApp::Init(int argc, char** argv)
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN; // 모드 미지정 = 테두리 없는 데스크톱 전체 화면
     m_window = SDL_CreateWindow(m_title.c_str(), static_cast<int>(reqW * scale), static_cast<int>(reqH * scale), flags);
     if (!m_window) {
-        CE_LOG_ERROR("SDL_CreateWindow 실패: %s", SDL_GetError());
+        CE_LOGE(Game, "SDL_CreateWindow 실패: %s", SDL_GetError());
         return false;
     }
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -93,7 +93,7 @@ bool GameApp::Init(int argc, char** argv)
     }
     if (startRecording) ToggleRecording();
     m_lastTicks = SDL_GetTicksNS();
-    CE_LOG_INFO("게임 초기화 완료 (씬 '%s', 백엔드 %s)", m_world.name.c_str(), m_gpu.BackendName());
+    CE_LOGI(Game, "게임 초기화 완료 (씬 '%s', 백엔드 %s)", m_world.name.c_str(), m_gpu.BackendName());
     return true;
 }
 
@@ -211,7 +211,7 @@ SDL_AppResult GameApp::Tick()
         w = m_captureW;
         h = m_captureH;
     } else if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, m_window, &swapchain, &w, &h)) {
-        CE_LOG_ERROR("스왑체인 획득 실패: %s", SDL_GetError());
+        CE_LOGE(Render, "스왑체인 획득 실패: %s", SDL_GetError());
         SDL_CancelGPUCommandBuffer(cmd);
         return SDL_APP_FAILURE;
     }
@@ -258,7 +258,7 @@ SDL_AppResult GameApp::Tick()
 
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
-        CE_LOG_INFO("%llu 프레임 완료, 종료 (%ux%u)", static_cast<unsigned long long>(m_frameCount), w, h);
+        CE_LOGI(Game, "%llu 프레임 완료, 종료 (%ux%u)", static_cast<unsigned long long>(m_frameCount), w, h);
         return SDL_APP_SUCCESS;
     }
     if (minimized) {
@@ -276,7 +276,7 @@ void GameApp::Shutdown()
     m_recorder.Stop();
     Steam::Shutdown();
     if (m_world.IsPlaying()) m_world.EndPlay();
-    CE_LOG_INFO("종료 시 카메라 위치 (%.2f, %.2f, %.2f)", static_cast<double>(m_camera.pos[0]),
+    CE_LOGI(Game, "종료 시 카메라 위치 (%.2f, %.2f, %.2f)", static_cast<double>(m_camera.pos[0]),
                 static_cast<double>(m_camera.pos[1]), static_cast<double>(m_camera.pos[2]));
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());

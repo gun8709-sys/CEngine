@@ -34,14 +34,14 @@ bool Font::Load(const std::string& path)
     size_t size = 0;
     void* data = SDL_LoadFile(path.c_str(), &size);
     if (!data) {
-        CE_LOG_ERROR("글꼴 읽기 실패 %s: %s", path.c_str(), SDL_GetError());
+        CE_LOGE(UI, "글꼴 읽기 실패 %s: %s", path.c_str(), SDL_GetError());
         return false;
     }
     m_data.assign(static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
     SDL_free(data);
     const int offset = stbtt_GetFontOffsetForIndex(m_data.data(), 0);
     if (offset < 0 || !stbtt_InitFont(&m_impl->info, m_data.data(), offset)) {
-        CE_LOG_ERROR("글꼴 형식 오류: %s", path.c_str());
+        CE_LOGE(UI, "글꼴 형식 오류: %s", path.c_str());
         m_data.clear();
         return false;
     }
@@ -128,7 +128,7 @@ const Font::Glyph* Font::GetGlyph(uint32_t cp, int px)
         };
         int ox = 0, oy = 0;
         if (!place(ox, oy)) {
-            CE_LOG_INFO("글꼴 아틀라스가 가득 차 다시 채웁니다 (글리프 %zu개)", m_glyphs.size());
+            CE_LOGI(UI, "글꼴 아틀라스가 가득 차 다시 채웁니다 (글리프 %zu개)", m_glyphs.size());
             ResetAtlas();
             if (!place(ox, oy)) return nullptr;
         }

@@ -97,12 +97,12 @@ bool GlobalHotkeys::Bind(const std::string& keys, std::function<void()> callback
 {
 #ifdef _WIN32
     if (m->running || m->thread.joinable()) { // 단축키 스레드가 bindings 를 읽는 중이라 실행 중엔 추가할 수 없다
-        CE_LOG_ERROR("전역 단축키: Start() 이후에는 바인딩을 추가할 수 없습니다 ('%s')", keys.c_str());
+        CE_LOGE(Input, "전역 단축키: Start() 이후에는 바인딩을 추가할 수 없습니다 ('%s')", keys.c_str());
         return false;
     }
     Binding b;
     if (!ParseKeys(keys, b.mods, b.vk)) {
-        CE_LOG_ERROR("전역 단축키를 해석하지 못했습니다: '%s'", keys.c_str());
+        CE_LOGE(Input, "전역 단축키를 해석하지 못했습니다: '%s'", keys.c_str());
         return false;
     }
     b.text = keys;
@@ -137,9 +137,9 @@ bool GlobalHotkeys::Start()
             b.registered = RegisterHotKey(nullptr, static_cast<int>(i + 1), b.mods | MOD_NOREPEAT, b.vk) != FALSE;
             if (b.registered) {
                 ++count;
-                CE_LOG_INFO("전역 단축키 등록: %s — %s", b.text.c_str(), b.description.c_str());
+                CE_LOGI(Input, "전역 단축키 등록: %s — %s", b.text.c_str(), b.description.c_str());
             } else {
-                CE_LOG_WARN("전역 단축키 등록 실패 (다른 프로그램이 사용 중?): %s — %s", b.text.c_str(), b.description.c_str());
+                CE_LOGW(Input, "전역 단축키 등록 실패 (다른 프로그램이 사용 중?): %s — %s", b.text.c_str(), b.description.c_str());
             }
         }
         m->registeredCount = count;
@@ -192,7 +192,7 @@ void GlobalHotkeys::Poll()
     }
     for (int i : fired)
         if (i >= 0 && i < static_cast<int>(m->bindings.size()) && m->bindings[static_cast<size_t>(i)].callback) {
-            CE_LOG_INFO("전역 단축키: %s", m->bindings[static_cast<size_t>(i)].text.c_str());
+            CE_LOGI(Input, "전역 단축키: %s", m->bindings[static_cast<size_t>(i)].text.c_str());
             m->bindings[static_cast<size_t>(i)].callback();
         }
 }

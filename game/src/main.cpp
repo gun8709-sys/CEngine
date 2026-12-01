@@ -18,6 +18,7 @@
 #include <windows.h>
 #include <cwchar>
 #endif
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 
 using namespace ce::game;
@@ -75,33 +76,6 @@ void StopQuitWatch()
     CloseQuitHandles();
 }
 #endif
-// 창 모드(WIN32) 실행 파일이라 콘솔이 없으므로 실행 파일 옆 로그 파일에도 남긴다
-SDL_IOStream*         g_logFile = nullptr;
-SDL_LogOutputFunction g_defaultLog = nullptr;
-void*                 g_defaultLogData = nullptr;
-
-void SDLCALL FileLog(void*, int category, SDL_LogPriority priority, const char* message)
-{
-    if (g_defaultLog) g_defaultLog(g_defaultLogData, category, priority, message);
-    if (g_logFile) SDL_IOprintf(g_logFile, "%s\n", message);
-}
-
-void OpenLogFile(const char* name)
-{
-    const char* base = SDL_GetBasePath();
-    if (!base) return;
-    g_logFile = SDL_IOFromFile((std::string(base) + name).c_str(), "w");
-    SDL_GetLogOutputFunction(&g_defaultLog, &g_defaultLogData);
-    SDL_SetLogOutputFunction(FileLog, nullptr);
-}
-
-void CloseLogFile()
-{
-    if (!g_logFile) return;
-    SDL_SetLogOutputFunction(g_defaultLog, g_defaultLogData);
-    SDL_CloseIO(g_logFile);
-    g_logFile = nullptr;
-}
 } // namespace
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
@@ -111,8 +85,14 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
         if (SDL_strcmp(argv[i], "--pip") == 0) pip = true;
         else if (SDL_strcmp(argv[i], "--tray") == 0) tray = true;
 
-    ce::InitLog(false);
-    OpenLogFile(tray ? "tray.log" : pip ? "pip.log" : "game.log");
+    // 창 모드(WIN32) 실행 파일이라 콘솔이 없으므로 실행 파일 옆 <모드>.log 에 남긴다 (이전 실행은 Saved/Logs)
+    const char* appName = tray ? "tray" : pip ? "pip" : "game";
+    ce::LogOptions lo;
+    lo.appName = appName;
+    ce::ParseLogArgs(argc, argv, lo);
+    ce::InitLog(lo);
+    ce::Crash::Install(appName);
+    ce::Crash::SetContext("mode", appName);
 #ifdef _WIN32
     IApp* app = tray ? static_cast<IApp*>(new TrayApp())
               : pip  ? static_cast<IApp*>(new PipApp())
@@ -123,6 +103,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 #endif
     *appstate = app;
     if (!app->Init(argc, argv)) return SDL_APP_FAILURE;
+    // 크래시 보고 시험: --crash-test <access|divzero|abort|terminate|purecall|stack|invalidparam|throw>
+    for (int i = 1; i + 1 < argc; ++i)
+        if (SDL_strcmp(argv[i], "--crash-test") == 0 && !ce::Crash::TriggerTestCrash(argv[i + 1]))
+            CE_LOGW(Game, "모르는 --crash-test 종류: %s", argv[i + 1]);
 #ifdef _WIN32
     StartQuitWatch();
 #endif
@@ -133,7 +117,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 {
 #ifdef _WIN32
     if (g_quitEvent && event->type == g_quitEvent) {
-        CE_LOG_INFO("에디터의 종료 요청을 받아 정상 종료합니다");
+        CE_LOGI(Game, "에디터의 종료 요청을 받아 정상 종료합니다");
         return SDL_APP_SUCCESS;
     }
 #endif
@@ -155,5 +139,6 @@ void SDL_AppQuit(void* appstate, SDL_AppResult)
         app->Shutdown();
         delete app;
     }
-    CloseLogFile();
+    ce::Crash::Uninstall();
+    ce::ShutdownLog();
 }

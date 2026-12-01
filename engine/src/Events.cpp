@@ -88,7 +88,7 @@ void EventBus::Emit(const GameEvent& e)
 {
     if (e.name.empty()) return;
     if (m_depth >= 16) {
-        CE_LOG_WARN("[이벤트] '%s' 연쇄가 너무 깊어 멈춤 (이벤트끼리 서로 부르는지 확인)", e.name.c_str());
+        CE_LOGW(Event, "'%s' 연쇄가 너무 깊어 멈춤 (이벤트끼리 서로 부르는지 확인)", e.name.c_str());
         return;
     }
     m_recent.push_back({ m_time, e.name, e.sender ? e.sender->name : "", e.other ? e.other->name : "" });
@@ -259,7 +259,7 @@ void EventResponse::Execute(const GameEvent& e)
     if (!w) return;
     GameObject* t = ResolveTarget(e);
     if (!t && action != EventAction::EmitEvent && action != EventAction::Log) {
-        CE_LOG_WARN("[이벤트] '%s' 대상 '%s' 를 찾지 못함 (%s)", e.name.c_str(), target.c_str(), Owner()->name.c_str());
+        CE_LOGW(Event, "'%s' 대상 '%s' 를 찾지 못함 (%s)", e.name.c_str(), target.c_str(), Owner()->name.c_str());
         return;
     }
     switch (action) {
@@ -309,7 +309,7 @@ void EventResponse::Execute(const GameEvent& e)
             if (c->IsA<Joint2D>()) static_cast<Joint2D*>(c.get())->SetMotorSpeed(number);
         break;
     case EventAction::EmitEvent: w->Events().Emit(text, Owner(), e.other, e.value); break;
-    case EventAction::Log: CE_LOG_INFO("[이벤트] %s: %s", e.name.c_str(), text.c_str()); break;
+    case EventAction::Log: CE_LOGI(Event, "%s: %s", e.name.c_str(), text.c_str()); break;
     }
 }
 

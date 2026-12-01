@@ -4,6 +4,7 @@
 #include "TextureImporter.h"
 #include "Panels.h"
 #include "ce/Ensemble.h"
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 
 #include "imgui.h"
@@ -76,7 +77,7 @@ void ImportWav(const std::string& src)
             dst = dir + "/" + fileName;
         }
         if (!SDL_CopyFile(src.c_str(), dst.c_str())) {
-            CE_LOG_ERROR("사운드 복사 실패: %s (%s)", src.c_str(), SDL_GetError());
+            CE_LOGE(Import, "사운드 복사 실패: %s (%s)", src.c_str(), SDL_GetError());
             return;
         }
     }
@@ -85,7 +86,7 @@ void ImportWav(const std::string& src)
     snd->source = fileName;
     AssetManager::Save(*snd);
     snd->decoded = false;
-    CE_LOG_INFO("사운드 가져옴: %s", snd->name.c_str());
+    CE_LOGI(Import, "사운드 가져옴: %s", snd->name.c_str());
 }
 
 void ShowImportDialog(SDL_Window* parent)
@@ -157,7 +158,7 @@ void DrawFbxImportModal(EditorContext&)
             } catch (const std::exception& e) { // 메모리 부족 등 — 에디터가 죽지 않게 실패로 보고
                 r.ok = false;
                 r.error = std::string("예외: ") + e.what();
-                CE_LOG_ERROR("FBX 가져오기 예외: %s (%s)", f.c_str(), e.what());
+                CE_LOGE(Import, "FBX 가져오기 예외: %s (%s)", f.c_str(), e.what());
             }
             g_b.lastReport.push_back("■ " + FileName(f) + (r.ok ? "" : " — 실패: " + r.error));
             for (const std::string& m : r.messages) g_b.lastReport.push_back("   " + m);
@@ -193,6 +194,8 @@ void DrawReport()
 void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool showModal)
 {
     (void)ctx;
+    Crash::Breadcrumb("Editor", "가져오기 파일 " + std::to_string(files.size()) + "개");
+    CE_LOGD(Import, "가져오기 요청 %zu개 (대화상자 %s)", files.size(), showModal ? "있음" : "없음");
     // MCP(대화상자 없음)는 자기 목록만 처리: 사용자가 열어 둔 FBX 대화상자의 대기열을 건드리지 않는다
     std::vector<std::string> direct;
     std::vector<std::string>& fbxTarget = showModal ? g_b.fbxQueue : direct;
@@ -201,7 +204,7 @@ void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool
         if (ext == ".fbx") fbxTarget.push_back(f);
         else if (ext == ".wav") ImportWav(f);
         else if (IsImageFile(f)) ImportTexture(f, g_b.folder);
-        else CE_LOG_WARN("가져올 수 없는 파일: %s", f.c_str());
+        else CE_LOGW(Import, "가져올 수 없는 파일: %s", f.c_str());
     }
     if (showModal) {
         if (!g_b.fbxQueue.empty()) g_b.openFbxModal = true;
@@ -210,7 +213,7 @@ void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool
             try {
                 ImportFbx(f, g_b.fbxOptions);
             } catch (const std::exception& e) {
-                CE_LOG_ERROR("FBX 가져오기 예외: %s (%s)", f.c_str(), e.what());
+                CE_LOGE(Import, "FBX 가져오기 예외: %s (%s)", f.c_str(), e.what());
             }
         }
     }
@@ -362,7 +365,7 @@ void DrawContentBrowserPanel(bool* open, EditorContext& ctx, SDL_Window* window)
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         const bool enter = ImGui::InputText("##rn", &g_b.renameBuf, ImGuiInputTextFlags_EnterReturnsTrue);
         if (enter || ImGui::Button("확인")) {
-            if (!AssetManager::Rename(g_b.renaming, g_b.renameBuf)) CE_LOG_WARN("이름 바꾸기 실패 (같은 이름이 있거나 잘못된 이름)");
+            if (!AssetManager::Rename(g_b.renaming, g_b.renameBuf)) CE_LOGW(Editor, "이름 바꾸기 실패 (같은 이름이 있거나 잘못된 이름)");
             g_b.renaming.clear();
             ImGui::CloseCurrentPopup();
         }

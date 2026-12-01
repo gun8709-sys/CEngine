@@ -131,7 +131,7 @@ void Packager::SetStatus(const std::string& s, float progress)
         m_status = s;
     }
     m_progress = progress;
-    CE_LOG_INFO("[패키징] %s", s.c_str());
+    CE_LOGI(Package, "%s", s.c_str());
 }
 
 bool Packager::RunProcess(const std::vector<std::string>& args, int& exitCode)
@@ -146,7 +146,7 @@ bool Packager::RunProcess(const std::vector<std::string>& args, int& exitCode)
     SDL_Process* p = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     if (!p) {
-        CE_LOG_ERROR("[패키징] 실행 실패 %s: %s", args[0].c_str(), SDL_GetError());
+        CE_LOGE(Package, "실행 실패 %s: %s", args[0].c_str(), SDL_GetError());
         return false;
     }
     // 출력은 종료까지 모두 읽는다 (파이프가 차서 자식이 멈추지 않도록). 오류 줄만 로그에
@@ -163,7 +163,7 @@ bool Packager::RunProcess(const std::vector<std::string>& args, int& exitCode)
             std::string line = all.substr(start, end - start);
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.find("error") != std::string::npos || line.find("오류") != std::string::npos || line.find("[패키지]") != std::string::npos)
-                CE_LOG_WARN("  %s", line.c_str());
+                CE_LOGW(Package, "  %s", line.c_str());
             start = end + 1;
         }
     }
@@ -255,6 +255,14 @@ void Packager::RunWindows()
     }
     CopyTree(bin + "/shaders", out + "/shaders", {});
     CopyTree(bin + "/fonts", out + "/fonts", {}); // UI 기본 글꼴 (OFL)
+    // 심볼(.pdb)은 배포 폴더 밖 <출력>_Symbols 에 둔다 — 사용자가 보낸 크래시 보고서(minidump.dmp)를 열 때 심볼 경로로 지정
+    {
+        const std::string sym = out + "_Symbols";
+        RemoveTree(sym);
+        SDL_CreateDirectory(sym.c_str());
+        if (!SDL_CopyFile((bin + "/ce_game.pdb").c_str(), (sym + "/ce_game.pdb").c_str()))
+            CE_LOGW(Package, "ce_game.pdb 복사 실패 — 크래시 덤프를 심볼 없이 봐야 합니다 (%s)", SDL_GetError());
+    }
     // 4) 콘텐츠 (원본 소스 FBX·이미지 폴더는 제외)
     SetStatus("콘텐츠 복사...", 0.75f);
     const int files = CopyTree(src + "/content", out + "/content", { "source" });
@@ -277,7 +285,7 @@ void Packager::RunWindows()
                 }
             SetStatus("Steam 포함 (App " + std::to_string(m_steamAppId) + ")", 0.95f);
         } else {
-            CE_LOG_WARN("[패키지] Steam App ID 는 있지만 %s 가 없습니다 — Steam 없이 패키징 (Steamworks SDK 의 redistributable_bin/win64 에서 복사)", dll.c_str());
+            CE_LOGW(Package, "Steam App ID 는 있지만 %s 가 없습니다 — Steam 없이 패키징 (Steamworks SDK 의 redistributable_bin/win64 에서 복사)", dll.c_str());
         }
     }
     SetStatus("완료: " + out + " (콘텐츠 파일 " + std::to_string(files) + "개)", 1.0f);

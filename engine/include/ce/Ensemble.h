@@ -41,6 +41,7 @@ struct EnsembleTaskState
     bool           done = false; // 이번 재생에서 이미 끝남
     Audio::VoiceId voice = 0;
     uint32_t       effect = 0;
+    bool           stopOnEnd = false; // 끝날 때 voice·effect 를 멈춰야 하는가 (태스크 객체가 사라진 뒤에도 상태만으로 정리하려고 복사)
 };
 
 struct EnsembleContext
@@ -49,6 +50,10 @@ struct EnsembleContext
     GameObject* target = nullptr;  // 재생 대상 (EnsemblePlayer 소유 오브젝트)
     bool        preview = false;   // 에디터 미리보기 중
     float       time = 0.0f;       // 앙상블 시간
+    // states 키(태스크 주소)가 가리키는 애셋·구조 버전. 애셋이 다시 읽혀(실행 취소 등) 태스크가 새로 만들어지면
+    // 옛 키는 사라진 객체를 가리키므로 역참조하지 않고 상태 값만으로 정리한다 (EnsembleEndAll·EnsembleAdvance)
+    const void* stateAsset = nullptr;
+    uint32_t    stateRevision = 0;
     std::unordered_map<const EnsembleTask*, EnsembleTaskState> states;
     EnsembleTaskState& State(const EnsembleTask* t) { return states[t]; }
 };
@@ -152,6 +157,7 @@ class EnsembleAsset : public Asset
 {
     CE_CLASS(EnsembleAsset, Asset)
 public:
+    EnsembleAsset() { MarkTasksChanged(); }
     AssetType Type() const override { return AssetType::Ensemble; }
     void WriteData(std::string& jsonData, std::vector<uint8_t>& blob) const override;
     bool ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize) override;
@@ -161,6 +167,8 @@ public:
     float                      duration = 3.0f;
     bool                       loop = false;
     std::vector<EnsembleTrack> tracks;
+    uint32_t                   structureRevision = 0; // 태스크 객체를 새로 만들 때마다 증가 (ReadData·RestoreUndoState). 편집기가 태스크를 지우거나 바꾸면 MarkTasksChanged()
+    void                       MarkTasksChanged(); // 전역 증가 값으로 바꿔 다른 애셋과도 겹치지 않게
 
     // 이 트랙 종류에 넣을 수 있는 태스크 타입들 (리플렉션 등록 목록에서 자동 수집)
     static std::vector<const TypeInfo*> TaskTypesFor(EnsembleTrackKind kind);
@@ -168,7 +176,7 @@ public:
 
 // 앙상블 시간을 newTime 으로 진행 (지난 태스크 시작·끝 처리). 뒤로 가면 모두 끝내고 처음부터. 플레이어·에디터 미리보기 공용
 void EnsembleAdvance(const EnsembleAsset& asset, EnsembleContext& ctx, float newTime);
-// 실행 중인 태스크를 모두 끝내고 상태를 비운다
+// 실행 중인 태스크를 모두 끝내고 상태를 비운다. 애셋에 없는(사라진) 태스크의 상태도 소리·이펙트를 멈춰 정리한다
 void EnsembleEndAll(const EnsembleAsset* asset, EnsembleContext& ctx);
 
 // 앙상블을 소유 오브젝트에서 재생 (UE Level Sequence Player / Unity PlayableDirector 대응)

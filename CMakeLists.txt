@@ -8,6 +8,13 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # 모든 실행 파일을 한 폴더(build/bin/<구성>)에 모은다 — 에디터가 옆의 ce_game.exe 를 찾아 Standalone/PIP/트레이로 띄운다
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# Release 도 .pdb 를 만든다 — 크래시 보고서(CrashReporter)의 콜스택에 함수·파일:줄이 나오고 미니덤프를 디버깅할 수 있게.
+# 최적화는 그대로 두고(/OPT:REF·ICF 유지) 심볼만 추가한다. .pdb 는 패키지에 넣지 않는다
+if(MSVC)
+    add_compile_options($<$<CONFIG:Release>:/Zi>)
+    add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif()
+
 include(FetchContent)
 
 # --- SDL3 (창, 입력, 오디오, SDL_GPU) ---

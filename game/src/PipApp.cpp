@@ -391,7 +391,7 @@ void PipApp::MoveCenterTo(int screenX, int screenY)
     m_pendingW = w;
     m_pendingH = h;
     m_hasPendingPos = true;
-    CE_LOG_INFO("PIP 이동: 중심 (%d,%d) → 창 (%ld,%ld) %ux%u", screenX, screenY, p.x, p.y, w, h);
+    CE_LOGI(Platform, "PIP 이동: 중심 (%d,%d) → 창 (%ld,%ld) %ux%u", screenX, screenY, p.x, p.y, w, h);
 #else
     (void)screenX; (void)screenY;
 #endif
@@ -427,13 +427,13 @@ bool PipApp::Init(int argc, char** argv)
     }
 
 #ifndef _WIN32
-    CE_LOG_ERROR("PIP 모드는 아직 Windows 전용입니다");
+    CE_LOGE(Platform, "PIP 모드는 아직 Windows 전용입니다");
     return false;
 #else
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"); // 창을 활성화하는 첫 클릭도 받는다 (가장자리 끌기)
     SDL_SetAppMetadata("CustomEngine PIP", "0.1", "dev.customengine.pip");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
+        CE_LOGE(Platform, "SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
 
@@ -453,12 +453,12 @@ bool PipApp::Init(int argc, char** argv)
     m_window = SDL_CreateWindow("CustomEngine PIP", initialW, initialH,
                                 SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!m_window) {
-        CE_LOG_ERROR("SDL_CreateWindow 실패: %s", SDL_GetError());
+        CE_LOGE(Platform, "SDL_CreateWindow 실패: %s", SDL_GetError());
         return false;
     }
     m_hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(m_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
     if (!m_hwnd) {
-        CE_LOG_ERROR("HWND 를 얻지 못했습니다");
+        CE_LOGE(Platform, "HWND 를 얻지 못했습니다");
         return false;
     }
     HWND hwnd = static_cast<HWND>(m_hwnd);
@@ -485,7 +485,7 @@ bool PipApp::Init(int argc, char** argv)
         // 지정 지점 중심 (Win32 물리 px 로 직접 배치)
         const POINT p = PlaceCentered(m_spawnCenter[0], m_spawnCenter[1], pw, ph);
         SetWindowPos(hwnd, nullptr, p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        CE_LOG_INFO("PIP 생성: 중심 (%d,%d) → 창 (%ld,%ld) %dx%d", m_spawnCenter[0], m_spawnCenter[1], p.x, p.y, pw, ph);
+        CE_LOGI(Platform, "PIP 생성: 중심 (%d,%d) → 창 (%ld,%ld) %dx%d", m_spawnCenter[0], m_spawnCenter[1], p.x, p.y, pw, ph);
     } else {
         SDL_SetWindowPosition(m_window, usable.x + usable.w - pw - margin, usable.y + usable.h - ph - margin);
     }
@@ -526,7 +526,7 @@ bool PipApp::Init(int argc, char** argv)
     }
     if (startRecording) ToggleRecording();
     m_startTicks = m_lastTicks = SDL_GetTicksNS();
-    CE_LOG_INFO("PIP 초기화 완료 (백엔드 %s, %ux%u px)", m_gpu.BackendName(), m_width, m_height);
+    CE_LOGI(Platform, "PIP 초기화 완료 (백엔드 %s, %ux%u px)", m_gpu.BackendName(), m_width, m_height);
     return true;
 #endif
 }
@@ -561,7 +561,7 @@ bool PipApp::CreateTargets(uint32_t width, uint32_t height)
     tb.size = rw * rh * 4;
     m_readback = SDL_CreateGPUTransferBuffer(m_gpu.Device(), &tb);
     if (!m_color || !m_depth || !m_readback) {
-        CE_LOG_ERROR("PIP 렌더 타깃 생성 실패: %s", SDL_GetError());
+        CE_LOGE(Platform, "PIP 렌더 타깃 생성 실패: %s", SDL_GetError());
         return false;
     }
 
@@ -583,7 +583,7 @@ bool PipApp::CreateTargets(uint32_t width, uint32_t height)
     HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!dib) {
         DeleteDC(mem);
-        CE_LOG_ERROR("DIB 생성 실패");
+        CE_LOGE(Platform, "DIB 생성 실패");
         return false;
     }
     m_oldBitmap = SelectObject(mem, dib);
@@ -631,7 +631,7 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         // Alt+F4 등 창 관리자의 닫기 요청 → 닫기(X) 버튼과 같은 경로 (트레이 모드면 PIP 만 닫고 트레이 상주)
         if (m_window && e.window.windowID == SDL_GetWindowID(m_window)) {
-            CE_LOG_INFO("PIP 닫기 요청 (Alt+F4 등)");
+            CE_LOGI(Platform, "PIP 닫기 요청 (Alt+F4 등)");
             return SDL_APP_SUCCESS;
         }
         break;
@@ -646,7 +646,7 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
                     BuildFrame();
                     LayoutButtons();
                 }
-                CE_LOG_INFO("PIP 배율 변경: %.2f", s);
+                CE_LOGI(Platform, "PIP 배율 변경: %.2f", s);
             }
         }
         break;
@@ -714,10 +714,10 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
             SDL_CaptureMouse(false);
             if (under == pressed) {
                 if (pressed == kButtonClose) {
-                    CE_LOG_INFO("PIP 닫기 버튼");
+                    CE_LOGI(Platform, "PIP 닫기 버튼");
                     return SDL_APP_SUCCESS; // Esc 와 같은 경로 (트레이 모드면 PIP 만 닫힘)
                 }
-                CE_LOG_INFO("PIP 최소화 버튼");
+                CE_LOGI(Platform, "PIP 최소화 버튼");
                 Minimize();
             }
             break;
@@ -909,7 +909,7 @@ bool PipApp::Present(const uint8_t* rgba)
     HDC screen = GetDC(nullptr);
     const BOOL ok = UpdateLayeredWindow(hwnd, screen, &dst, &size, static_cast<HDC>(m_memDC), &src, 0, &blend, ULW_ALPHA);
     ReleaseDC(nullptr, screen);
-    if (!ok) CE_LOG_ERROR("UpdateLayeredWindow 실패 (%lu)", GetLastError());
+    if (!ok) CE_LOGE(Platform, "UpdateLayeredWindow 실패 (%lu)", GetLastError());
     return ok != FALSE;
 #else
     (void)rgba;
@@ -1009,7 +1009,7 @@ SDL_AppResult PipApp::Tick()
 
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
-        CE_LOG_INFO("%llu 프레임 완료, 종료 (%ux%u px)", static_cast<unsigned long long>(m_frameCount), m_width, m_height);
+        CE_LOGI(Platform, "%llu 프레임 완료, 종료 (%ux%u px)", static_cast<unsigned long long>(m_frameCount), m_width, m_height);
         return SDL_APP_SUCCESS;
     }
 

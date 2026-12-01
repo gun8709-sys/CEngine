@@ -65,7 +65,7 @@ void Initialize()
         g_contentDir = CE_CONTENT_DIR;
         if (!LoadFrom(g_settingsPath)) g_settings = ProjectSettings{};
     }
-    CE_LOG_INFO("프로젝트 '%s' %s (콘텐츠 %s)", g_settings.gameName.c_str(), g_packaged ? "패키지 실행" : "개발 실행", g_contentDir.c_str());
+    CE_LOGI(Core, "프로젝트 '%s' %s (콘텐츠 %s)", g_settings.gameName.c_str(), g_packaged ? "패키지 실행" : "개발 실행", g_contentDir.c_str());
 }
 
 ProjectSettings&   Settings() { return g_settings; }

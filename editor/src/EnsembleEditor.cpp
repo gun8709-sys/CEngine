@@ -268,7 +268,7 @@ void DrawTimeline(EditorContext& ctx)
                 g_e.selTask = static_cast<int>(tr.tasks.size()) - 1;
                 g_e.dirty = true;
             } else {
-                CE_LOG_WARN("이 트랙(%s)에는 그 애셋을 놓을 수 없습니다", EnsembleTrackKindName(tr.kind));
+                CE_LOGW(Editor, "이 트랙(%s)에는 그 애셋을 놓을 수 없습니다", EnsembleTrackKindName(tr.kind));
             }
         }
 
@@ -377,6 +377,7 @@ void DrawTimeline(EditorContext& ctx)
             if (ImGui::MenuItem("삭제")) {
                 StopPreview(ctx);
                 tasks.erase(tasks.begin() + g_e.taskMenuTask);
+                a.MarkTasksChanged(); // 지운 태스크 주소를 새 태스크가 재사용해도 재생 상태가 섞이지 않게
                 g_e.selTrack = g_e.selTask = -1;
                 g_e.dirty = true;
             }
@@ -399,6 +400,7 @@ void DrawTimeline(EditorContext& ctx)
     if (deleteTrack >= 0) {
         StopPreview(ctx);
         a.tracks.erase(a.tracks.begin() + deleteTrack);
+        a.MarkTasksChanged();
         g_e.selTrack = g_e.selTask = -1;
         g_e.dirty = true;
     }

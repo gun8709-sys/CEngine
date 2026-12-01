@@ -1,4 +1,5 @@
 #include "ce/Asset.h"
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 #include "JsonUtil.h"
 
@@ -238,7 +239,7 @@ bool MeshAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_
     // 범위 검증: 렌더러·스키닝이 그대로 인덱싱하므로 하나라도 벗어나면 애셋을 거부한다
     for (const uint32_t idx : indices)
         if (idx >= vertices.size()) {
-            CE_LOG_WARN("메시 '%s': 인덱스 %u 가 정점 수 %zu 를 넘음", name.c_str(), idx, vertices.size());
+            CE_LOGW(Asset, "메시 '%s': 인덱스 %u 가 정점 수 %zu 를 넘음", name.c_str(), idx, vertices.size());
             return false;
         }
     auto rangesOk = [&](const std::vector<SubMesh>& subs) {
@@ -247,19 +248,19 @@ bool MeshAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_
         return true;
     };
     if (!rangesOk(submeshes)) {
-        CE_LOG_WARN("메시 '%s': 서브메시 인덱스 범위가 인덱스 수 %zu 를 넘음", name.c_str(), indices.size());
+        CE_LOGW(Asset, "메시 '%s': 서브메시 인덱스 범위가 인덱스 수 %zu 를 넘음", name.c_str(), indices.size());
         return false;
     }
     for (const Lod& l : lods)
         if (!rangesOk(l.submeshes)) {
-            CE_LOG_WARN("메시 '%s': LOD 인덱스 범위가 인덱스 수 %zu 를 넘음", name.c_str(), indices.size());
+            CE_LOGW(Asset, "메시 '%s': LOD 인덱스 범위가 인덱스 수 %zu 를 넘음", name.c_str(), indices.size());
             return false;
         }
     if (!inverseBind.empty())
         for (const SkinnedVertex& v : vertices)
             for (int k = 0; k < 4; ++k)
                 if (v.weights[k] > 0.0f && v.bones[k] >= inverseBind.size()) {
-                    CE_LOG_WARN("메시 '%s': 정점 뼈 인덱스 %u 가 역바인드 행렬 수 %zu 를 넘음", name.c_str(), static_cast<unsigned>(v.bones[k]),
+                    CE_LOGW(Asset, "메시 '%s': 정점 뼈 인덱스 %u 가 역바인드 행렬 수 %zu 를 넘음", name.c_str(), static_cast<unsigned>(v.bones[k]),
                                 inverseBind.size());
                     return false;
                 }
@@ -320,7 +321,7 @@ bool SkeletonAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t
     for (size_t i = 0; i < bones.size(); ++i) {
         const int p = bones[i].parent;
         if (p < -1 || p >= static_cast<int>(i)) {
-            CE_LOG_WARN("스켈레톤 '%s': 뼈 %zu 의 부모 인덱스 %d 가 잘못됨", name.c_str(), i, p);
+            CE_LOGW(Asset, "스켈레톤 '%s': 뼈 %zu 의 부모 인덱스 %d 가 잘못됨", name.c_str(), i, p);
             return false;
         }
     }
@@ -479,7 +480,7 @@ void ScanDir(const std::string& dir, const std::string& rel)
         const std::string full = dir + "/" + f;
         json h;
         if (!ReadAssetHeader(full, h)) {
-            CE_LOG_WARN("애셋 헤더를 읽지 못함: %s", full.c_str());
+            CE_LOGW(Asset, "애셋 헤더를 읽지 못함: %s", full.c_str());
             continue;
         }
         AssetManager::Entry e;
@@ -558,10 +559,13 @@ std::shared_ptr<Asset> AssetManager::Load(const std::string& guid)
         g_failed.erase(it);
     }
     auto fail = [&](const char* what) -> std::shared_ptr<Asset> {
-        CE_LOG_ERROR("%s: %s", what, e->path.c_str());
+        CE_LOGE(Asset, "%s: %s", what, e->path.c_str());
         g_failed[guid] = mtime;
         return nullptr;
     };
+    const Uint64 loadStart = SDL_GetTicksNS();
+    CE_LOGD(Asset, "로드 시작: %s (%s)", e->name.c_str(), guid.c_str());
+    Crash::Breadcrumb("Asset", "load " + e->name);
     json header;
     std::vector<uint8_t> blob;
     if (!ReadAssetFile(e->path, header, blob)) return fail("애셋 읽기 실패");
@@ -579,11 +583,12 @@ std::shared_ptr<Asset> AssetManager::Load(const std::string& guid)
         const std::string data = dataJson.is_null() ? "{}" : dataJson.dump(-1, ' ', false, json::error_handler_t::replace);
         if (!a->ReadData(data, blob.data(), blob.size())) return fail("애셋 데이터 해석 실패");
     } catch (const std::exception& ex) {
-        CE_LOG_ERROR("애셋 데이터 예외 (%s)", ex.what());
+        CE_LOGE(Asset, "애셋 데이터 예외 (%s)", ex.what());
         return fail("애셋 데이터 해석 실패");
     }
     if (auto* s = a->Cast<SoundAsset>(); s && g_soundDecoder) g_soundDecoder(*s);
     g_cache[guid] = a;
+    CE_LOGD(Asset, "로드 완료: %s [%s] %.1fms", e->name.c_str(), a->GetType().name, static_cast<double>(SDL_GetTicksNS() - loadStart) * 1e-6);
     return a;
 }
 
@@ -608,7 +613,7 @@ bool AssetManager::Save(Asset& a)
         ok = detail::WriteFileAtomic(a.path, { { kMagic, 8 }, { &len, 4 }, { h.data(), h.size() }, { blob.data(), blob.size() } });
     }
     if (!ok) {
-        CE_LOG_ERROR("애셋 저장 실패: %s", a.path.c_str());
+        CE_LOGE(Asset, "애셋 저장 실패: %s", a.path.c_str());
         return false;
     }
     g_failed.erase(a.guid);
@@ -651,7 +656,7 @@ bool AssetManager::Delete(const std::string& guid)
     g_cache.erase(guid);
     const bool ok = SDL_RemovePath(path.c_str());
     Rescan();
-    if (ok) CE_LOG_INFO("애셋 삭제: %s", path.c_str());
+    if (ok) CE_LOGI(Asset, "애셋 삭제: %s", path.c_str());
     return ok;
 }
 
@@ -937,11 +942,11 @@ bool AssetManager::LoadManifest(const std::string& path)
             g_entries.push_back(std::move(e));
         }
     } catch (const nlohmann::json::exception& ex) {
-        CE_LOG_ERROR("애셋 매니페스트 형식 오류 %s: %s", path.c_str(), ex.what());
+        CE_LOGE(Asset, "애셋 매니페스트 형식 오류 %s: %s", path.c_str(), ex.what());
         g_entries.clear();
         return false;
     }
-    CE_LOG_INFO("애셋 매니페스트: %zu개", g_entries.size());
+    CE_LOGI(Asset, "애셋 매니페스트: %zu개", g_entries.size());
     return true;
 }
 

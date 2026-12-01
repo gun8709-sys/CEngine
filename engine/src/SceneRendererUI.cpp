@@ -95,7 +95,7 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
     if (ui.nodes.empty()) return;
     if (!ui.fontTried) {
         ui.fontTried = true;
-        if (!ui.font.LoadDefault()) CE_LOG_WARN("UI 기본 글꼴을 찾지 못해 글자를 그리지 않습니다 (fonts/NotoSansKR-Regular.otf)");
+        if (!ui.font.LoadDefault()) CE_LOGW(UI, "UI 기본 글꼴을 찾지 못해 글자를 그리지 않습니다 (fonts/NotoSansKR-Regular.otf)");
     }
     ui.screen[0] = static_cast<float>(width);
     ui.screen[1] = static_cast<float>(height);

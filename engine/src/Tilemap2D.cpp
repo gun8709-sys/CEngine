@@ -110,7 +110,7 @@ int Tilemap::FillRect(int x0, int y0, int x1, int y1, int tile)
     constexpr int64_t kMaxCells = int64_t{ 4 } * 1024 * 1024;
     const int64_t w = static_cast<int64_t>(x1) - x0 + 1, h = static_cast<int64_t>(y1) - y0 + 1;
     if (w * h > kMaxCells) {
-        CE_LOG_WARN("[타일맵] 채우기 범위가 너무 큼 (%lld x %lld칸, 최대 %lld칸)", static_cast<long long>(w), static_cast<long long>(h),
+        CE_LOGW(Scene, "채우기 범위가 너무 큼 (%lld x %lld칸, 최대 %lld칸)", static_cast<long long>(w), static_cast<long long>(h),
                     static_cast<long long>(kMaxCells));
         return 0;
     }

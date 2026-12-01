@@ -36,7 +36,8 @@ args = ["--port", "8765"]
 
 | 분류 | 도구 |
 |---|---|
-| 상태·조회 | `editor_get_state`, `list_types`(컴포넌트·태스크·애셋 속성 스키마), `scene_list_objects`, `object_get`, `log_get` |
+| 상태·조회 | `editor_get_state`, `list_types`(컴포넌트·태스크·애셋 속성 스키마), `scene_list_objects`, `object_get`, `log_get`(category·level·filter·detailed) |
+| 로그·크래시 | `log_categories`, `log_set_level`(예: `Physics=verbose`), `crash_list`, `crash_get`, `crash_mark_seen`, `debug_crash`(confirm=true, 에디터 종료) — [LOGGING.md](LOGGING.md) |
 | 오브젝트 | `object_create`, `object_delete`, `object_duplicate`, `object_set_properties`, `object_reparent`, `object_select` |
 | 컴포넌트 | `component_add`, `component_remove`, `component_set_properties` |
 | 씬 | `scene_save`, `scene_open`, `scene_new` |

@@ -1,5 +1,6 @@
 #include "TextureImporter.h"
 #include "ce/Asset.h"
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 
 #include <SDL3/SDL.h>
@@ -40,17 +41,19 @@ bool IsImageFile(const std::string& path)
 
 std::shared_ptr<TextureAsset> ImportTexture(const std::string& imagePath, const std::string& relDir, int srgb, const std::string& nameOverride)
 {
+    Crash::Breadcrumb("Import", "텍스처 " + imagePath);
+    CE_LOGD(Import, "텍스처 가져오기 시작: %s (sRGB 인자 %d)", imagePath.c_str(), srgb);
     size_t size = 0;
     void* file = SDL_LoadFile(imagePath.c_str(), &size); // UTF-8 경로 처리를 위해 SDL 로 읽고 메모리에서 디코딩
     if (!file) {
-        CE_LOG_WARN("이미지 읽기 실패: %s", imagePath.c_str());
+        CE_LOGW(Import, "이미지 읽기 실패: %s", imagePath.c_str());
         return nullptr;
     }
     int w = 0, h = 0, comp = 0;
     stbi_uc* px = stbi_load_from_memory(static_cast<const stbi_uc*>(file), static_cast<int>(size), &w, &h, &comp, 4);
     SDL_free(file);
     if (!px) {
-        CE_LOG_WARN("이미지 디코딩 실패 %s: %s", imagePath.c_str(), stbi_failure_reason());
+        CE_LOGW(Import, "이미지 디코딩 실패 %s: %s", imagePath.c_str(), stbi_failure_reason());
         return nullptr;
     }
     auto tex = std::make_shared<TextureAsset>();
@@ -84,7 +87,7 @@ std::shared_ptr<TextureAsset> ImportTexture(const std::string& imagePath, const 
     if (tex->guid.empty()) tex->guid = AssetManager::NewGuid();
     AssetManager::Unload(tex->guid);
     if (!AssetManager::Save(*tex)) return nullptr;
-    CE_LOG_INFO("텍스처 가져옴: %s (%dx%d, %s)", name.c_str(), w, h, tex->srgb ? "색" : "데이터");
+    CE_LOGI(Import, "텍스처 가져옴: %s (%dx%d, %s)", name.c_str(), w, h, tex->srgb ? "색" : "데이터");
     return tex;
 }
 

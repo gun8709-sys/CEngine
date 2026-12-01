@@ -179,6 +179,7 @@ public:
     // 패널이 그린 버튼·항목의 화면 사각형 (x, y, w, h — 데스크톱 픽셀). MCP editor_ui_rect 로 마우스 자동 조작·시연 녹화에 쓴다
     std::map<std::string, std::array<float, 4>> uiRects;
     std::string focusWindowRequest; // 다음 프레임에 앞으로 가져올 패널 창 이름 (MCP panel_focus)
+    std::string pendingTestCrash;   // MCP debug_crash: 다음 프레임에 일으킬 시험용 크래시 종류
     bool    focusRequested = false; // 선택 오브젝트로 카메라 이동 (F, 더블클릭)
     bool    capturePieOnStart = true; // PIE 시작 즉시 게임이 마우스를 잡는다 (UE 기본 동작)
     bool    pendingPieCapture = false;  // Viewport 패널이 다음 프레임에 처리

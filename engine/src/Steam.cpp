@@ -85,7 +85,7 @@ bool Init(uint32_t appId, bool writeAppIdFile)
     if (!g_dll && !g_searchDir.empty()) g_dll = SDL_LoadObject((g_searchDir + "/" + kDllName).c_str());
     if (!g_dll) {
         g_status = std::string("꺼짐 (") + kDllName + " 없음 — Steamworks SDK redistributable_bin 에서 복사)";
-        CE_LOG_INFO("Steam: %s", g_status.c_str());
+        CE_LOGI(Steam, "Steam: %s", g_status.c_str());
         return false;
     }
     // 개발 중(Steam 으로 실행하지 않음)에는 steam_appid.txt 가 실행 파일 옆에 있어야 초기화된다
@@ -102,7 +102,7 @@ bool Init(uint32_t appId, bool writeAppIdFile)
     else if (auto init = Sym<FnBool>("SteamAPI_Init")) initialized = init();
     if (!initialized) {
         g_status = std::string("Steam 초기화 실패 (Steam 클라이언트 실행·로그인 확인) ") + err;
-        CE_LOG_WARN("Steam: %s", g_status.c_str());
+        CE_LOGW(Steam, "Steam: %s", g_status.c_str());
         SDL_UnloadObject(g_dll);
         g_dll = nullptr;
         return false;
@@ -123,7 +123,7 @@ bool Init(uint32_t appId, bool writeAppIdFile)
     g_overlayEnabled = Sym<FnOverlayEnabled>("SteamAPI_ISteamUtils_IsOverlayEnabled");
     g_ok = true;
     g_status = "연결됨 — " + PlayerName() + " (App " + std::to_string(appId) + ")";
-    CE_LOG_INFO("Steam: %s", g_status.c_str());
+    CE_LOGI(Steam, "Steam: %s", g_status.c_str());
     return true;
 #endif
 }
@@ -159,11 +159,11 @@ bool StoreStats() { return g_ok && g_stats && g_storeStats && g_storeStats(g_sta
 bool UnlockAchievement(const char* apiName)
 {
     if (!g_ok || !g_stats || !g_setAchievement) {
-        CE_LOG_INFO("Steam 업적(오프라인): %s", apiName);
+        CE_LOGI(Steam, "Steam 업적(오프라인): %s", apiName);
         return false;
     }
     const bool ok = g_setAchievement(g_stats, apiName) && StoreStats();
-    CE_LOG_INFO("Steam 업적 %s: %s", ok ? "달성" : "실패", apiName);
+    CE_LOGI(Steam, "Steam 업적 %s: %s", ok ? "달성" : "실패", apiName);
     return ok;
 }
 

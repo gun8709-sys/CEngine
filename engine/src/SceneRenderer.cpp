@@ -211,7 +211,7 @@ SDL_GPUTexture* CreateTarget(SDL_GPUDevice* d, SDL_GPUTextureFormat fmt, SDL_GPU
     }
     SDL_GPUTexture* t = SDL_CreateGPUTexture(d, &ti);
     SDL_DestroyProperties(ti.props);
-    if (!t) CE_LOG_ERROR("렌더 타깃 생성 실패: %s", SDL_GetError());
+    if (!t) CE_LOGE(Render, "렌더 타깃 생성 실패: %s", SDL_GetError());
     return t;
 }
 
@@ -267,7 +267,7 @@ SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const
     SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(m_gpu->Device(), &pi);
     SDL_ReleaseGPUShader(m_gpu->Device(), vs);
     SDL_ReleaseGPUShader(m_gpu->Device(), fs);
-    if (!p) CE_LOG_ERROR("파이프라인 생성 실패 (%s + %s): %s", vsName, fsName, SDL_GetError());
+    if (!p) CE_LOGE(Render, "파이프라인 생성 실패 (%s + %s): %s", vsName, fsName, SDL_GetError());
     return p;
 }
 
@@ -285,7 +285,7 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
                          ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT
                          : SDL_GPU_TEXTUREFORMAT_D16_UNORM;
     if (!SDL_GPUTextureSupportsFormat(d, m_hdrFormat, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
-        CE_LOG_WARN("RGBA16F 렌더 타깃 미지원 — RGBA8 로 대체 (HDR 범위 없음)");
+        CE_LOGW(Render, "RGBA16F 렌더 타깃 미지원 — RGBA8 로 대체 (HDR 범위 없음)");
         m_hdrFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     }
 
@@ -380,7 +380,7 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     BuildGrid(grid, 50);
     m_gridVertexCount = static_cast<uint32_t>(grid.size());
     m_gridBuffer = gpu.CreateBufferWithData(SDL_GPU_BUFFERUSAGE_VERTEX, grid.data(), static_cast<uint32_t>(grid.size() * sizeof(LineVertex)));
-    if (!InitUI()) CE_LOG_WARN("게임 UI 렌더 초기화 실패 — UI 를 그리지 않습니다");
+    if (!InitUI()) CE_LOGW(Render, "게임 UI 렌더 초기화 실패 — UI 를 그리지 않습니다");
     return m_meshBuffer && m_gridBuffer;
 }
 

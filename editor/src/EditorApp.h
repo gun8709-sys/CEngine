@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include <string>
 
+#include "ce/CrashReporter.h"
 #include "ce/DebugDraw.h"
 #include "ce/GpuContext.h"
 #include "ce/GlobalHotkeys.h"
@@ -53,6 +54,7 @@ private:
     void BuildDefaultLayout(unsigned int dockspaceId);
     void HandleShortcuts();
     void DrawUnsavedChangesModal();
+    void DrawCrashReports();
     bool HasUnsavedAssets() const;  // 저장 안 한 애셋(Details·앙상블·실행 취소로 바뀐 애셋)이 있는가
     bool SaveUnsavedAssets();       // 그 애셋들을 모두 저장. 하나라도 실패하면 false
     void DrawControlsHelp();
@@ -96,6 +98,10 @@ private:
     bool                 m_quit = false;
     bool                 m_autoPlay = false;
     bool                 m_noVsync = false;
+    std::vector<Crash::ReportInfo> m_pendingCrashes; // 시작 때 발견한 확인 안 한 크래시 보고서
+    std::vector<Crash::ReportInfo> m_crashList;      // 도움말 > 크래시 보고서 목록
+    bool                           m_showCrashNotice = false;
+    int                            m_testCrashDelay = 0;
     std::string          m_autoLaunch; // --autolaunch standalone|pip|tray (자동 테스트)
     Uint64               m_lastTicks = 0;
     Uint64               m_frameCount = 0;

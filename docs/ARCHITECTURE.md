@@ -60,6 +60,7 @@ XY 평면 + 직교 카메라로 2D 게임 — 스프라이트·시트 애니메�
 - Viewport: 클릭 선택, W/E/R 기즈모(로컬/월드, 스냅), 우클릭 비행, 휠·팬·Alt 궤도, F 초점
 - Details: Transform + 컴포넌트 속성, 컴포넌트 추가/제거/순서/초기화, 선택이 없으면 월드 설정
 - 실행 취소/다시 실행 (씬 스냅샷 + 애셋 상태 한 기록, 이름 붙은 항목, Undo History 창에서 클릭 점프, 변화 없는 항목 자동 제거, 저장 지점 기준 dirty — [UNDO.md](UNDO.md)), 복제·복사·붙여넣기, 저장하지 않은 변경 확인
+- 기능별 로그(카테고리·카테고리별 출력 수준, Output Log 카테고리 필터, `<앱>.log` + Saved/Logs 보관)와 크래시 보고(미니덤프 + 심볼 콜스택·앱 상태·최근 동작·최근 로그, 다음 시작 때 알림) — [LOGGING.md](LOGGING.md)
 
 ## 자동 테스트 인자
 - `ce_editor --frames N --autoplay` / `--autolaunch standalone|pip|tray` / `--scene 경로` / `--reset-layout`

@@ -62,12 +62,20 @@ bool EditorApp::Init(int argc, char** argv)
         if (SDL_strcmp(argv[i], "--autolaunch") == 0 && i + 1 < argc) m_autoLaunch = argv[i + 1]; // standalone|pip|tray
     }
 
-    ce::InitLog(false);
-    EditorLog::Install();
+    EditorLog::Install(); // 시작 로그부터 Output Log 에 보이게 먼저 리스너를 건다
+    {
+        LogOptions lo;
+        lo.appName = "editor";
+        ParseLogArgs(argc, argv, lo);
+        ce::InitLog(lo);
+    }
+    Crash::Install("editor");
+    m_pendingCrashes = Crash::PendingReports();
+    m_showCrashNotice = !m_pendingCrashes.empty();
     SDL_SetAppMetadata("CustomEngine Editor", "0.1", "dev.customengine.editor");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"); // 다른 창에서 돌아올 때 첫 클릭도 에디터가 받는다
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
+        CE_LOGE(Editor, "SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
     RegisterEngineTypes();
@@ -84,7 +92,7 @@ bool EditorApp::Init(int argc, char** argv)
     m_window = SDL_CreateWindow("CustomEngine Editor", static_cast<int>(1600 * scale), static_cast<int>(900 * scale),
                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!m_window) {
-        CE_LOG_ERROR("SDL_CreateWindow 실패: %s", SDL_GetError());
+        CE_LOGE(Editor, "SDL_CreateWindow 실패: %s", SDL_GetError());
         return false;
     }
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -149,7 +157,7 @@ bool EditorApp::Init(int argc, char** argv)
         SDL_SetGPUSwapchainParameters(m_gpu.Device(), m_window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, present);
     }
     init.PresentMode = present;
-    if (m_noVsync) CE_LOG_INFO("표시 모드: %s", present == SDL_GPU_PRESENTMODE_MAILBOX ? "MAILBOX" : present == SDL_GPU_PRESENTMODE_IMMEDIATE ? "IMMEDIATE" : "VSYNC (다른 모드 미지원)");
+    if (m_noVsync) CE_LOGI(Editor, "표시 모드: %s", present == SDL_GPU_PRESENTMODE_MAILBOX ? "MAILBOX" : present == SDL_GPU_PRESENTMODE_IMMEDIATE ? "IMMEDIATE" : "VSYNC (다른 모드 미지원)");
     ImGui_ImplSDLGPU3_Init(&init);
 
     m_frame.renderer = &m_viewport;
@@ -161,7 +169,7 @@ bool EditorApp::Init(int argc, char** argv)
     m_hotkeys.Bind("Ctrl+Alt+F9", [this] { m_ctx.record.toggleRequested = true; }, "동영상 녹화 시작/정지");
     m_hotkeys.Start();
     m_lastTicks = SDL_GetTicksNS();
-    CE_LOG_INFO("에디터 초기화 완료 (백엔드 %s, 배율 %.2f, 씬 '%s')", m_gpu.BackendName(), static_cast<double>(scale),
+    CE_LOGI(Editor, "에디터 초기화 완료 (백엔드 %s, 배율 %.2f, 씬 '%s')", m_gpu.BackendName(), static_cast<double>(scale),
                 m_ctx.EditorWorld().name.c_str());
     return true;
 }
@@ -216,7 +224,7 @@ bool EditorApp::SaveUnsavedAssets()
         auto asset = AssetManager::Load(guid);
         if (asset && AssetManager::Save(*asset)) m_ctx.dirtyAssets.erase(guid);
         else {
-            CE_LOG_WARN("애셋 저장 실패: %s", guid.c_str());
+            CE_LOGW(Editor, "애셋 저장 실패: %s", guid.c_str());
             ok = false;
         }
     }
@@ -237,10 +245,58 @@ void EditorApp::RunAction(PendingAction a)
 void EditorApp::Save(bool saveAs)
 {
     if (m_ctx.IsPlayingInEditor()) {
-        CE_LOG_WARN("플레이 중에는 저장할 수 없습니다 (정지 후 저장)");
+        CE_LOGW(Editor, "플레이 중에는 저장할 수 없습니다 (정지 후 저장)");
         return;
     }
     if (saveAs || !m_ctx.SaveScene()) m_ctx.ShowSaveAsDialog(m_window);
+}
+
+// 지난 실행(에디터·게임)이 비정상 종료됐으면 시작할 때 보고서를 알려 준다. 도움말 > 크래시 보고서 로 다시 열 수 있다
+void EditorApp::DrawCrashReports()
+{
+    for (auto it = m_ctx.uiRects.begin(); it != m_ctx.uiRects.end();) // 이번 프레임에 보이는 버튼만 (MCP editor_ui_rect)
+        it = it->first.rfind("crash_", 0) == 0 ? m_ctx.uiRects.erase(it) : std::next(it);
+    auto storeRect = [&](const std::string& name) {
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        m_ctx.uiRects[name] = { mn.x, mn.y, mx.x - mn.x, mx.y - mn.y };
+    };
+    if (!m_showCrashNotice) return;
+    ImGui::SetNextWindowSize(ImVec2(760, 420), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::Begin("크래시 보고서", &m_showCrashNotice)) {
+        const bool any = !m_pendingCrashes.empty();
+        if (any) ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1), "지난 실행이 비정상 종료됐습니다. 보고서를 확인하세요.");
+        else ImGui::TextDisabled("보고서 목록 (최신순)");
+        ImGui::TextDisabled("%s", Crash::CrashesDir().c_str());
+        ImGui::Separator();
+        const std::vector<Crash::ReportInfo>& list = any ? m_pendingCrashes : m_crashList;
+        if (list.empty()) ImGui::TextDisabled("보고서가 없습니다");
+        ImGui::BeginChild("##crashlist", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f));
+        for (size_t i = 0; i < list.size(); ++i) {
+            const Crash::ReportInfo& r = list[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Text("%s  [%s]%s", r.time.c_str(), r.app.c_str(), r.isNew ? "  (새 보고서)" : "");
+            ImGui::TextWrapped("%s", r.summary.c_str());
+            if (ImGui::SmallButton("보고서 열기")) SDL_OpenURL(("file:///" + r.dir + "report.txt").c_str());
+            storeRect("crash_open_" + std::to_string(i));
+            ImGui::SameLine();
+            if (ImGui::SmallButton("폴더 열기")) SDL_OpenURL(("file:///" + r.dir).c_str());
+            storeRect("crash_folder_" + std::to_string(i));
+            ImGui::SameLine();
+            if (ImGui::SmallButton("경로 복사")) SDL_SetClipboardText(r.dir.c_str());
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        const bool okClicked = ImGui::Button(any ? "확인함" : "닫기", ImVec2(120, 0));
+        storeRect("crash_ok");
+        if (okClicked) m_showCrashNotice = false;
+    }
+    ImGui::End();
+    if (!m_showCrashNotice && !m_pendingCrashes.empty()) { // 닫으면 확인한 것으로
+        Crash::MarkReportsSeen();
+        m_pendingCrashes.clear();
+    }
 }
 
 void EditorApp::DrawUnsavedChangesModal()
@@ -260,7 +316,7 @@ void EditorApp::DrawUnsavedChangesModal()
         if (ImGui::Button("저장", ImVec2(120, 0))) {
             m_ctx.StopPIE();
             const bool assetsOk = SaveUnsavedAssets();
-            if (!assetsOk) CE_LOG_WARN("일부 애셋을 저장하지 못해 동작을 멈췄습니다");
+            if (!assetsOk) CE_LOGW(Editor, "일부 애셋을 저장하지 못해 동작을 멈췄습니다");
             else if (!sceneDirty || m_ctx.SaveScene()) RunAction(m_pending);
             else { // 경로가 없으면 대화상자 — 저장이 끝난 뒤 원래 동작(종료·열기 등)을 이어서 한다
                 m_afterSaveAs = m_pending;
@@ -368,6 +424,11 @@ void EditorApp::DrawMainMenu()
     }
     if (ImGui::BeginMenu("도움말")) {
         ImGui::MenuItem("조작법", "F1", &m_showHelp);
+        if (ImGui::MenuItem("크래시 보고서...")) {
+            m_crashList = Crash::ListReports(30);
+            m_showCrashNotice = true;
+        }
+        if (ImGui::MenuItem("로그 폴더 열기")) SDL_OpenURL(("file:///" + SavedDir() + "Logs/").c_str());
         ImGui::MenuItem("ImGui 데모 창 (스타일 편집기 포함)", nullptr, &m_showDemo);
         ImGui::EndMenu();
     }
@@ -584,6 +645,13 @@ SDL_AppResult EditorApp::Tick()
     if (dlg.action == EditorContext::DialogAction::SaveAs && dlg.ok && m_afterSaveAs != PendingAction::None) RunAction(m_afterSaveAs);
     if (dlg.action != EditorContext::DialogAction::None) m_afterSaveAs = PendingAction::None;
     m_mcp.Poll(*this, m_ctx);
+    if (!m_ctx.pendingTestCrash.empty() && ++m_testCrashDelay > 20) { // MCP debug_crash: 도구 응답이 나간 뒤(20프레임 뒤), 예외 처리 밖에서 일으킨다
+        const std::string kind = m_ctx.pendingTestCrash;
+        m_ctx.pendingTestCrash.clear();
+        Crash::TriggerTestCrash(kind.c_str());
+    }
+    Crash::SetContext("scene", m_ctx.EditorWorld().name);
+    Crash::SetContext("mode", m_ctx.IsPlayingInEditor() ? "PIE" : "편집");
     if (!m_ctx.pendingDroppedFiles.empty()) {
         ImportFiles(m_ctx, m_ctx.pendingDroppedFiles, true);
         m_ctx.pendingDroppedFiles.clear();
@@ -654,6 +722,7 @@ SDL_AppResult EditorApp::Tick()
     DrawProjectSettings();
     DrawPackageWindow();
     DrawUnsavedChangesModal();
+    DrawCrashReports();
     // 이번 프레임 편집 마무리: 아무것도 안 바뀐 실행 취소 항목 지우기, 끝난 애셋 편집 기록
     {
         const ImGuiIO& io = ImGui::GetIO();
@@ -691,14 +760,26 @@ SDL_AppResult EditorApp::Tick()
     SDL_GPUTexture* swapchain = nullptr;
     Uint32 swapchainW = 0, swapchainH = 0;
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, m_window, &swapchain, &swapchainW, &swapchainH)) {
-        CE_LOG_ERROR("스왑체인 획득 실패: %s", SDL_GetError());
+        CE_LOGE(Render, "스왑체인 획득 실패: %s", SDL_GetError());
         SDL_CancelGPUCommandBuffer(cmd);
         return SDL_APP_FAILURE;
     }
+    // 창 크기가 바뀌는 순간(최대화 등)엔 스왑체인이 한 프레임 늦게 커져 ImGui 뷰포트가 대상보다 클 수 있다 → 이번 프레임은 지우기만
+    const bool sizeMatches = drawData->DisplaySize.x * drawData->FramebufferScale.x <= static_cast<float>(swapchainW) + 0.5f &&
+                             drawData->DisplaySize.y * drawData->FramebufferScale.y <= static_cast<float>(swapchainH) + 0.5f;
+    if (swapchain && !minimized && !sizeMatches) {
+        CE_LOGD(Render, "스왑체인(%ux%u)이 UI 크기보다 작아 이번 프레임 UI 를 건너뜀", swapchainW, swapchainH);
+        SDL_GPUColorTargetInfo clear{};
+        clear.texture = swapchain;
+        clear.clear_color = { 0.08f, 0.08f, 0.08f, 1.0f };
+        clear.load_op = SDL_GPU_LOADOP_CLEAR;
+        clear.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr));
+    }
     // 에디터 창 녹화 중이면 ImGui 를 오프스크린에 그리고 스왑체인으로 복사 (스왑체인은 읽을 수 없는 백엔드가 있음)
-    const bool recordEditor = swapchain && !minimized && m_recorder.IsRecording() && m_recordTarget == EditorContext::RecordTarget::Editor &&
+    const bool recordEditor = swapchain && !minimized && sizeMatches && m_recorder.IsRecording() && m_recordTarget == EditorContext::RecordTarget::Editor &&
                               EnsureEditorCapture(swapchainW, swapchainH);
-    if (swapchain && !minimized) {
+    if (swapchain && !minimized && sizeMatches) {
         ImGui_ImplSDLGPU3_PrepareDrawData(drawData, cmd); // 렌더 패스 전에 필수
         SDL_GPUColorTargetInfo target{};
         target.texture = recordEditor ? m_editorCapture : swapchain;
@@ -737,7 +818,7 @@ SDL_AppResult EditorApp::Tick()
     Profiler::EndFrame();
     ++m_frameCount;
     if (m_maxFrames && m_frameCount >= m_maxFrames) {
-        CE_LOG_INFO("%llu 프레임 완료, 종료 (Viewport %ux%u, PIE %s)", static_cast<unsigned long long>(m_frameCount),
+        CE_LOGI(Editor, "%llu 프레임 완료, 종료 (Viewport %ux%u, PIE %s)", static_cast<unsigned long long>(m_frameCount),
                     m_viewport.Width(), m_viewport.Height(), m_ctx.IsPlayingInEditor() ? "진행 중" : "아님");
         return SDL_APP_SUCCESS;
     }
@@ -832,6 +913,8 @@ void EditorApp::Shutdown()
     if (m_window) SDL_DestroyWindow(m_window);
     m_window = nullptr;
     EditorLog::Uninstall();
+    Crash::Uninstall();
+    ShutdownLog();
 }
 
 } // namespace ce::editor
@@ -888,7 +971,7 @@ bool EditorApp::CaptureViewport(const std::string& pngPath)
         }
     }
     SDL_ReleaseGPUTransferBuffer(dev, tb);
-    if (ok) CE_LOG_INFO("뷰포트 캡처: %s (%ux%u)", pngPath.c_str(), w, h);
+    if (ok) CE_LOGI(Editor, "뷰포트 캡처: %s (%ux%u)", pngPath.c_str(), w, h);
     return ok;
 }
 
@@ -915,7 +998,7 @@ bool P4Checkout(const std::string& path)
         SDL_DestroyProcess(p);
         if (SDL_IOStream* probe = SDL_IOFromFile(path.c_str(), "r+b")) {
             SDL_CloseIO(probe);
-            CE_LOG_INFO("p4 edit: %s", path.c_str());
+            CE_LOGI(Editor, "p4 edit: %s", path.c_str());
             return true;
         }
     }
@@ -925,7 +1008,7 @@ bool P4Checkout(const std::string& path)
     MultiByteToWideChar(CP_UTF8, 0, native.c_str(), -1, w.data(), n);
     const DWORD attr = GetFileAttributesW(w.c_str());
     if (attr != INVALID_FILE_ATTRIBUTES && SetFileAttributesW(w.c_str(), attr & ~FILE_ATTRIBUTE_READONLY)) {
-        CE_LOG_WARN("p4 체크아웃 실패 → 읽기 전용만 해제했습니다 (나중에 p4 reconcile): %s", path.c_str());
+        CE_LOGW(Editor, "p4 체크아웃 실패 → 읽기 전용만 해제했습니다 (나중에 p4 reconcile): %s", path.c_str());
         return true;
     }
 #endif
@@ -1015,13 +1098,14 @@ void EditorApp::DrawProjectSettings()
 bool EditorApp::StartPackage(const char* platform)
 {
     if (m_packager.IsRunning()) {
-        CE_LOG_WARN("이미 패키징 중입니다");
+        CE_LOGW(Package, "이미 패키징 중입니다");
         return false;
     }
+    Crash::Breadcrumb("Editor", std::string("패키징 시작 ") + platform);
     if (m_ctx.IsDirty() && !m_ctx.ScenePath().empty()) m_ctx.SaveScene(); // 저장 안 된 씬도 반영
     Project::Save();
     if (!m_packager.Start(platform)) {
-        CE_LOG_WARN("패키징을 시작하지 못했습니다 (%s)", platform);
+        CE_LOGW(Package, "패키징을 시작하지 못했습니다 (%s)", platform);
         return false;
     }
     m_showPackageWindow = true;

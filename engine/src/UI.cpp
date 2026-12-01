@@ -334,7 +334,7 @@ void UISystem::Emit(World& world, UIButton& button)
     const std::string eventName = button.eventName;
     m_recent.push_back({ world.TimeSeconds(), eventName, srcId, src.name });
     if (m_recent.size() > 50) m_recent.erase(m_recent.begin());
-    CE_LOG_INFO("UI 이벤트 '%s' (%s)", eventName.c_str(), src.name.c_str());
+    CE_LOGI(UI, "UI 이벤트 '%s' (%s)", eventName.c_str(), src.name.c_str());
     if (button.onClick) {
         const auto onClick = button.onClick; // 실행 중 버튼이 지워져도 함수 객체는 살아 있게 복사
         onClick(button);

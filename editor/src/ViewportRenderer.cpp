@@ -54,7 +54,7 @@ void ViewportRenderer::Resize(uint32_t width, uint32_t height)
     SDL_SetFloatProperty(ti.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_A_FLOAT, clear.a);
     m_color = SDL_CreateGPUTexture(m_gpu->Device(), &ti);
     SDL_DestroyProperties(ti.props);
-    if (!m_color) CE_LOG_ERROR("Viewport 텍스처 생성 실패: %s", SDL_GetError());
+    if (!m_color) CE_LOGE(Render, "Viewport 텍스처 생성 실패: %s", SDL_GetError());
 
     m_depth = m_scene.CreateDepthTexture(width, height);
     m_width = width;

@@ -1,10 +1,12 @@
 #include "ce/Ensemble.h"
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 #include "ce/MediaComponents.h"
 #include "ce/World.h"
 #include "JsonUtil.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace ce {
@@ -133,7 +135,9 @@ void SpawnEffectTask::OnBegin(EnsembleContext& ctx)
     emitter.m[13] = p.y;
     emitter.m[14] = p.z;
     EffectInstance* inst = ctx.world->Effects().Spawn(fx, emitter, attachToTarget ? ctx.target->Id() : 0, offset, true);
-    ctx.State(this).effect = inst ? inst->id : 0;
+    EnsembleTaskState& st = ctx.State(this);
+    st.effect = inst ? inst->id : 0;
+    st.stopOnEnd = stopAtEnd;
 }
 
 void SpawnEffectTask::OnEnd(EnsembleContext& ctx)
@@ -148,7 +152,11 @@ std::string SpawnEffectTask::Label() const { return AssetLabel(effect, "(이펙�
 
 void PlaySoundTask::OnBegin(EnsembleContext& ctx)
 {
-    if (auto s = AssetManager::Get<SoundAsset>(sound)) ctx.State(this).voice = Audio::Play(s, volume, false, ctx.world);
+    if (auto s = AssetManager::Get<SoundAsset>(sound)) {
+        EnsembleTaskState& st = ctx.State(this);
+        st.voice = Audio::Play(s, volume, false, ctx.world);
+        st.stopOnEnd = stopAtEnd;
+    }
 }
 
 void PlaySoundTask::OnEnd(EnsembleContext& ctx)
@@ -162,7 +170,7 @@ std::string PlaySoundTask::Label() const { return AssetLabel(sound, "(사운드 
 
 void LogEventTask::OnBegin(EnsembleContext& ctx)
 {
-    CE_LOG_INFO("[앙상블 이벤트] %s (t=%.2f, 대상 %s)", message.c_str(), static_cast<double>(ctx.time),
+    CE_LOGI(Ensemble, "이벤트 %s (t=%.2f, 대상 %s)", message.c_str(), static_cast<double>(ctx.time),
                 ctx.target ? ctx.target->name.c_str() : "-");
 }
 
@@ -194,6 +202,7 @@ bool EnsembleAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t
     json j = json::parse(jsonData, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return false;
     detail::ReadProperties(*this, j);
+    MarkTasksChanged(); // 태스크 객체가 새로 만들어진다 → 재생 중인 상태는 옛 주소를 키로 갖고 있으므로 무효
     tracks.clear();
     for (const json& tj : detail::JsonArray(j, "tracks")) {
         if (!tj.is_object()) continue; // 손상된 항목은 건너뜀
@@ -206,7 +215,7 @@ bool EnsembleAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t
             const std::string typeName = detail::JsonValue(kj, "type", "");
             const TypeInfo* type = TypeRegistry::Find(typeName);
             if (!type || !type->factory || !type->IsA(EnsembleTask::StaticType())) {
-                CE_LOG_WARN("알 수 없는 앙상블 태스크 '%s' — 건너뜀", typeName.c_str());
+                CE_LOGW(Ensemble, "알 수 없는 앙상블 태스크 '%s' — 건너뜀", typeName.c_str());
                 continue;
             }
             std::unique_ptr<EnsembleTask> task(static_cast<EnsembleTask*>(type->factory()));
@@ -216,6 +225,12 @@ bool EnsembleAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t
         tracks.push_back(std::move(t));
     }
     return true;
+}
+
+void EnsembleAsset::MarkTasksChanged()
+{
+    static std::atomic<uint32_t> s_next{ 0 };
+    structureRevision = ++s_next; // 0 은 "아직 없음"
 }
 
 std::string EnsembleAsset::UndoState() const
@@ -241,15 +256,36 @@ std::vector<const TypeInfo*> EnsembleAsset::TaskTypesFor(EnsembleTrackKind kind)
 
 // ─── 플레이어 ───────────────────────────────────────────────────────────────
 
+namespace {
+// 태스크 객체 없이 상태 값만으로 정리: 실행 중이던 소리·이펙트를 (끝날 때 멈추는 설정이면) 멈춘다
+void EndOrphanStates(EnsembleContext& ctx)
+{
+    int orphans = 0;
+    for (auto& kv : ctx.states) {
+        EnsembleTaskState& st = kv.second;
+        if (!st.active) continue;
+        ++orphans;
+        if (st.stopOnEnd && st.voice) Audio::Stop(st.voice);
+        if (st.stopOnEnd && st.effect && ctx.world)
+            if (EffectInstance* i = ctx.world->Effects().Find(st.effect)) i->Stop(false);
+    }
+    if (orphans) CE_LOGD(Ensemble, "태스크 구조가 바뀌어 실행 중이던 상태 %d개를 정리", orphans);
+    ctx.states.clear();
+}
+} // namespace
+
 void EnsembleEndAll(const EnsembleAsset* asset, EnsembleContext& ctx)
 {
-    if (asset)
+    // 상태가 지금 애셋 구조에서 만들어졌을 때만 태스크 객체의 OnEnd 를 부른다 (키 주소를 역참조하지 않고 애셋 쪽 포인터로만 찾는다)
+    if (asset && ctx.stateAsset == asset && ctx.stateRevision == asset->structureRevision)
         for (const EnsembleTrack& tr : asset->tracks)
             for (const auto& task : tr.tasks) {
                 auto it = ctx.states.find(task.get());
-                if (it != ctx.states.end() && it->second.active) task->OnEnd(ctx);
+                if (it == ctx.states.end() || !it->second.active) continue;
+                task->OnEnd(ctx);
+                ctx.states.erase(it);
             }
-    ctx.states.clear();
+    EndOrphanStates(ctx);
 }
 
 void EnsemblePlayer::EndAll() { EnsembleEndAll(m_asset.get(), m_ctx); }
@@ -261,6 +297,12 @@ void EnsemblePlayer::Advance(float newTime)
 
 void EnsembleAdvance(const EnsembleAsset& asset, EnsembleContext& m_ctx, float newTime)
 {
+    // 애셋이 바뀌었거나 다시 읽혀 태스크가 새로 만들어졌으면 옛 상태는 정리하고 지금 시각부터 이어서 (이미 끝난 태스크는 다시 시작 안 함)
+    if (m_ctx.stateAsset != &asset || m_ctx.stateRevision != asset.structureRevision) {
+        EndOrphanStates(m_ctx);
+        m_ctx.stateAsset = &asset;
+        m_ctx.stateRevision = asset.structureRevision;
+    }
     if (newTime < m_ctx.time) { // 뒤로 감기(스크럽·반복): 실행 중인 태스크를 끝내고 처음부터
         EnsembleEndAll(&asset, m_ctx);
         m_ctx.time = -1.0f;
@@ -294,7 +336,12 @@ void EnsemblePlayer::Play()
 {
     EndAll();
     m_asset = AssetManager::Get<EnsembleAsset>(ensemble);
-    if (!m_asset) return;
+    if (!m_asset) {
+        CE_LOGW(Ensemble, "'%s': 앙상블 애셋을 찾지 못해 재생하지 않음 (%s)", Owner()->name.c_str(), ensemble.guid.c_str());
+        return;
+    }
+    CE_LOGD(Ensemble, "재생: %s (대상 %s)", m_asset->name.c_str(), Owner()->name.c_str());
+    Crash::Breadcrumb("Ensemble", "play " + m_asset->name);
     m_ctx.world = GetWorld();
     m_ctx.target = Owner();
     m_ctx.preview = false;
@@ -305,6 +352,7 @@ void EnsemblePlayer::Play()
 
 void EnsemblePlayer::Stop()
 {
+    if (m_playing && m_asset) CE_LOGD(Ensemble, "정지: %s (t=%.2f)", m_asset->name.c_str(), static_cast<double>(m_ctx.time));
     EndAll();
     m_playing = false;
 }
@@ -377,7 +425,7 @@ CE_IMPLEMENT_CLASS(SteamAchievementTask, "Steam 업적 달성")
 void SteamAchievementTask::OnBegin(EnsembleContext& ctx)
 {
     if (ctx.preview) { // 에디터 미리보기에서는 실제로 달성하지 않는다
-        CE_LOG_INFO("[미리보기] Steam 업적: %s", achievement.c_str());
+        CE_LOGI(Ensemble, "[미리보기] Steam 업적: %s", achievement.c_str());
         return;
     }
     if (!stat.empty()) Steam::SetStatInt(stat.c_str(), statValue);

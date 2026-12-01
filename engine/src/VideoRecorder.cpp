@@ -151,7 +151,7 @@ bool VideoRecorder::Start(SDL_GPUDevice* device, const Options& options)
 {
 #ifndef _WIN32
     (void)device; (void)options;
-    CE_LOG_ERROR("동영상 녹화는 아직 Windows 전용입니다");
+    CE_LOGE(Video, "동영상 녹화는 아직 Windows 전용입니다");
     return false;
 #else
     if (m->recording) Stop();
@@ -173,7 +173,7 @@ bool VideoRecorder::Start(SDL_GPUDevice* device, const Options& options)
     m->finishing = false;
     m->queue.clear();
     m->recording = true;
-    CE_LOG_INFO("● 녹화 시작: %s (%u fps)", m->opts.path.c_str(), m->opts.fps);
+    CE_LOGI(Video, "● 녹화 시작: %s (%u fps)", m->opts.path.c_str(), m->opts.fps);
     return true;
 #endif
 }
@@ -183,12 +183,12 @@ void VideoRecorder::Capture(SDL_GPUTexture* texture, uint32_t width, uint32_t he
     if (!m->recording || !texture || width < 2 || height < 2) return;
     const bool bgra = format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM || format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
     if (!bgra && format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM && format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB) {
-        CE_LOG_ERROR("녹화할 수 없는 텍스처 포맷 (%d), 녹화를 멈춥니다", static_cast<int>(format));
+        CE_LOGE(Video, "녹화할 수 없는 텍스처 포맷 (%d), 녹화를 멈춥니다", static_cast<int>(format));
         Stop();
         return;
     }
     if (m->failed) {
-        CE_LOG_ERROR("인코더 오류로 녹화를 멈춥니다");
+        CE_LOGE(Video, "인코더 오류로 녹화를 멈춥니다");
         Stop();
         return;
     }
@@ -312,10 +312,10 @@ void VideoRecorder::Stop()
         m->cv.notify_one();
         m->thread.join();
     }
-    if (!m->started) CE_LOG_WARN("녹화된 프레임이 없습니다 (파일을 만들지 않음)");
-    else if (m->failed) CE_LOG_ERROR("■ 녹화 실패: %s", m->opts.path.c_str());
+    if (!m->started) CE_LOGW(Video, "녹화된 프레임이 없습니다 (파일을 만들지 않음)");
+    else if (m->failed) CE_LOGE(Video, "■ 녹화 실패: %s", m->opts.path.c_str());
     else
-        CE_LOG_INFO("■ 녹화 저장: %s (%ux%u, %.1f초, %llu 프레임, 버림 %llu)", m->opts.path.c_str(), m->encW, m->encH, m->lastSeconds,
+        CE_LOGI(Video, "■ 녹화 저장: %s (%ux%u, %.1f초, %llu 프레임, 버림 %llu)", m->opts.path.c_str(), m->encW, m->encH, m->lastSeconds,
                     static_cast<unsigned long long>(m->encoded.load()), static_cast<unsigned long long>(m->dropped.load()));
 }
 
@@ -334,7 +334,7 @@ void VideoRecorder::Impl::EncoderMain()
     auto create = [&](bool hardware) -> bool {
         IMFAttributes* attrs = nullptr;
         if (FAILED(MFCreateAttributes(&attrs, 2)) || !attrs) {
-            CE_LOG_WARN("녹화 인코더 속성 생성 실패");
+            CE_LOGW(Video, "녹화 인코더 속성 생성 실패");
             return false;
         }
         attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware ? TRUE : FALSE);
@@ -371,12 +371,12 @@ void VideoRecorder::Impl::EncoderMain()
         if (outType) outType->Release();
         if (inType) inType->Release();
         if (FAILED(hr)) {
-            CE_LOG_WARN("H.264 인코더 생성 실패 (%s, 0x%08lx)", hardware ? "하드웨어" : "소프트웨어", static_cast<unsigned long>(hr));
+            CE_LOGW(Video, "H.264 인코더 생성 실패 (%s, 0x%08lx)", hardware ? "하드웨어" : "소프트웨어", static_cast<unsigned long>(hr));
             if (writer) writer->Release();
             writer = nullptr;
             return false;
         }
-        CE_LOG_INFO("녹화 인코더: H.264 %ux%u %u fps %.1f Mbps (%s)", W, H, fps, bitrate / 1e6, hardware ? "하드웨어 우선" : "소프트웨어");
+        CE_LOGI(Video, "녹화 인코더: H.264 %ux%u %u fps %.1f Mbps (%s)", W, H, fps, bitrate / 1e6, hardware ? "하드웨어 우선" : "소프트웨어");
         return true;
     };
     if (!create(true) && !create(false)) failed = true;
@@ -418,7 +418,7 @@ void VideoRecorder::Impl::EncoderMain()
         if (buf) buf->Release();
         if (SUCCEEDED(hr)) ++encoded;
         else {
-            CE_LOG_ERROR("프레임 인코딩 실패 (0x%08lx)", static_cast<unsigned long>(hr));
+            CE_LOGE(Video, "프레임 인코딩 실패 (0x%08lx)", static_cast<unsigned long>(hr));
             failed = true;
         }
     }

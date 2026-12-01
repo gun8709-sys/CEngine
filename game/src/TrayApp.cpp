@@ -1,4 +1,5 @@
 #include "TrayApp.h"
+#include "ce/CrashReporter.h"
 #include "ce/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -24,7 +25,6 @@ constexpr int kIconSize = 32;
 HWND                         g_trayHwnd = nullptr;
 WNDPROC                      g_trayPrevProc = nullptr;
 TrayApp*                     g_trayApp = nullptr;
-LPTOP_LEVEL_EXCEPTION_FILTER g_prevCrashFilter = nullptr;
 
 // SDL 을 거치지 않고 알림 영역 아이콘을 바로 지운다 (크래시·세션 종료처럼 Shutdown 이 못 도는 경우).
 // SDL 은 트레이마다 1부터 매긴 uID 를 쓰고 이 프로세스엔 트레이가 하나뿐이라 앞쪽 몇 개만 지우면 된다
@@ -38,12 +38,6 @@ void RemoveTrayIconNow()
         nid.uID = id;
         Shell_NotifyIconW(NIM_DELETE, &nid);
     }
-}
-
-LONG WINAPI TrayCrashFilter(EXCEPTION_POINTERS* info)
-{
-    RemoveTrayIconNow(); // 크래시 후 유령 아이콘이 남지 않게
-    return g_prevCrashFilter ? g_prevCrashFilter(info) : EXCEPTION_CONTINUE_SEARCH;
 }
 
 LRESULT CALLBACK TraySubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -135,13 +129,13 @@ bool TrayApp::Init(int argc, char** argv)
     }
 
 #ifndef _WIN32
-    CE_LOG_ERROR("트레이 모드는 아직 Windows 전용입니다");
+    CE_LOGE(Platform, "트레이 모드는 아직 Windows 전용입니다");
     return false;
 #else
     // 하나만 상주 (두 번 실행하면 트레이 아이콘·전역 훅이 둘이 된다). 세션 단위 이름 있는 뮤텍스
     m_instanceMutex = CreateMutexW(nullptr, FALSE, L"Local\\CustomEngine.Tray.SingleInstance");
     if (m_instanceMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        CE_LOG_WARN("트레이 모드가 이미 실행 중이라 종료합니다 (기존 트레이 아이콘을 사용하세요)");
+        CE_LOGW(Platform, "트레이 모드가 이미 실행 중이라 종료합니다 (기존 트레이 아이콘을 사용하세요)");
         CloseHandle(static_cast<HANDLE>(m_instanceMutex));
         m_instanceMutex = nullptr;
         return false;
@@ -149,21 +143,23 @@ bool TrayApp::Init(int argc, char** argv)
     SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0"); // PIP 창을 닫아도 트레이는 남는다
     SDL_SetAppMetadata("CustomEngine", "0.1", "dev.customengine.tray");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
+        CE_LOGE(Platform, "SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
     // SDL 이벤트 대기("waitevent")는 SDL 창이 하나라도 있어야 진짜로 잠든다 (없으면 1ms 마다 폴링).
     // PIP 가 없을 때도 쓰도록 보이지 않는 창을 하나 둔다
     m_wakeWindow = SDL_CreateWindow("CustomEngine Tray", 1, 1, SDL_WINDOW_HIDDEN | SDL_WINDOW_UTILITY);
-    if (!m_wakeWindow) CE_LOG_WARN("대기용 숨김 창 생성 실패 (유휴 중 폴링): %s", SDL_GetError());
+    if (!m_wakeWindow) CE_LOGW(Platform, "대기용 숨김 창 생성 실패 (유휴 중 폴링): %s", SDL_GetError());
     m_wakeEvent = SDL_RegisterEvents(1);
     if (!CreateTrayIcon()) return false;
     BindDefaultInputs();
     if (!m_input.Start()) return false;
-    if (m_hotkeys.Start()) CE_LOG_INFO("전역 단축키 %d개 등록", m_hotkeys.RegisteredCount());
-    else CE_LOG_WARN("전역 단축키를 하나도 등록하지 못했습니다 (다른 프로그램이 사용 중?) — 마우스 제스처·트레이 메뉴만 동작");
+    if (m_hotkeys.Start()) CE_LOGI(Input, "전역 단축키 %d개 등록", m_hotkeys.RegisteredCount());
+    else CE_LOGW(Input, "전역 단축키를 하나도 등록하지 못했습니다 (다른 프로그램이 사용 중?) — 마우스 제스처·트레이 메뉴만 동작");
     UpdateIdleWait();
-    CE_LOG_INFO("트레이 모드 시작");
+    CE_LOGI(Platform, "트레이 모드 시작");
+    ce::Crash::SetContext("tray", "상주");
+    ce::Crash::SetContext("pip", "닫힘");
     return true;
 #endif
 }
@@ -197,7 +193,7 @@ void TrayApp::BindDefaultInputs()
     // Ctrl + 마우스 왼쪽 + 오른쪽 → 끌고 놓은 지점 중심으로 PIP
     m_input.BindMouseChord(GlobalInput::kModCtrl, GlobalInput::kMouseLeft | GlobalInput::kMouseRight,
                            [this](const GlobalInput::MouseChord& c) {
-                               CE_LOG_INFO("Ctrl+좌+우 드래그: (%d,%d) → (%d,%d)", c.startX, c.startY, c.endX, c.endY);
+                               CE_LOGI(Input, "Ctrl+좌+우 드래그: (%d,%d) → (%d,%d)", c.startX, c.startY, c.endX, c.endY);
                                OpenPipAt(c.endX, c.endY);
                            });
     // 키보드 전역 단축키 (트레이에 숨어 있을 때도 동작)
@@ -210,7 +206,7 @@ bool TrayApp::CreateTrayIcon()
     m_icon = MakeCubeIcon();
     m_tray = SDL_CreateTray(m_icon, "CustomEngine — Ctrl+좌+우 클릭 드래그로 PIP 열기");
     if (!m_tray) {
-        CE_LOG_ERROR("트레이 아이콘 생성 실패: %s", SDL_GetError());
+        CE_LOGE(Platform, "트레이 아이콘 생성 실패: %s", SDL_GetError());
         return false;
     }
     SDL_TrayMenu* menu = SDL_CreateTrayMenu(m_tray);
@@ -232,11 +228,11 @@ bool TrayApp::CreateTrayIcon()
         g_trayPrevProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(trayHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TraySubclassProc)));
         if (!g_trayPrevProc) {
             g_trayApp = nullptr;
-            CE_LOG_WARN("트레이 창 가로채기 실패 (%lu) — 바깥 종료 요청 시 아이콘이 남을 수 있음", GetLastError());
+            CE_LOGW(Platform, "트레이 창 가로채기 실패 (%lu) — 바깥 종료 요청 시 아이콘이 남을 수 있음", GetLastError());
         }
-        g_prevCrashFilter = SetUnhandledExceptionFilter(TrayCrashFilter);
+        ce::Crash::AddCrashCallback(RemoveTrayIconNow); // 크래시 보고서를 쓴 뒤 유령 아이콘이 남지 않게 지운다
     } else {
-        CE_LOG_WARN("트레이 숨김 창을 찾지 못했습니다 — 크래시·바깥 종료 시 아이콘이 남을 수 있음");
+        CE_LOGW(Platform, "트레이 숨김 창을 찾지 못했습니다 — 크래시·바깥 종료 시 아이콘이 남을 수 있음");
     }
 #endif
     return true;
@@ -246,8 +242,7 @@ void TrayApp::ReleaseTrayHooks()
 {
 #ifdef _WIN32
     if (!g_trayHwnd) return;
-    SetUnhandledExceptionFilter(g_prevCrashFilter);
-    g_prevCrashFilter = nullptr;
+    ce::Crash::RemoveCrashCallback(RemoveTrayIconNow);
     if (g_trayPrevProc && IsWindow(g_trayHwnd))
         SetWindowLongPtrW(g_trayHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_trayPrevProc));
     g_trayPrevProc = nullptr;
@@ -294,9 +289,11 @@ void TrayApp::TogglePipVisible()
     }
     if (SDL_GetWindowFlags(m_pip->Window()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) {
         m_pip->Show();
-        CE_LOG_INFO("PIP 다시 보이기");
+        CE_LOGI(Platform, "PIP 다시 보이기");
+        ce::Crash::SetContext("pip", "보임");
     } else {
         m_pip->Minimize(); // 트레이로 숨김
+        CE_LOGD(Platform, "PIP 숨김 (단축키)");
     }
 }
 
@@ -304,7 +301,7 @@ void TrayApp::TogglePipRecording()
 {
     if (!m_pip || (SDL_GetWindowFlags(m_pip->Window()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
         if (m_pip && m_pip->IsRecording()) m_pip->ToggleRecording(); // 숨긴 채 녹화 중이었으면 정지만
-        else CE_LOG_WARN("PIP 가 보이지 않아 녹화할 화면이 없습니다 (Ctrl+Alt+P 로 PIP 를 먼저 여세요)");
+        else CE_LOGW(Platform, "PIP 가 보이지 않아 녹화할 화면이 없습니다 (Ctrl+Alt+P 로 PIP 를 먼저 여세요)");
         return;
     }
     m_pip->ToggleRecording();
@@ -331,7 +328,7 @@ SDL_AppResult TrayApp::HandleEvent(const SDL_Event& e)
     if (e.type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS; // SDL 이 보내는 진짜 종료
     // 대기용 숨김 창에 온 닫기 요청 = 바깥에서 온 정상 종료 요청 (/F 없는 taskkill 등은 최상위 창마다 WM_CLOSE 를 보낸다)
     if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && m_wakeWindow && e.window.windowID == SDL_GetWindowID(m_wakeWindow)) {
-        CE_LOG_INFO("종료 요청을 받아 트레이 모드를 끝냅니다");
+        CE_LOGI(Platform, "종료 요청을 받아 트레이 모드를 끝냅니다");
         return SDL_APP_SUCCESS;
     }
     if (m_pip && m_pip->HandleEvent(e) != SDL_APP_CONTINUE) ClosePip(); // Esc → PIP 만 닫기
@@ -348,7 +345,9 @@ SDL_AppResult TrayApp::Tick()
         if (m_pip) {
             m_pip->Shutdown();
             m_pip.reset();
-            CE_LOG_INFO("PIP 닫음 (트레이 상주)");
+            CE_LOGI(Platform, "PIP 닫음 (트레이 상주)");
+            ce::Crash::SetContext("pip", "닫힘");
+            ce::Crash::Breadcrumb("Tray", "PIP 닫음");
         }
     }
 
@@ -357,6 +356,8 @@ SDL_AppResult TrayApp::Tick()
         if (m_pip) {
             m_pip->MoveCenterTo(m_openAt[0], m_openAt[1]);
             m_pip->Show(); // 최소화(숨김) 상태였으면 다시 보인다
+            CE_LOGD(Platform, "PIP 이동·보이기 요청 (%d,%d)", m_openAt[0], m_openAt[1]);
+            ce::Crash::SetContext("pip", "보임");
         } else {
             auto pip = std::make_unique<PipApp>();
             pip->SetOwnHotkeys(false); // 녹화 단축키는 트레이가 등록 (PIP 를 닫았다 열어도 유지)
@@ -365,17 +366,20 @@ SDL_AppResult TrayApp::Tick()
             // 최소화 버튼 → 작업 표시줄이 아니라 트레이로 숨김 (제스처·트레이 메뉴로 다시 열림)
             pip->SetMinimizeHandler([this] {
                 if (m_pip) SDL_HideWindow(m_pip->Window());
-                CE_LOG_INFO("PIP 최소화 → 트레이로 숨김");
+                CE_LOGI(Platform, "PIP 최소화 → 트레이로 숨김");
+                ce::Crash::SetContext("pip", "숨김");
             });
             std::vector<char*> args = { const_cast<char*>("ce_game") };
             for (std::string& a : m_pipArgs) args.push_back(a.data());
             if (pip->Init(static_cast<int>(args.size()), args.data())) {
                 m_pip = std::move(pip);
+                ce::Crash::SetContext("pip", "보임");
+                ce::Crash::Breadcrumb("Tray", "PIP 열기 (" + std::to_string(m_openAt[0]) + "," + std::to_string(m_openAt[1]) + ")");
                 // --record 는 처음 연 PIP 에만 적용한다 (다시 열 때마다 새 녹화가 생기고, 숨겨도 녹화 때문에 대기로 못 들어감).
                 // 이후 녹화는 Ctrl+Alt+F9 로
                 StripRecordArgs();
             } else {
-                CE_LOG_ERROR("PIP 열기 실패");
+                CE_LOGE(Platform, "PIP 열기 실패");
                 pip->Shutdown();
             }
         }
@@ -383,7 +387,7 @@ SDL_AppResult TrayApp::Tick()
 
     if (m_pip) {
         const SDL_AppResult r = m_pip->Tick(); // 60 FPS 맞춤 대기 포함
-        if (r == SDL_APP_FAILURE) CE_LOG_ERROR("PIP 프레임 실패, PIP 를 닫습니다");
+        if (r == SDL_APP_FAILURE) CE_LOGE(Platform, "PIP 프레임 실패, PIP 를 닫습니다");
         if (r != SDL_APP_CONTINUE) ClosePip();
     } else if (!m_wakeWindow) {
         SDL_Delay(15); // 대기용 창이 없어 이벤트 대기가 폴링으로 떨어질 때만 직접 쉰다

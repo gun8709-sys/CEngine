@@ -4,10 +4,12 @@
 #include <string>
 #include <vector>
 
+#include "ce/Log.h"
+
 namespace ce::editor {
 
-// SDL 로그 출력을 가로채 Output Log 패널에 보여 준다 (UE Output Log 대응). 기존 출력(콘솔·디버거)도 그대로 유지.
-// 실행 파일 옆 editor.log 에도 남긴다.
+// 엔진 로그(ce::AddLogListener)를 받아 Output Log 패널에 보여 준다 (UE Output Log 대응).
+// 파일(실행 파일 옆 editor.log, 이전 실행은 Saved/Logs)은 엔진 로그가 쓴다.
 class EditorLog
 {
 public:
@@ -15,6 +17,7 @@ public:
     {
         SDL_LogPriority priority;
         double          time; // 에디터 시작 후 초
+        LogCat          cat;
         std::string     text;
     };
 

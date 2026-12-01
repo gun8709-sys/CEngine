@@ -140,7 +140,7 @@ private:
             if (m_prev) return;
             try {
                 m_w.FlushDestroyed();
-            } catch (...) { // 소멸자 밖으로 던지면 terminate. 남은 대기열은 다음 Tick 정리에서 비운다
+            } catch (...) { // NOLINT(bugprone-empty-catch) 소멸자 밖으로 던지면 terminate. 남은 대기열은 다음 Tick 정리에서 비운다
             }
         }
         DeferScope(const DeferScope&) = delete;
