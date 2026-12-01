@@ -74,5 +74,7 @@ bool        HandleCommandLine(int argc, char** argv, int& exitCode);
 // 자식 프로세스를 창 없이 띄우고 출력(stdout+stderr)을 줄 단위로 넘긴다. 종료 코드 반환 (실행 실패 -1).
 // 에디터는 콘솔을 떼어 내므로(main.cpp) 콘솔 프로그램(cmake·MSBuild)이 자기 콘솔 창을 띄우지 않게 CREATE_NO_WINDOW 로 연다
 int         RunProcess(const std::vector<std::string>& args, const LineFn& log);
+// 실행 중인 RunProcess 자식(과 그 자식)을 모두 끝낸다. 이후 RunProcess 는 바로 -1 (에디터 종료 중 빌드 취소)
+void        CancelAllProcesses();
 
 } // namespace ce::editor::ProjectTools

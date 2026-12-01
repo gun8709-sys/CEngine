@@ -65,23 +65,35 @@ void TypeRegistry::BeginModuleLoad()
     g_moduleLoad = {};
 }
 
-TypeRegistry::ModuleLoadResult TypeRegistry::EndModuleLoad(bool commit)
+TypeRegistry::ModuleLoadResult TypeRegistry::EndModuleLoad(bool commit, const std::function<bool(const TypeInfo*)>& rollbackFilter)
 {
     g_moduleScope = false;
     ModuleLoadResult r = std::move(g_moduleLoad);
     g_moduleLoad = {};
     if (commit) return r;
-    // 되돌리기: 대체는 이전 것으로, 새 이름은 목록에서 뺀다 (뒤에서부터)
+    // 되돌리기. 로드에 실패한 DLL 은 이미 내려가 있을 수 있으므로 새 TypeInfo 는 역참조하지 않는다 (포인터 값만 비교).
+    // rollbackFilter 가 false 인 타입(모듈 초기화 중 처음 등록된 엔진 타입 등)은 그대로 둔다
+    auto& map = TypeMap();
+    auto& all = AllTypes();
+    auto owned = [&](const TypeInfo* t) { return !rollbackFilter || rollbackFilter(t); };
     for (auto it = r.replaced.rbegin(); it != r.replaced.rend(); ++it) {
-        auto* old = const_cast<TypeInfo*>(it->first);
-        TypeMap()[old->name] = old;
-        for (TypeInfo*& t : AllTypes())
+        if (!owned(it->second)) continue;
+        auto* old = const_cast<TypeInfo*>(it->first); // 이전 모듈 (내리지 않으므로 유효)
+        map[old->name] = old;
+        for (TypeInfo*& t : all)
             if (t == it->second) t = old;
     }
     for (TypeInfo* t : r.registered) {
+        if (!owned(t)) continue;
         bool wasReplacement = false;
         for (const auto& p : r.replaced) wasReplacement = wasReplacement || p.second == t;
-        if (!wasReplacement) Unregister(*t);
+        if (wasReplacement) continue;
+        for (auto mit = map.begin(); mit != map.end(); ++mit)
+            if (mit->second == t) {
+                map.erase(mit);
+                break;
+            }
+        all.erase(std::remove(all.begin(), all.end(), t), all.end());
     }
     return {};
 }

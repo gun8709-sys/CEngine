@@ -292,7 +292,7 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
         fresh->m_owner = &go;
         Serialization::CopyProperties(**it, *fresh);
         const bool live = m_playing && go.m_begunPlay;
-        if (live && (*it)->enabled) (*it)->EndPlay();
+        if (live) (*it)->EndPlay(); // 다른 정리 경로(RemovePendingComponents)처럼 enabled 와 상관없이 (꺼 둔 컴포넌트도 구독·물리 정리)
         // EndPlay 가 벡터를 바꿨을 수 있으니 다시 찾는다
         it = std::find_if(go.m_components.begin(), go.m_components.end(), [&](const auto& c) { return c.get() == t.component; });
         if (it == go.m_components.end()) continue;

@@ -37,6 +37,15 @@ $o = M object_get @{ id = "ConsoleBox" }
 $mr = $o.components | Where-Object { $_.type -eq "MeshRenderer" }
 Check ([math]::Abs($mr.roughness - 0.25) -lt 0.001) "comp.set 적용 (roughness $($mr.roughness))"
 
+$r = X "obj.set ConsoleBox active maybe"
+Check (-not $r.ok -and $r.output -like "*on/off*") "bool 속성에 잘못된 값 → 오류 (조용히 무시하지 않음)"
+X "obj.set ConsoleBox name 2024" | Out-Null
+Check ((M object_get @{ id = "2024" }).name -eq "2024") "문자열 속성에 숫자 모양 값 (이름 2024)"
+X "obj.set 2024 name ConsoleBox" | Out-Null
+$g = G 'obj.select "My '
+Check (-not $g.error) "따옴표 안의 공백은 다음 인자로 넘어가지 않음"
+$r = X 'echo "a;b \"c\""'
+Check ($r.ok -and $r.output -eq 'a;b "c"') "따옴표 안 ';' · \`" ($($r.output))"
 $r = X "gc.config 30"
 Check ($r.ok -and $r.output -like "*interval = 30*") "숫자 인자: $($r.output)"
 $r = X "gc.config abc"

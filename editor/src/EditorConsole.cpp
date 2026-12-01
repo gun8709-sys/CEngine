@@ -82,12 +82,80 @@ json ParseValue(const std::string& v)
     return json(v);
 }
 
+// 속성 종류에 맞춰 변환 (속성 쪽은 형식이 다르면 조용히 무시하므로, 맞지 않으면 여기서 오류로 알린다)
+bool TypedValue(const PropertyInfo* p, const std::string& v, json& out, std::string& err)
+{
+    if (!p) { // 모르는 속성: 추측
+        out = ParseValue(v);
+        return true;
+    }
+    const std::string l = Lower(v);
+    switch (p->type) {
+    case PropertyType::Bool:
+        if (l == "1" || l == "true" || l == "on" || l == "yes" || l == "켬") out = true;
+        else if (l == "0" || l == "false" || l == "off" || l == "no" || l == "끔") out = false;
+        else {
+            err = std::string(p->name) + " 은(는) on/off · 1/0 · true/false 여야 합니다";
+            return false;
+        }
+        return true;
+    case PropertyType::Int:
+    case PropertyType::Float: {
+        char* end = nullptr;
+        const double d = std::strtod(v.c_str(), &end);
+        if (v.empty() || *end != '\0') {
+            err = std::string(p->name) + " 은(는) 숫자여야 합니다: " + v;
+            return false;
+        }
+        out = p->type == PropertyType::Int ? json(static_cast<long long>(d)) : json(d);
+        return true;
+    }
+    case PropertyType::Vec2:
+    case PropertyType::Vec3:
+    case PropertyType::Color: {
+        json j = ParseValue(v);
+        const size_t need = p->type == PropertyType::Vec2 ? 2 : p->type == PropertyType::Vec3 ? 3 : 4;
+        if (!j.is_array() || j.size() < (p->type == PropertyType::Color ? 3 : need)) {
+            err = std::string(p->name) + " 은(는) 숫자 " + std::to_string(need) + "개여야 합니다 (예: 1 2 3)";
+            return false;
+        }
+        if (p->type == PropertyType::Color && j.size() == 3) j.push_back(1.0);
+        out = j;
+        return true;
+    }
+    case PropertyType::String:
+    case PropertyType::Enum:
+    case PropertyType::Asset:
+        out = v; // 숫자처럼 보여도 문자열 그대로 (이름 "2024" 등)
+        return true;
+    }
+    out = ParseValue(v);
+    return true;
+}
+
 std::vector<const TypeInfo*> ComponentTypes()
 {
     std::vector<const TypeInfo*> v;
     for (const TypeInfo* t : TypeRegistry::All())
         if (t->factory && !t->hiddenInEditor && t->IsA(Component::StaticType())) v.push_back(t);
     return v;
+}
+
+std::string IdOf(const GameObject* o)
+{
+    char id[24];
+    SDL_snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(o->Id()));
+    return id;
+}
+
+GameObject* FindObj(const std::string& name);
+
+// 인자 "name" 의 오브젝트 (없으면 오류 출력 후 nullptr)
+GameObject* Need(const Args& a, Output& out)
+{
+    GameObject* o = FindObj(a.Str("name"));
+    if (!o) out.Error("오브젝트가 없습니다: %s", a.Str("name").c_str());
+    return o;
 }
 
 GameObject* FindObj(const std::string& name)
@@ -184,7 +252,6 @@ void InstallCandidates()
             if (prev[0] != t.name) continue;
             json schema = json::parse(t.schema, nullptr, false);
             if (!schema.is_object()) break;
-            if (schema.contains("properties") && schema["properties"].is_object()) schema = schema["properties"];
             json tmpl = json::object();
             std::string fields;
             for (auto it = schema.begin(); it != schema.end(); ++it) {
@@ -228,8 +295,7 @@ void InstallCommands()
     Register("scene.open", "<path:scene>", "씬 열기 (Content/ 기준 경로 또는 절대 경로, 저장 안 한 변경은 버림)", [](const Args& a, Output& out) {
         std::string p = a.Str("path");
         if (!std::filesystem::path(reinterpret_cast<const char8_t*>(p.c_str())).is_absolute()) p = Project::ContentDir() + "/" + p;
-        Tool("scene_open", { { "path", p }, { "force", true } }, out, false);
-        out.Print("씬: %s", g_ctx->ScenePath().c_str());
+        if (Tool("scene_open", { { "path", p }, { "force", true } }, out, false)) out.Print("씬: %s", g_ctx->ScenePath().c_str());
     });
     Register("scene.save", "", "현재 씬 저장", [](const Args&, Output& out) {
         if (g_ctx->SaveScene()) out.Print("저장: %s", g_ctx->ScenePath().c_str());
@@ -286,29 +352,59 @@ void InstallCommands()
             return;
         }
         const std::string name = o->name;
-        if (Tool("object_delete", { { "id", name } }, out, false)) out.Print("삭제: %s", name.c_str());
+        // 이름이 아니라 ID 로 (같은 이름이 여럿이면 다른 오브젝트를 지울 수 있다)
+        if (Tool("object_delete", { { "id", IdOf(o) } }, out, false)) out.Print("삭제: %s", name.c_str());
     });
     Register("obj.get", "<name:object>", "오브젝트 정보 (트랜스폼·컴포넌트 속성)", [](const Args& a, Output& out) {
-        Tool("object_get", { { "id", a.Str("name") } }, out);
+        if (GameObject* o = Need(a, out)) Tool("object_get", { { "id", IdOf(o) } }, out);
     });
     Register("obj.set", "<name:object> <property:enum(name|active|position|rotation|scale)> <value:string...>",
              "오브젝트 속성 (position 1 2 3 · active off ...)", [](const Args& a, Output& out) {
-                 if (Tool("object_set_properties", { { "id", a.Str("name") }, { "properties", { { a.Str("property"), ParseValue(a.Str("value")) } } } }, out, false))
+                 GameObject* o = Need(a, out);
+                 if (!o) return;
+                 json v;
+                 std::string err;
+                 if (!TypedValue(o->GetType().FindProperty(a.Str("property")), a.Str("value"), v, err)) {
+                     out.Error("%s", err.c_str());
+                     return;
+                 }
+                 if (Tool("object_set_properties", { { "id", IdOf(o) }, { "properties", { { a.Str("property"), v } } } }, out, false))
                      out.Print("%s.%s = %s", a.Str("name").c_str(), a.Str("property").c_str(), a.Str("value").c_str());
              });
     // ── 컴포넌트 ──
     Register("comp.add", "<name:object> <type:component>", "컴포넌트 추가 (필수 컴포넌트도 함께)", [](const Args& a, Output& out) {
-        if (Tool("component_add", { { "id", a.Str("name") }, { "type", a.Str("type") } }, out, false))
+        GameObject* o = Need(a, out);
+        if (o && Tool("component_add", { { "id", IdOf(o) }, { "type", a.Str("type") } }, out, false))
             out.Print("%s 에 %s 추가", a.Str("name").c_str(), a.Str("type").c_str());
     });
     Register("comp.remove", "<name:object> <component:objcomponent>", "컴포넌트 제거", [](const Args& a, Output& out) {
-        if (Tool("component_remove", { { "id", a.Str("name") }, { "component", a.Str("component") } }, out, false))
+        GameObject* o = Need(a, out);
+        if (o && Tool("component_remove", { { "id", IdOf(o) }, { "component", a.Str("component") } }, out, false))
             out.Print("%s 에서 %s 제거", a.Str("name").c_str(), a.Str("component").c_str());
     });
     Register("comp.set", "<name:object> <component:objcomponent> <property:compprop> <value:string...>",
              "컴포넌트 속성 (Vec3 는 1 2 3, enum 은 이름, 애셋은 GUID)", [](const Args& a, Output& out) {
-                 const json j = { { "id", a.Str("name") }, { "component", a.Str("component") },
-                                  { "properties", { { a.Str("property"), ParseValue(a.Str("value")) } } } };
+                 GameObject* o = Need(a, out);
+                 if (!o) return;
+                 const Component* comp = nullptr;
+                 for (const auto& c : o->Components())
+                     if (Lower(c->GetType().name) == Lower(a.Str("component"))) comp = c.get();
+                 if (!comp) {
+                     out.Error("%s 에 %s 가 없습니다", o->name.c_str(), a.Str("component").c_str());
+                     return;
+                 }
+                 const PropertyInfo* p = comp->GetType().FindProperty(a.Str("property"));
+                 if (!p) {
+                     out.Error("%s 에 속성 %s 가 없습니다", comp->GetType().name, a.Str("property").c_str());
+                     return;
+                 }
+                 json v;
+                 std::string err;
+                 if (!TypedValue(p, a.Str("value"), v, err)) {
+                     out.Error("%s", err.c_str());
+                     return;
+                 }
+                 const json j = { { "id", IdOf(o) }, { "component", comp->GetType().name }, { "properties", { { p->name, v } } } };
                  if (Tool("component_set_properties", j, out, false))
                      out.Print("%s.%s.%s = %s", a.Str("name").c_str(), a.Str("component").c_str(), a.Str("property").c_str(), a.Str("value").c_str());
              });

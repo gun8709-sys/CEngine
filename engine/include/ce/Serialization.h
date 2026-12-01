@@ -28,7 +28,8 @@ std::vector<GameObject*> ObjectsFromString(World& world, const std::string& text
 // 다시 쓴 문자열이 같은지 확인한다. report 에 차이와 크기(전체 대비 델타 %)를 적는다 (MCP serialization_verify)
 bool VerifyDeltaRoundTrip(const World& world, std::string& report);
 
-// from 의 리플렉션 속성을 이름이 같은 to 의 속성에 복사한다 (타입이 달라도 이름·종류가 맞는 것만). 핫 리로드가 쓴다
+// from 의 리플렉션 속성 중 from 클래스 기본값(CDO)과 다른 것만 이름이 같은 to 의 속성에 복사한다 (이름·종류가 맞는 것만).
+// 핫 리로드가 쓴다: 바뀌지 않은 값은 새 클래스의 기본값을 따른다
 void CopyProperties(const Object& from, Object& to);
 
 } // namespace Serialization

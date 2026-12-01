@@ -520,8 +520,9 @@ bool VerifyDeltaRoundTrip(const World& world, std::string& report)
 
 void CopyProperties(const Object& from, Object& to)
 {
+    // 델타: from 의 클래스 기본값과 다른 값만 옮긴다 (핫 리로드에서 코드로 바꾼 기본값이 기존 컴포넌트에도 적용되게)
     json j = json::object();
-    detail::WriteProperties(from, j);
+    detail::WritePropertiesDelta(from, j);
     detail::ReadProperties(to, j);
 }
 

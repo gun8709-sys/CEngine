@@ -33,12 +33,20 @@ C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 
   - `cmake/CEProject.cmake`: `<이름>Module` SHARED — `$<COMPILE_ONLY:ce_engine>` 로 include·정의만 받고, 에디터 가져오기 라이브러리에 링크한다.
     에디터 exe 에 빌드 의존을 걸지 않아 실행 중에도 빌드된다. `/PDBALTPATH:%_PDB%` 로 복사본 옆의 PDB 를 디버거가 찾는다.
 - **빌드**: `ProjectTools::BuildModule` — `cmake --build --target <이름>Module -- /p:BuildProjectReferences=false` (엔진 라이브러리 최신 검사 생략, 수정한 .cpp 만 컴파일 + 링크, 보통 1~2초).
-  소스 파일 목록이 바뀌었으면 먼저 CMake 구성. 처음 빌드(`BuildProject`)는 에디터 → 모듈 순서.
+  - 이 방식은 ZERO_CHECK 가 돌지 않아 GLOB 변경이 자동으로 반영되지 않는다.
+    그래서 빌드 트리의 `<이름>Module.vcxproj` 에 든 소스 목록과 `Source/` 를 비교해, 다르면 CMake 구성부터 한다. 직전 컴파일이 실패했을 때도 구성부터 한다.
+  - 처음 빌드(`BuildProject`)는 에디터 → 모듈 순서다.
+  - 에디터를 시작할 때 소스가 모듈 DLL 보다 새로우면 툴바에 "소스 바뀜"으로 표시한다 (예: VS 에서 에디터만 빌드하고 실행한 경우).
+  - 빌드 중에는 "솔루션 생성"·"다시 빌드하고 다시 열기" 를 막는다. 새 C++ 컴포넌트는 다음 컴파일 때 구성된다 (같은 빌드 폴더에서 CMake 가 겹치지 않게).
+  - 빌드 중에 에디터를 닫으면 자식 cmake·MSBuild 를 Job 객체로 한꺼번에 끝낸다 (`ProjectTools::CancelAllProcesses`).
 - **교체** (`editor/src/HotReload.cpp`, 메인 스레드 · 게임 Tick 밖):
-  1. 빌드 결과를 `HotReload/<pid>-<n>/` 로 복사해 `LoadLibrary` (원본은 잠기지 않아 다음 빌드가 덮어쓴다)
+  1. 빌드 결과를 `HotReload/<pid>-<n>/` 로 복사해 `LoadLibraryExW`(`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`)로 연다. 원본은 잠기지 않아 다음 빌드가 덮어쓸 수 있다.
   2. `TypeRegistry::BeginModuleLoad/EndModuleLoad` — DLL 정적 초기화(`CE_PROJECT_AUTOREGISTER`)가 등록하는 같은 이름 타입이 이전 것을 대체한다.
-     DLL 이미지 안에 있는 TypeInfo 만 모듈 타입으로 본다. 로드 실패면 등록을 되돌린다
-  3. `World::ReplaceComponentTypes` — 에디터 월드·PIE 월드에서 이전 모듈 타입 컴포넌트를 같은 자리의 새 객체로 (`Serialization::CopyProperties`)
+     - DLL 이미지 안에 있는 TypeInfo 만 모듈 타입으로 본다.
+     - 로드에 실패하면 등록을 되돌린다. 이미 내려간 DLL 의 TypeInfo 는 역참조하지 않는다 (`VirtualQuery` 로 MEM_FREE 인 것만 되돌림).
+  3. `World::ReplaceComponentTypes` — 에디터 월드·PIE 월드에서 이전 모듈 타입 컴포넌트를 같은 자리의 새 객체로 바꾼다.
+     - `Serialization::CopyProperties` 는 델타 복사다. 이전 기본값과 같은 값은 코드에서 바꾼 새 기본값을 따른다.
+     - PIE 중이면 이전 것은 (꺼져 있어도) `EndPlay`, 새 것은 켜져 있으면 `BeginPlay` 를 받는다.
   4. 이전 DLL 은 내리지 않는다 — 남은 객체·CDO·함수 포인터가 계속 유효하다. 복사본 폴더는 다음 실행 때 지운다
 - 실행 취소 기록은 직렬화 문자열이라 교체 영향을 받지 않는다.
 - 게임 실행 파일(Standalone/PIP/트레이 플레이)은 핫 리로드로 바뀌지 않는다 — 다음 전체 빌드 때 갱신.
@@ -46,6 +54,7 @@ C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 
 ## 제약
 
 - Windows · MSVC (Visual Studio 생성기) 에디터에서만. 다른 플랫폼은 모듈을 정적으로 링크한다.
+- CMake 3.27 이상 (`$<COMPILE_ONLY:>`). 그보다 낮으면 모듈 DLL 없이 구성한다 (경고). 생성되는 프로젝트 CMakeLists 는 3.27 을 요구한다.
 - 모듈이 엔진 전역 데이터 변수를 직접 참조하면 링크되지 않는다 (함수만 가져온다). 엔진 API 는 함수·정적 지역 변수 방식이라 해당 없음.
 - `GameObject` 파생 클래스·애셋 클래스는 교체하지 않는다 (컴포넌트만). 해당 객체는 이전 코드로 남는다.
 - 모듈의 전역·정적 변수는 새 DLL 에서 초기값으로 시작한다.

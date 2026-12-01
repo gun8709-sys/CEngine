@@ -1206,7 +1206,8 @@ void EditorApp::DrawProjectMenu()
         }
         if (ImGui::MenuItem("프로젝트 폴더 열기")) SDL_OpenURL(("file:///" + Project::ProjectDir()).c_str());
         ImGui::Separator();
-        if (ImGui::MenuItem("Visual Studio 솔루션 생성")) {
+        // 핫 리로드 빌드 중에는 같은 빌드 폴더에 CMake 를 따로 돌리지 않는다
+        if (ImGui::MenuItem("Visual Studio 솔루션 생성", nullptr, false, !HotReload::IsCompiling())) {
             std::string sln, err;
             m_projectMessage = PT::GenerateSolution(file, sln, err) ? "솔루션 생성: " + sln : "솔루션 생성 실패: " + err;
             CE_LOGI(Editor, "%s", m_projectMessage.c_str());
@@ -1228,7 +1229,7 @@ void EditorApp::DrawProjectMenu()
             }
             std::string reason;
             const bool needs = PT::NeedsBuild(file, PT::RunningConfig(), &reason);
-            if (ImGui::MenuItem("C++ 모듈 다시 빌드하고 에디터 다시 열기", nullptr, false, true))
+            if (ImGui::MenuItem("C++ 모듈 다시 빌드하고 에디터 다시 열기", nullptr, false, !HotReload::IsCompiling()))
                 RelaunchWith({ PT::EngineEditorExe(), file });
             if (needs) ImGui::TextDisabled("  %s", reason.c_str());
         }
@@ -1268,7 +1269,8 @@ void EditorApp::DrawNewCppComponent()
         if (!PT::AddCppComponent(Project::ProjectFile(), m_newCppName, header, err)) {
             m_projectMessage = err;
         } else {
-            PT::GenerateSolution(Project::ProjectFile(), sln, err);
+            // 컴파일 중이면 솔루션 생성은 건너뛴다 — 대기 중인 컴파일이 파일 목록 변화를 보고 CMake 구성부터 한다
+            if (!HotReload::IsCompiling()) PT::GenerateSolution(Project::ProjectFile(), sln, err);
             // C++ 프로젝트 에디터면 바로 컴파일해 핫 리로드 (몇 초 뒤 컴포넌트 추가 메뉴에 나타난다)
             const bool hot = HotReload::Compile("새 C++ 컴포넌트");
             m_projectMessage = "만들었습니다: " + header +
@@ -1277,7 +1279,9 @@ void EditorApp::DrawNewCppComponent()
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
+    ImGui::BeginDisabled(HotReload::IsCompiling());
     const bool rebuild = ImGui::Button("빌드하고 다시 열기", ImVec2(160, 0));
+    ImGui::EndDisabled();
     RememberRect("cpp_build_reopen");
     if (rebuild) {
         ImGui::CloseCurrentPopup();

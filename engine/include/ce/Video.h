@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -156,6 +157,8 @@ private:
     std::shared_ptr<TextureAsset>   m_frame;
     std::string m_openedGuid;
     double      m_time = 0.0;
+    std::chrono::steady_clock::time_point m_lastAdvance{};
+    bool        m_clockStarted = false;
     bool        m_playing = false;
     bool        m_paused = false;
     bool        m_editorPreview = false;

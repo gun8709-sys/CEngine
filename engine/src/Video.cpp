@@ -368,7 +368,7 @@ bool Transcode(const std::string& src, const std::string& dst, const TranscodeOp
     wa->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
     // MF_MPEG4SINK_MOOV_BEFORE_MDAT 은 쓰지 않는다: 이 싱크 조합에서 청크 위치가 어긋난 파일이 나왔다. 로컬 파일은 moov 가 끝에 있어도
     // 첫 프레임까지 시간이 원본보다 짧았다 (측정: Video::MeasureFirstFrameMs, 패키징 로그)
-    wa->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
+    // MF_SINK_WRITER_DISABLE_THROTTLING 은 켜지 않는다: 동기 읽기 루프에서 소프트웨어 인코더가 느리면 프레임이 메모리에 끝없이 쌓인다
     ComPtr<IMFSinkWriter> writer;
     // 읽기·쓰기 바이트 스트림을 직접 만든다
     ComPtr<IMFByteStream> outStream;
@@ -401,17 +401,26 @@ bool Transcode(const std::string& src, const std::string& dst, const TranscodeOp
         MFSetAttributeSize(i.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(outW), static_cast<UINT32>(outH));
         MFSetAttributeRatio(i.Get(), MF_MT_FRAME_RATE, fpsNum, fpsDen);
         MFSetAttributeRatio(i.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        if (FAILED(hr = writer->SetInputMediaType(vs, i.Get(), nullptr))) {
+        // 로드·탐색이 빠르도록: B 프레임 없음(첫 프레임을 바로 디코딩), GOP = keyframeSeconds, 가변 비트레이트.
+        // 인코더가 만들어질 때 적용되도록 SetInputMediaType 의 인코딩 매개변수로 넘긴다 (뒤에서 ICodecAPI 로도 한 번 더)
+        const UINT32 gop = static_cast<UINT32>(std::max(1.0, std::round(fps * opt.keyframeSeconds)));
+        ComPtr<IMFAttributes> enc;
+        MFCreateAttributes(&enc, 5);
+        enc->SetUINT32(CODECAPI_AVEncMPVGOPSize, gop);
+        enc->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+        enc->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_UnconstrainedVBR);
+        enc->SetUINT32(CODECAPI_AVEncCommonMeanBitRate, bitrate);
+        enc->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, 100);
+        if (FAILED(hr = writer->SetInputMediaType(vs, i.Get(), enc.Get())) && FAILED(hr = writer->SetInputMediaType(vs, i.Get(), nullptr))) {
             res.error = "H.264 입력 형식 설정 실패 (" + Hr(hr) + ")";
             return false;
         }
-        // 로드·탐색이 빠르도록: B 프레임 없음(첫 프레임을 바로 디코딩), GOP = keyframeSeconds, 가변 비트레이트
         ComPtr<ICodecAPI> codec;
         if (SUCCEEDED(writer->GetServiceForStream(vs, GUID_NULL, IID_PPV_ARGS(&codec)))) {
             VARIANT v;
             VariantInit(&v);
             v.vt = VT_UI4;
-            v.ulVal = static_cast<ULONG>(std::max(1.0, std::round(fps * opt.keyframeSeconds)));
+            v.ulVal = gop;
             codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
             v.ulVal = 0;
             codec->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
@@ -508,6 +517,7 @@ struct Decoder::Impl
     struct Frame
     {
         double pts = 0;
+        int    w = 0, h = 0; // 프레임마다 (도중에 해상도가 바뀌어도 큐에 남은 프레임은 자기 크기)
         std::vector<uint8_t> rgba;
     };
     static constexpr size_t kMaxFrames = 4;    // 앞질러 디코딩해 두는 프레임
@@ -584,10 +594,10 @@ struct Decoder::Impl
             if (!CopyRgb32(s.Get(), w, h, stride, f.rgba)) continue;
             lastPts = static_cast<double>(ts) / 1e7;
             f.pts = loopBase + lastPts;
+            f.w = static_cast<int>(w);
+            f.h = static_cast<int>(h);
             if (firstFrameMs < 0.0) firstFrameMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - openTime).count();
             std::lock_guard<std::mutex> lock(mutex);
-            frameW = static_cast<int>(w);
-            frameH = static_cast<int>(h);
             frames.push_back(std::move(f));
         }
     }
@@ -636,7 +646,6 @@ struct Decoder::Impl
         videoEnded = true;
     }
 
-    int frameW = 0, frameH = 0;
 };
 
 Decoder::Decoder() : m(std::make_unique<Impl>()) {}
@@ -677,7 +686,11 @@ bool Decoder::Open(const std::string& path, bool loop, bool withAudio, float vol
 void Decoder::Close()
 {
     if (!m) return;
-    m->stop = true;
+    {
+        // mutex 안에서 세운다: 영상 스레드가 조건을 확인한 직후·잠들기 직전에 신호를 놓치면 join 이 끝나지 않는다
+        std::lock_guard<std::mutex> lock(m->mutex);
+        m->stop = true;
+    }
     m->cv.notify_all();
     if (m->videoThread.joinable()) m->videoThread.join();
     if (m->audioThread.joinable()) m->audioThread.join();
@@ -702,12 +715,12 @@ bool Decoder::FetchFrame(double time, std::vector<uint8_t>& rgba, int& width, in
         m->frames.pop_front();
     }
     Impl::Frame& f = m->frames.front();
+    width = f.w;
+    height = f.h;
     std::swap(rgba, f.rgba);
     if (!f.rgba.empty()) m->pool.push_back(std::move(f.rgba));
     m->lastShownPts = f.pts;
     m->frames.pop_front();
-    width = m->frameW;
-    height = m->frameH;
     m->cv.notify_all();
     return true;
 }
@@ -786,6 +799,9 @@ bool VideoPlayer::DrawsOnMesh() const
 
 void VideoPlayer::Play()
 {
+    // 이전 재생을 먼저 닫는다 (아래에서 실패해도 "재생 중" 으로 남지 않게)
+    if (m_decoder) m_decoder->Close();
+    m_playing = false;
     auto asset = AssetManager::Get<VideoAsset>(video);
     if (!asset) {
         if (video.IsSet()) CE_LOGW(Video, "동영상 애셋을 찾지 못했습니다: %s", video.guid.c_str());
@@ -808,6 +824,7 @@ void VideoPlayer::Play()
     m_openedGuid = video.guid;
     m_frame->width = m_frame->height = 0; // 새 첫 프레임이 올 때까지 그리지 않는다
     m_time = 0.0;
+    m_clockStarted = false;
     m_playing = true;
     m_paused = false;
     CE_LOGI(Video, "재생: %s (%dx%d, %.1f초%s)", asset->name.c_str(), m_decoder->GetInfo().width, m_decoder->GetInfo().height,
@@ -825,13 +842,21 @@ void VideoPlayer::Stop()
 void VideoPlayer::Pause(bool paused)
 {
     m_paused = paused;
+    m_clockStarted = false; // 다시 시작할 때 멈춰 있던 시간을 더하지 않게
     if (m_decoder) m_decoder->SetPaused(paused);
 }
 
 void VideoPlayer::Advance(float dt)
 {
     if (!m_playing || m_paused || !m_decoder) return;
-    m_time += static_cast<double>(dt) * std::max(0.1f, playbackSpeed);
+    // 재생 시각은 실제 경과 시간으로 (게임 dt 는 0.05초에서 잘려 끊김·저fps 때 소리보다 영원히 뒤처진다).
+    // 일시정지·Tick 이 오지 않은 긴 공백(0.25초 넘게)은 시각을 멈춘 것으로 본다
+    const auto now = std::chrono::steady_clock::now();
+    double elapsed = static_cast<double>(dt);
+    if (m_clockStarted) elapsed = std::min(std::chrono::duration<double>(now - m_lastAdvance).count(), 0.25);
+    m_lastAdvance = now;
+    m_clockStarted = true;
+    m_time += elapsed * std::max(0.1f, playbackSpeed);
     int w = 0, h = 0;
     if (m_decoder->FetchFrame(m_time, m_frame->pixels, w, h)) {
         if (m_frame->width == 0) // 첫 프레임: 로드 시간 기록 (패키지 압축 전후 비교, docs/VIDEO.md)

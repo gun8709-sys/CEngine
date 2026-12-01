@@ -595,7 +595,7 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         ImGui::BeginDisabled(running || !Video::IsSupported());
         if (ImGui::Button(running ? "압축 시험 중..." : "패키징 압축 미리 시험")) {
             const std::string src = v->SourcePath();
-            const std::string dst = Project::SavedDir() + "/VideoPack/" + v->name + ".mp4";
+            const std::string dst = Project::SavedDir() + "/VideoPack/" + v->name + "_" + v->guid.substr(0, 8) + ".mp4";
             SDL_CreateDirectory((Project::SavedDir() + "/VideoPack").c_str());
             const VideoPackSettings ps{ static_cast<int>(v->compression), v->maxHeight, v->audioKbps };
             {

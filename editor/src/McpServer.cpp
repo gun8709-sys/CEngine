@@ -97,7 +97,11 @@ GameObject* FindObject(EditorContext& ctx, const json& args, const char* key = "
     if (!args.contains(key)) Fail(std::string("'") + key + "' 가 필요합니다 (오브젝트 ID 또는 이름)");
     World& w = ctx.ActiveWorld();
     const std::string s = args[key].get<std::string>();
-    if (GameObject* o = w.Find(SDL_strtoull(s.c_str(), nullptr, 16))) return o;
+    // 문자열 전체가 16진수일 때만 ID 로 본다 ("Bed"·"Face" 같은 이름이 ID 로 잡히지 않게). ID 로 못 찾으면 이름으로
+    char* end = nullptr;
+    const unsigned long long id = SDL_strtoull(s.c_str(), &end, 16);
+    if (!s.empty() && end && *end == '\0')
+        if (GameObject* o = w.Find(id)) return o;
     if (GameObject* o = w.FindByName(s)) return o;
     Fail("오브젝트를 찾지 못했습니다: " + s);
 }
@@ -785,7 +789,7 @@ const std::vector<Tool>& Tools()
               VideoPackSettings ps{ a.value("compression", static_cast<int>(v->compression)), a.value("maxHeight", v->maxHeight), v->audioKbps };
               SDL_CreateDirectory((Project::SavedDir() + "/VideoPack").c_str());
               VideoPackResult r;
-              const bool ok = PackVideo(v->SourcePath(), Project::SavedDir() + "/VideoPack/" + v->name + ".mp4", ps, r);
+              const bool ok = PackVideo(v->SourcePath(), Project::SavedDir() + "/VideoPack/" + v->name + "_" + v->guid.substr(0, 8) + ".mp4", ps, r);
               return json{ { "ok", ok }, { "compressed", r.compressed }, { "bytesBefore", r.bytesBefore }, { "bytesAfter", r.bytesAfter },
                            { "width", r.width }, { "height", r.height }, { "videoKbps", r.videoKbps }, { "encodeSeconds", r.encodeSeconds },
                            { "firstFrameBeforeMs", r.firstFrameBeforeMs }, { "firstFrameAfterMs", r.firstFrameAfterMs },
@@ -976,15 +980,16 @@ const std::vector<Tool>& Tools()
           [](ToolCtx&, const json&) {
               std::string sln, err;
               std::vector<std::string> lines;
+              if (HotReload::IsCompiling()) Fail("핫 리로드 컴파일 중입니다 — 끝난 뒤 다시 시도하세요");
               if (!ProjectTools::GenerateSolution(Project::ProjectFile(), sln, err, [&](const std::string& l) { lines.push_back(l); }))
                   Fail("솔루션 생성 실패: " + err);
               return json{ { "solution", sln }, { "outputTail", lines.size() > 20 ? std::vector<std::string>(lines.end() - 20, lines.end()) : lines } };
           } },
-        { "project_add_cpp_component", "프로젝트 Source 에 C++ 컴포넌트(.h/.cpp) 추가 후 솔루션 재생성. C++ 프로젝트 에디터면 바로 컴파일·핫 리로드 (hot_reload_status 로 완료 확인)", R"({"properties":{"name":{"type":"string"}},"required":["name"]})",
+        { "project_add_cpp_component", "프로젝트 Source 에 C++ 컴포넌트(.h/.cpp) 추가 후 솔루션 재생성. C++ 프로젝트 에디터면 바로 컴파일·핫 리로드 (hot_reload_status 로 완료 확인)", R"({"name":{"type":"string"}})",
           [](ToolCtx&, const json& a) {
               std::string header, err, sln;
               if (!ProjectTools::AddCppComponent(Project::ProjectFile(), a.value("name", std::string()), header, err)) Fail(err);
-              ProjectTools::GenerateSolution(Project::ProjectFile(), sln, err);
+              if (!HotReload::IsCompiling()) ProjectTools::GenerateSolution(Project::ProjectFile(), sln, err); // 컴파일 중이면 다음 컴파일이 구성부터
               const bool compiling = HotReload::Compile("MCP 새 C++ 컴포넌트");
               return json{ { "header", header }, { "solution", sln }, { "hotReload", compiling } };
           } },

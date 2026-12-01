@@ -10,6 +10,8 @@
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <map>
+#include <set>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -186,54 +188,98 @@ int CopyTree(const std::string& src, const std::string& dst, const std::vector<s
 
 } // namespace
 
+namespace {
+// 패키지 안의 .video 가 압축본을 가리키게 (원본 이름·해상도)
+bool PointVideoAssetTo(const std::string& assetPath, const std::string& fileName, const VideoPackResult& r)
+{
+    std::string text;
+    if (SDL_IOStream* io = SDL_IOFromFile(assetPath.c_str(), "rb")) {
+        const Sint64 n = SDL_GetIOSize(io);
+        text.resize(static_cast<size_t>(std::max<Sint64>(0, n)));
+        if (n > 0) SDL_ReadIO(io, text.data(), text.size());
+        SDL_CloseIO(io);
+    }
+    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if (!j.is_object() || !j.contains("data") || !j["data"].is_object()) return false;
+    j["data"]["source"] = fileName;
+    j["data"]["width"] = r.width;
+    j["data"]["height"] = r.height;
+    const std::string outText = j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+    MakeWritable(assetPath);
+    SDL_IOStream* io = SDL_IOFromFile(assetPath.c_str(), "wb");
+    if (!io) return false;
+    const bool ok = SDL_WriteIO(io, outText.data(), outText.size()) == outText.size();
+    SDL_CloseIO(io);
+    return ok;
+}
+std::string LowerPath(std::string s)
+{
+    for (char& c : s) c = c == '\\' ? '/' : static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+} // namespace
+
 int Packager::PackVideos(const std::string& outContent)
 {
+    struct Done
+    {
+        std::string finalName;
+        VideoPackResult r;
+    };
+    std::map<std::string, Done> bySource; // 같은 원본을 가리키는 애셋은 한 번만 압축하고 결과를 나눠 쓴다
+    std::set<std::string> taken;          // 출력 폴더에서 이미 쓰는 파일 (다른 애셋의 원본·압축본) — 덮어쓰지 않는다
+    auto dirOf = [&](const VideoJob& j) {
+        const std::string assetPath = outContent + "/" + j.relAsset;
+        return assetPath.substr(0, assetPath.find_last_of('/'));
+    };
+    for (const VideoJob& j : m_videoJobs) taken.insert(LowerPath(dirOf(j) + "/" + j.source));
     int done = 0;
     int64_t before = 0, after = 0;
     for (const VideoJob& j : m_videoJobs) {
         const std::string assetPath = outContent + "/" + j.relAsset;
-        const std::string dir = assetPath.substr(0, assetPath.find_last_of('/'));
+        const std::string dir = dirOf(j);
         const std::string copied = dir + "/" + j.source; // CopyTree 가 복사해 둔 원본
+        const std::string key = LowerPath(copied);
+        if (auto it = bySource.find(key); it != bySource.end()) {
+            if (it->second.r.compressed && !PointVideoAssetTo(assetPath, it->second.finalName, it->second.r))
+                CE_LOGE(Package, "동영상 애셋을 고치지 못했습니다: %s", assetPath.c_str());
+            CE_LOGI(Package, "동영상 %s: 같은 원본(%s) — 앞의 결과 사용", j.relAsset.c_str(), j.source.c_str());
+            ++done;
+            continue;
+        }
         const size_t dot = j.source.find_last_of('.');
         const std::string stem = dot == std::string::npos ? j.source : j.source.substr(0, dot);
-        const std::string finalName = stem + ".mp4";
+        // 최종 이름: <stem>.mp4. 다른 파일과 겹치면 <stem>_packed[N].mp4
+        std::string finalName = stem + ".mp4";
+        for (int n = 1; LowerPath(dir + "/" + finalName) != key && (taken.count(LowerPath(dir + "/" + finalName)) ||
+                                                                     SDL_GetPathInfo((dir + "/" + finalName).c_str(), nullptr));
+             ++n)
+            finalName = stem + "_packed" + (n > 1 ? std::to_string(n) : std::string()) + ".mp4";
         const std::string tmp = dir + "/" + stem + ".packing.mp4";
         VideoPackResult r;
         PackVideo(copied, tmp, j.settings, r);
-        before += r.bytesBefore;
-        after += r.bytesAfter;
         if (r.compressed) {
+            // 압축본을 먼저 제자리에 두고 (같은 이름이면 원본을 대체), 성공한 뒤에만 원본을 지운다
             std::error_code ec;
-            MakeWritable(copied);
-            std::filesystem::remove(FsPath(copied), ec);
+            MakeWritable(dir + "/" + finalName);
             std::filesystem::rename(FsPath(tmp), FsPath(dir + "/" + finalName), ec);
             if (ec) {
-                CE_LOGE(Package, "동영상 이름 바꾸기 실패 %s: %s", tmp.c_str(), ec.message().c_str());
-                continue;
-            }
-            // 패키지 안의 애셋이 압축본을 가리키게 (원본 이름·해상도)
-            std::string text;
-            if (SDL_IOStream* io = SDL_IOFromFile(assetPath.c_str(), "rb")) {
-                const Sint64 n = SDL_GetIOSize(io);
-                text.resize(static_cast<size_t>(std::max<Sint64>(0, n)));
-                if (n > 0) SDL_ReadIO(io, text.data(), text.size());
-                SDL_CloseIO(io);
-            }
-            nlohmann::json j2 = nlohmann::json::parse(text, nullptr, false);
-            if (j2.is_object() && j2.contains("data") && j2["data"].is_object()) {
-                j2["data"]["source"] = finalName;
-                j2["data"]["width"] = r.width;
-                j2["data"]["height"] = r.height;
-                const std::string outText = j2.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
-                MakeWritable(assetPath);
-                if (SDL_IOStream* io = SDL_IOFromFile(assetPath.c_str(), "wb")) {
-                    SDL_WriteIO(io, outText.data(), outText.size());
-                    SDL_CloseIO(io);
-                }
+                CE_LOGE(Package, "동영상 압축본을 두지 못해 원본을 씁니다 %s: %s", tmp.c_str(), ec.message().c_str());
+                std::filesystem::remove(FsPath(tmp), ec);
+                r.compressed = false;
+                r.bytesAfter = r.bytesBefore;
             } else {
-                CE_LOGE(Package, "동영상 애셋을 고치지 못했습니다: %s", assetPath.c_str());
+                if (LowerPath(dir + "/" + finalName) != key) {
+                    MakeWritable(copied);
+                    std::filesystem::remove(FsPath(copied), ec);
+                }
+                taken.insert(LowerPath(dir + "/" + finalName));
+                if (!PointVideoAssetTo(assetPath, finalName, r)) CE_LOGE(Package, "동영상 애셋을 고치지 못했습니다: %s", assetPath.c_str());
             }
         }
+        bySource[key] = { finalName, r };
+        before += r.bytesBefore;
+        after += r.bytesAfter;
         ++done;
         if (r.compressed && !r.loadTimeOk) CE_LOGW(Package, "동영상 %s: %s", j.relAsset.c_str(), r.note.c_str());
         else CE_LOGI(Package, "동영상 %s: %s", j.relAsset.c_str(), r.note.c_str());

@@ -146,5 +146,5 @@ struct AutoRegister
                                                             [[maybe_unused]] ::ce::Console::Output& out)
 // 변수 정의 (전역 변수 + 등록)
 #define CE_CONSOLE_VAR(Type, Var, Name, Default, Help)                                                                   \
-    Type Var = Default;                                                                                                  \
-    static const bool CE_CONSOLE_CONCAT(ceConsoleVar_, __LINE__) = ::ce::Console::RegisterVar(Name, &Var, Help)
+    Type Var = (Default);                                                                                                \
+    static const bool CE_CONSOLE_CONCAT(ceConsoleVar_, __LINE__) = ::ce::Console::RegisterVar((Name), &(Var), (Help))

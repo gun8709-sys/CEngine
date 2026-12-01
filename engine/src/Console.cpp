@@ -126,30 +126,42 @@ std::vector<Token> Tokenize(const std::string& s, bool* trailingSpace = nullptr)
 {
     std::vector<Token> out;
     size_t i = 0;
+    bool quoted = false;
     while (i < s.size()) {
         while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
         if (i >= s.size()) break;
         Token t;
         t.begin = i;
-        bool quoted = false;
+        quoted = false;
         while (i < s.size() && (quoted || (s[i] != ' ' && s[i] != '\t'))) {
+            // 따옴표 안의 \" · \\ 는 글자 그대로
+            if (quoted && s[i] == '\\' && i + 1 < s.size() && (s[i + 1] == '"' || s[i + 1] == '\\')) {
+                t.text += s[i + 1];
+                i += 2;
+                continue;
+            }
             if (s[i] == '"') quoted = !quoted;
             else t.text += s[i];
             ++i;
         }
         out.push_back(std::move(t));
     }
-    if (trailingSpace) *trailingSpace = !s.empty() && (s.back() == ' ' || s.back() == '\t');
+    // 따옴표가 열린 채 끝나면 끝의 공백은 값의 일부 (다음 인자로 넘어가지 않는다)
+    if (trailingSpace) *trailingSpace = !quoted && !s.empty() && (s.back() == ' ' || s.back() == '\t');
     return out;
 }
 
-// ';' 로 나눈다 (따옴표 안은 제외). 각 조각의 시작 위치도
+// ';' 로 나눈다 (따옴표 안은 제외, 따옴표 안의 \" 는 닫는 따옴표가 아님). 각 조각의 시작 위치도
 std::vector<std::pair<std::string, size_t>> SplitCommands(const std::string& line)
 {
     std::vector<std::pair<std::string, size_t>> out;
     bool quoted = false;
     size_t start = 0;
     for (size_t i = 0; i <= line.size(); ++i) {
+        if (quoted && i + 1 < line.size() && line[i] == '\\' && (line[i + 1] == '"' || line[i + 1] == '\\')) {
+            ++i;
+            continue;
+        }
         if (i < line.size() && line[i] == '"') quoted = !quoted;
         if (i == line.size() || (line[i] == ';' && !quoted)) {
             out.emplace_back(line.substr(start, i - start), start);
@@ -171,7 +183,9 @@ bool ParseInt(const std::string& s, int& out)
     if (s.empty()) return false;
     char* end = nullptr;
     errno = 0;
-    const long v = std::strtol(s.c_str(), &end, 0);
+    // 10진 (앞의 0 을 8진으로 읽지 않는다). 16진은 0x 접두어만
+    const bool hex = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    const long v = std::strtol(s.c_str(), &end, hex ? 16 : 10);
     if (errno != 0 || *end != '\0' || v < INT_MIN || v > INT_MAX) return false;
     out = static_cast<int>(v);
     return true;
@@ -277,7 +291,8 @@ void RunOne(const std::string& cmdLine, Output& out)
             if (ti < toks.size()) {
                 v = cmdLine.substr(toks[ti].begin);
                 while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
-                if (v.size() >= 2 && v.front() == '"' && v.back() == '"' && toks.size() == ti + 1) v = v.substr(1, v.size() - 2);
+                // 따옴표로 감싼 한 덩어리면 토큰 값 그대로 (따옴표를 벗기고 \" · \\ 를 푼 것). 아니면 원문 (JSON 등)
+                if (v.size() >= 2 && v.front() == '"' && v.back() == '"' && toks.size() == ti + 1) v = toks[ti].text;
                 ti = toks.size();
             }
         } else if (ti < toks.size()) {
@@ -318,11 +333,15 @@ void RunOne(const std::string& cmdLine, Output& out)
         out.Print("%s = %s", e->name.c_str(), VarValue(*e).c_str());
         return;
     }
-    const CommandFn fn = e->fn; // 명령이 자기 자신을 다시 등록해도 안전하게 복사
+    // 명령이 자기 자신을 다시 등록·해제해도 안전하게 복사 (실행 뒤 e 는 무효일 수 있다)
+    const CommandFn fn = e->fn;
+    const std::string name = e->name;
     try {
         fn(args, out);
     } catch (const std::exception& ex) {
-        out.Error("%s 실패: %s", e->name.c_str(), ex.what());
+        out.Error("%s 실패: %s", name.c_str(), ex.what());
+    } catch (...) {
+        out.Error("%s 실패: 알 수 없는 예외", name.c_str());
     }
 }
 
@@ -568,11 +587,15 @@ Guide BuildGuide(const std::string& text)
     } else if (a.type == "bool") {
         cands = { { "on", "켬 (1)" }, { "off", "끔 (0)" } };
     } else if (auto it = CandidateTypes().find(a.type); it != CandidateTypes().end()) {
-        {
         std::vector<std::string> previous;
         for (size_t i = 1; i < toks.size() && i <= argIndex; ++i) previous.push_back(toks[i].text);
-        cands = it->second.fn(typed, previous);
-    }
+        try { // 프로젝트 모듈이 등록한 후보 함수가 던져도 입력 중 매 프레임 죽지 않게
+            cands = it->second.fn(typed, previous);
+        } catch (const std::exception& ex) {
+            g.error = std::string("후보 목록 오류: ") + ex.what();
+        } catch (...) {
+            g.error = "후보 목록 오류";
+        }
     }
     std::vector<std::pair<int, size_t>> ranked;
     for (size_t i = 0; i < cands.size(); ++i) {

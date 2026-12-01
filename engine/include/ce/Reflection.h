@@ -183,7 +183,8 @@ public:
     };
     static void BeginModuleLoad();
     // commit = false 면 이 범위의 등록·대체를 되돌린다 (DLL 로드 실패)
-    static ModuleLoadResult EndModuleLoad(bool commit = true);
+    // rollbackFilter: 되돌릴 타입인지 (비우면 전부). 실패한 DLL 의 TypeInfo 는 역참조하지 않는다
+    static ModuleLoadResult EndModuleLoad(bool commit = true, const std::function<bool(const TypeInfo*)>& rollbackFilter = {});
     // 목록에서 뺀다 (모듈에서 클래스를 지운 경우). 타입 정보 자체는 그대로 살아 있다
     static bool Unregister(const TypeInfo& type);
 };

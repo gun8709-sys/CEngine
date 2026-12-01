@@ -49,6 +49,8 @@ void Tick(EditorContext& ctx);
 bool Compile(const char* reason);
 void SetLiveCoding(bool enable);
 const Status& GetStatus();
+// 백그라운드 빌드 중 (같은 빌드 폴더에 CMake 구성·빌드를 따로 돌리지 말 것)
+bool          IsCompiling();
 const char*   StateName(State s);
 
 } // namespace HotReload

@@ -67,9 +67,11 @@ ce_use_shaders(ce_editor)
 # 프로젝트 솔루션: 프로젝트 C++ 모듈 DLL(핫 리로드)이 가져다 쓰도록 엔진·SDL 심볼을 이 exe 에서 내보낸다 (cmake/CEProject.cmake, docs/HOT_RELOAD.md)
 if(CE_PROJECT_NAME AND WIN32 AND MSVC)
     set(_ce_def_dir ${CMAKE_BINARY_DIR}/HotReload)
-    # 미리 컴파일된 헤더(pch) 오브젝트는 뺀다 (__ · __@@_PchSym_ 같은 가짜 기호가 나온다)
+    # 미리 컴파일된 헤더(pch) 오브젝트는 뺀다 (__ · __@@_PchSym_ 같은 가짜 기호가 나온다).
+    # 파일 이름(cmake_pch.c.obj · cmake_pch.cxx.obj · pch.obj · pch_cpp.obj)에만 맞춘다 — 경로에 "pch" 가 든 폴더는 그대로
+    set(_ce_pch_re "/(cmake_)?pch[^/]*\\.obj$")
     file(GENERATE OUTPUT ${_ce_def_dir}/exports_objs_$<CONFIG>.txt
-         CONTENT "$<JOIN:$<FILTER:$<TARGET_OBJECTS:ce_engine>,EXCLUDE,pch>,\n>\n$<$<TARGET_EXISTS:SDL3-static>:$<JOIN:$<FILTER:$<TARGET_OBJECTS:SDL3-static>,EXCLUDE,pch>,\n>>\n")
+         CONTENT "$<JOIN:$<FILTER:$<TARGET_OBJECTS:ce_engine>,EXCLUDE,${_ce_pch_re}>,\n>\n$<$<TARGET_EXISTS:SDL3-static>:$<JOIN:$<FILTER:$<TARGET_OBJECTS:SDL3-static>,EXCLUDE,${_ce_pch_re}>,\n>>\n")
     add_custom_command(TARGET ce_editor PRE_LINK
         COMMAND ${CMAKE_COMMAND} -E __create_def ${_ce_def_dir}/exports_raw_$<CONFIG>.def ${_ce_def_dir}/exports_objs_$<CONFIG>.txt
         COMMAND ${CMAKE_COMMAND} -DIN=${_ce_def_dir}/exports_raw_$<CONFIG>.def -DOUT=${_ce_def_dir}/exports_$<CONFIG>.def -P ${CE_ENGINE_DIR}/cmake/CEFilterDef.cmake

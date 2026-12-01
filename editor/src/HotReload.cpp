@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -58,11 +59,38 @@ SourceSnapshot ScanSources()
         std::string ext = S(it->path().extension());
         for (char& c : ext) c = static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
         if (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".inl") continue;
-        s.files.insert(S(it->path()));
+        std::string key = S(it->path());
+        for (char& c : key) c = static_cast<char>(SDL_tolower(static_cast<unsigned char>(c))); // vcxproj 목록과 비교 (대소문자 무시)
+        s.files.insert(std::move(key));
         const auto t = it->last_write_time(ec);
         if (!ec && t > s.newest) s.newest = t;
     }
     return s;
+}
+
+// 빌드 트리의 <이름>Module.vcxproj 에 들어 있는 소스 목록 (CMake 가 마지막으로 구성한 것). 못 읽으면 false
+bool ReadConfiguredFiles(std::set<std::string>& out)
+{
+    const std::string vcx = PT::ProjectDirOf(Project::ProjectFile()) + "/Intermediate/Build/Engine/" + Project::ProjectName() + "Module.vcxproj";
+    std::string text;
+    if (SDL_IOStream* io = SDL_IOFromFile(vcx.c_str(), "rb")) {
+        const Sint64 n = SDL_GetIOSize(io);
+        text.resize(static_cast<size_t>(n > 0 ? n : 0));
+        if (n > 0) SDL_ReadIO(io, text.data(), text.size());
+        SDL_CloseIO(io);
+    }
+    if (text.empty()) return false;
+    out.clear();
+    for (const char* tag : { "<ClCompile Include=\"", "<ClInclude Include=\"" }) {
+        for (size_t p = text.find(tag); p != std::string::npos; p = text.find(tag, p + 1)) {
+            const size_t b = p + std::strlen(tag), e = text.find('"', b);
+            if (e == std::string::npos) break;
+            std::string f = text.substr(b, e - b);
+            for (char& c : f) c = c == '\\' ? '/' : static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+            out.insert(std::move(f));
+        }
+    }
+    return true;
 }
 
 struct Global
@@ -93,6 +121,12 @@ struct Global
     SourceSnapshot seenSources;    // 마지막 검사 결과
     uint64_t       lastScanTicks = 0;
     uint64_t       lastChangeTicks = 0;
+    // 빌드 트리(vcxproj)가 구성된 소스 파일 목록. 모르면(세션 첫 컴파일·실패 뒤) CMake 구성부터 한다
+    // (/p:BuildProjectReferences=false 라 ZERO_CHECK 가 돌지 않아 GLOB 변경이 반영되지 않는다)
+    std::set<std::string> configuredFiles;
+    bool                  configuredKnown = false;
+    std::set<std::string> compilingFiles; // 지금 컴파일 중인 소스 목록 (성공하면 configuredFiles 로)
+    bool                  compilingRegenerate = false;
 };
 
 Global& G()
@@ -120,13 +154,7 @@ void LoadSettings()
 }
 
 #ifdef _WIN32
-std::wstring W(const std::string& s)
-{
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
+
 
 std::string LastErrorText(DWORD code)
 {
@@ -181,16 +209,24 @@ int LoadModuleCopy(std::string& err)
     fs::path pdb = src;
     pdb.replace_extension(".pdb");
     if (fs::exists(pdb, ec)) fs::copy_file(pdb, dir / pdb.filename(), fs::copy_options::overwrite_existing, ec); // 실패해도 진행 (디버그 정보만 없음)
-    g.loadedDllTime = fs::last_write_time(src, ec);
+    const auto srcTime = fs::last_write_time(src, ec);
 
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 는 역슬래시 절대 경로가 필요하다
+    fs::path native = dst;
+    native.make_preferred();
     TypeRegistry::BeginModuleLoad();
-    HMODULE h = LoadLibraryExW(W(S(dst)).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE h = LoadLibraryExW(native.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     const DWORD loadErr = h ? 0 : GetLastError();
-    TypeRegistry::ModuleLoadResult r = TypeRegistry::EndModuleLoad(h != nullptr);
+    // 실패: DLL 이 이미 내려갔으면 그 TypeInfo 메모리는 MEM_FREE — 그것만 되돌린다 (엔진 타입은 그대로)
+    TypeRegistry::ModuleLoadResult r = TypeRegistry::EndModuleLoad(h != nullptr, [](const TypeInfo* t) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        return VirtualQuery(t, &mbi, sizeof(mbi)) == 0 || mbi.State == MEM_FREE;
+    });
     if (!h) {
         err = "모듈 DLL 로드 실패: " + LastErrorText(loadErr);
         return -1;
     }
+    g.loadedDllTime = srcTime; // 로드가 성공한 뒤에만 (실패 뒤 "바뀐 코드 없음" 으로 착각하지 않게)
     // 이번 DLL 안에 정의된 타입만 모듈 타입으로 본다 (모듈 초기화 중 처음 등록된 엔진 타입 제외)
     std::unordered_map<std::string, const TypeInfo*> next;
     for (TypeInfo* t : r.registered)
@@ -284,12 +320,15 @@ void FinishCompile(EditorContext& ctx)
     g.status.lastBuildSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g.compileStart).count();
     ++g.status.finishedCompiles;
     if (!g.workerOk) {
+        g.configuredKnown = false; // 구성이 실패했을 수도 있으니 다음 컴파일은 CMake 구성부터
         g.status.state = State::Failed;
         g.status.lastOk = false;
         g.status.message = g.workerErr + (g.firstError.empty() ? "" : "\n" + g.firstError);
         CE_LOGE(HotReload, "컴파일 실패 (%.1f초): %s — 이전 코드로 계속 동작합니다", g.status.lastBuildSeconds, g.workerErr.c_str());
         return;
     }
+    g.configuredFiles = g.compilingFiles;
+    g.configuredKnown = true;
     std::error_code ec;
     const auto t = fs::last_write_time(P(g.dllPath), ec);
     if (!ec && t == g.loadedDllTime && !g.status.modulePath.empty()) {
@@ -334,7 +373,10 @@ void Initialize()
     LoadSettings();
     CleanOldCopies(P(g.dllPath).parent_path() / "HotReload");
     g.builtSources = g.seenSources = ScanSources();
+    g.configuredKnown = ReadConfiguredFiles(g.configuredFiles);
     std::error_code ec;
+    // VS 에서 에디터만 빌드하고 띄운 경우 등: 소스가 DLL 보다 새로우면 "소스 바뀜" 으로 표시 (라이브 코딩이면 곧 컴파일)
+    if (fs::exists(P(g.dllPath), ec) && g.builtSources.newest > fs::last_write_time(P(g.dllPath), ec)) g.builtSources.newest = {};
     if (!fs::exists(P(g.dllPath), ec)) {
         g.status.message = "모듈 DLL 이 아직 없습니다 — 컴파일하면 불러옵니다";
         CE_LOGW(HotReload, "모듈 DLL 이 없습니다: %s", g.dllPath.c_str());
@@ -357,7 +399,10 @@ void Initialize()
 void Shutdown()
 {
     Global& g = G();
-    if (g.worker.joinable()) g.worker.join(); // 빌드 중이면 끝날 때까지 (자식 cmake 를 남기지 않게)
+    if (g.worker.joinable()) {
+        PT::CancelAllProcesses(); // 빌드 중이면 자식 cmake·MSBuild 를 끝내고 (기다리면 수십 초 멈춘다)
+        g.worker.join();
+    }
 }
 
 bool Compile(const char* reason)
@@ -370,7 +415,9 @@ bool Compile(const char* reason)
         return true;
     }
     const SourceSnapshot now = ScanSources();
-    const bool regenerate = now.files != g.builtSources.files; // 파일이 더해지거나 지워졌으면 CMake 구성부터
+    // 빌드 트리가 구성된 목록과 다르거나 모르면 CMake 구성부터 (파일 추가·삭제, 에디터 밖 sync, 이전 구성 실패)
+    const bool regenerate = !g.configuredKnown || now.files != g.configuredFiles;
+    g.compilingFiles = now.files;
     g.builtSources = g.seenSources = now;
     g.status.sourcesChanged = false;
     CE_LOGI(HotReload, "컴파일 시작 (%s)%s", reason ? reason : "요청", regenerate ? " — 소스 파일 목록이 바뀌어 CMake 구성부터" : "");
@@ -417,6 +464,7 @@ void Tick(EditorContext& ctx)
 }
 
 const Status& GetStatus() { return G().status; }
+bool          IsCompiling() { return G().status.state == State::Compiling; }
 
 const char* StateName(State s)
 {

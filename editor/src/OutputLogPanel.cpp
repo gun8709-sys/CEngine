@@ -5,6 +5,7 @@
 #include "ce/Console.h"
 
 #include "imgui.h"
+#include "imgui_internal.h" // GetInputTextState · SetKeyOwner
 
 #include <algorithm>
 
@@ -20,6 +21,7 @@ struct ConsoleUi
     bool        focus = false;
     bool        active = false;
     bool        scrollToEnd = false;
+    bool        reload = false; // 밖에서 buf 를 바꿈 (활성 InputText 에 반영)
     Console::Guide guide;
 };
 ConsoleUi& Ui()
@@ -132,6 +134,17 @@ void DrawConsoleInput(EditorContext& ctx)
         ImGui::SetKeyboardFocusHere();
         ui.focus = false;
     }
+    const ImGuiID inputId = ImGui::GetID("##console");
+    // 입력 중(활성)에 밖에서 내용을 바꿨으면 ImGui 내부 편집 버퍼도 다시 읽게 한다 (아니면 다음 프레임에 덮어쓴다)
+    if (ui.reload) {
+        if (ImGuiInputTextState* st = ImGui::GetInputTextState(inputId)) st->ReloadUserBufAndMoveToEnd();
+        ui.reload = false;
+    }
+    // 후보를 고른 상태의 Esc 는 고르기만 취소: InputText 의 "편집 취소(되돌리고 포커스 해제)" 로 가지 않게 키를 가져간다
+    if (ui.active && ui.sel >= 0 && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ui.sel = -1;
+        ImGui::SetKeyOwner(ImGuiKey_Escape, ImGui::GetID("##consoleEsc"), ImGuiInputFlags_LockThisFrame);
+    }
     const ImGuiInputTextFlags flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackCompletion |
                                       ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackCharFilter;
     const bool enter = ImGui::InputTextWithHint("##console", "명령 입력  ( ` 키로 열기 · Tab 자동 완성 · ↑↓ 후보/기록 · help )", ui.buf,
@@ -156,7 +169,6 @@ void DrawConsoleInput(EditorContext& ctx)
         ui.histPos = -1;
         ui.focus = true; // Enter 뒤에도 계속 입력
     }
-    if (ui.active && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ui.sel = -1;
     ui.guide = (ui.active || ui.focus) && ui.buf[0] ? Console::BuildGuide(ui.buf) : Console::Guide{};
     if (ui.active && ui.buf[0]) DrawGuide(anchor, width);
 }
@@ -171,6 +183,7 @@ void SetConsoleInput(const std::string& text, int select)
     Ui().sel = select;
     Ui().histPos = -1;
     Ui().focus = true;
+    Ui().reload = true;
 }
 
 void DrawOutputLogPanel(EditorContext& ctx, bool* open)

@@ -7,6 +7,8 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cctype>
 #include <filesystem>
 #include <system_error>
@@ -535,7 +537,7 @@ bool GenerateSolution(const std::string& projectFile, std::string& outSolution, 
     std::string cm;
     cm += "# 자동 생성 파일 — 고치지 마세요. 다시 만들기: 에디터 파일 > Visual Studio 솔루션 생성, 또는\n";
     cm += "#   ce_editor --generate-solution \"" + Slashes(projectFile) + "\"\n";
-    cm += "cmake_minimum_required(VERSION 3.24)\n";
+    cm += "cmake_minimum_required(VERSION 3.27)\n"; // $<COMPILE_ONLY:> (핫 리로드 모듈 DLL, cmake/CEProject.cmake)
     cm += "set(CE_PROJECT_NAME \"" + name + "\")\n";
     cm += "set(CE_PROJECT_DIR \"" + dir + "\")\n";
     cm += "set(CE_PROJECT_FILE \"" + Slashes(projectFile) + "\")\n";
@@ -892,9 +894,23 @@ std::string Utf8(const char* bytes, size_t n)
 }
 } // namespace
 
+// 실행 중인 자식 프로세스 묶음 (Job). CancelAllProcesses 가 한꺼번에 끝낸다 (에디터 종료 중 빌드 취소)
+namespace {
+std::mutex g_jobMutex;
+std::vector<HANDLE> g_jobs;
+std::atomic<bool> g_cancelAll{ false };
+} // namespace
+
+void CancelAllProcesses()
+{
+    g_cancelAll = true;
+    std::lock_guard<std::mutex> lock(g_jobMutex);
+    for (HANDLE j : g_jobs) TerminateJobObject(j, 1);
+}
+
 int RunProcess(const std::vector<std::string>& args, const LineFn& log)
 {
-    if (args.empty()) return -1;
+    if (args.empty() || g_cancelAll) return -1;
     std::wstring cmd;
     for (const std::string& a : args) AppendQuoted(cmd, W(a));
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
@@ -920,9 +936,31 @@ int RunProcess(const std::vector<std::string>& args, const LineFn& log)
     si.StartupInfo.hStdError = writePipe;
     si.lpAttributeList = haveAttrs ? attrs : nullptr;
     PROCESS_INFORMATION pi{};
+    // 자식과 그 자식(MSBuild 노드 등)을 Job 에 묶는다: 끝나면 남은 것까지 정리, 취소 시 한꺼번에 종료
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+    }
     const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | (haveAttrs ? EXTENDED_STARTUPINFO_PRESENT : 0),
+                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED |
+                                       (haveAttrs ? EXTENDED_STARTUPINFO_PRESENT : 0),
                                    nullptr, nullptr, &si.StartupInfo, &pi);
+    if (ok) {
+        if (job && AssignProcessToJobObject(job, pi.hProcess)) {
+            std::lock_guard<std::mutex> lock(g_jobMutex);
+            g_jobs.push_back(job);
+        } else if (job) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+        ResumeThread(pi.hThread);
+        if (g_cancelAll && job) TerminateJobObject(job, 1);
+    } else if (job) {
+        CloseHandle(job);
+        job = nullptr;
+    }
     if (haveAttrs) DeleteProcThreadAttributeList(attrs);
     CloseHandle(writePipe); // 우리 쪽 쓰기 끝을 닫아야 자식이 끝나면 EOF 가 온다
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
@@ -963,12 +1001,20 @@ int RunProcess(const std::vector<std::string>& args, const LineFn& log)
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(readPipe);
+    if (job) {
+        {
+            std::lock_guard<std::mutex> lock(g_jobMutex);
+            g_jobs.erase(std::remove(g_jobs.begin(), g_jobs.end(), job), g_jobs.end());
+        }
+        CloseHandle(job); // KILL_ON_JOB_CLOSE: 남은 손자 프로세스 정리
+    }
     return static_cast<int>(code);
 }
 } // namespace ce::editor::ProjectTools
 #else
 namespace ce::editor::ProjectTools {
 int RunProcess(const std::vector<std::string>& args, const LineFn& log) { return RunStreamingSdl(args, log); }
+void CancelAllProcesses() {}
 bool RegisterFileAssociation(bool, std::string& err)
 {
     err = "Windows 전용";
