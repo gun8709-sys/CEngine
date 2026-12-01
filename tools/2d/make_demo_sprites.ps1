@@ -4,6 +4,8 @@ param([string]$OutDir = "$PSScriptRoot/../../content/source/2d")
 #   Ground.png : 16x16 풀·흙 타일 (타일 반복용)
 #   Coin.png   : 16x16 칸 4개 회전 동전
 #   Cloud.png  : 32x16 구름
+#   Crate.png  : 16x16 나무 상자 (물리 상자)
+#   Ball.png   : 16x16 공 (원 충돌체)
 Add-Type -AssemblyName System.Drawing
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
@@ -104,4 +106,24 @@ Rect $cl 28 9 2 4 $white
 Rect $cl 4 12 26 1 $shade
 $cl.Save("$OutDir/Cloud.png", [System.Drawing.Imaging.ImageFormat]::Png)
 
-"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png)"
+# ── 나무 상자 (물리 상자) ──
+$cr = New-Sheet 16 16
+$wood = C "#B9793F"; $woodDark = C "#8A5428"; $woodLight = C "#D99A5B"; $edge = C "#4A2A12"
+Rect $cr 0 0 16 16 $edge
+Rect $cr 1 1 14 14 $wood
+Rect $cr 1 1 14 2 $woodDark; Rect $cr 1 13 14 2 $woodDark; Rect $cr 1 1 2 14 $woodDark; Rect $cr 13 1 2 14 $woodDark
+for ($k = 0; $k -lt 10; $k++) { Rect $cr (3 + $k) (3 + $k) 1 1 $woodDark; Rect $cr (4 + $k) (3 + $k) 1 1 $woodDark }
+Rect $cr 3 4 4 1 $woodLight; Rect $cr 9 10 3 1 $woodLight
+$cr.Save("$OutDir/Crate.png", [System.Drawing.Imaging.ImageFormat]::Png)
+
+# ── 공 (원 충돌체) ──
+$ball = New-Sheet 16 16
+$red = C "#F05A4F"; $redDark = C "#B83A33"; $white = C "#FFFFFF"
+for ($y = 0; $y -lt 16; $y++) { for ($x = 0; $x -lt 16; $x++) {
+    $dx = $x - 7.5; $dy = $y - 7.5; $d = [Math]::Sqrt($dx * $dx + $dy * $dy)
+    if ($d -le 7.6) { $ball.SetPixel($x, $y, $(if ($d -gt 6.6) { $edge } elseif ($dy -gt 2) { $redDark } else { $red })) } } }
+Rect $ball 4 4 2 2 $white
+Rect $ball 2 7 12 2 $white
+$ball.Save("$OutDir/Ball.png", [System.Drawing.Imaging.ImageFormat]::Png)
+
+"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png)"

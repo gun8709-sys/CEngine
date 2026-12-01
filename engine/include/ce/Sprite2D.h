@@ -86,7 +86,8 @@ private:
     bool  m_previewing = false;
 };
 
-// 횡스크롤 캐릭터 이동 (플랫포머). XY 평면에서 상자 충돌(BoxCollider, Z 무시)과 축 분리로 부딪힌다.
+// 횡스크롤 캐릭터 이동 (플랫포머). XY 평면에서 상자 충돌(BoxCollider·2D 충돌체 경계, Z 무시)과 축 분리로 부딪힌다.
+// 트리거는 무시하고, 동적 2D 강체는 위에서 올라설 수만 있다. 물체를 밀거나 트리거에 닿으려면 키네마틱 Rigidbody2D + 2D 충돌체를 같이 붙인다
 //   A·D / ←·→ / 터치 스틱: 좌우, Space·W·↑: 점프(누르는 시간만큼 높이), Shift: 달리기
 // 오브젝트 위치 = 발 아래 중앙. SpriteAnimator 가 있으면 대기·달리기·점프 칸 구간을 자동으로 바꾼다
 class PlatformerController2D : public Component
@@ -117,7 +118,7 @@ public:
     bool GetLocalBounds(Vec3& mn, Vec3& mx) const override;
 
 private:
-    struct Box2 { float x0, y0, x1, y1; };
+    struct Box2 { float x0, y0, x1, y1; bool landOnly; }; // landOnly = 동적 물리 몸체: 위에서 내려앉을 때만 막는다 (옆으로는 밀고 지나감)
     void MoveAxis(int axis, float delta, const std::vector<Box2>& boxes);
     Vec3  m_pos;
     Vec3  m_spawn;

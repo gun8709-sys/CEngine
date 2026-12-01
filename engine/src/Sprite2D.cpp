@@ -8,6 +8,7 @@
 #include "ce/Input.h"
 #include "ce/World.h"
 #include "ce/Components.h"
+#include "ce/Physics2D.h"
 
 namespace ce {
 
@@ -227,6 +228,8 @@ void PlatformerController2D::MoveAxis(int axis, float delta, const std::vector<B
     p += delta;
     const float hw = colliderSize.x * 0.5f;
     for (const Box2& b : boxes) {
+        // 동적 몸체: 옆·아래에서는 통과 (키네마틱 몸체가 밀어낸다), 직전 발 위치가 윗면 위일 때만 착지
+        if (b.landOnly && (axis == 0 || delta > 0.0f || m_pos.y - delta < b.y1 - 0.05f)) continue;
         const float px0 = m_pos.x - hw, px1 = m_pos.x + hw, py0 = m_pos.y, py1 = m_pos.y + colliderSize.y;
         if (!(px1 > b.x0 && px0 < b.x1 && py1 > b.y0 && py0 < b.y1)) continue;
         if (axis == 0) {
@@ -250,7 +253,7 @@ void PlatformerController2D::Tick(float dt)
     if (dt <= 0.0f || !world) return;
     dt = std::min(dt, 0.05f); // 긴 프레임에 벽을 뚫지 않게
 
-    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider 의 XY 사각형
+    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider · 2D 충돌체(트리거 제외)의 XY 사각형
     static thread_local std::vector<Box2> boxes;
     boxes.clear();
     world->ForEach([&](GameObject& g) {
@@ -260,7 +263,14 @@ void PlatformerController2D::Tick(float dt)
             if (c->enabled && c->IsA<BoxCollider>()) {
                 Vec3 mn, mx;
                 static_cast<const BoxCollider*>(c.get())->WorldAabb(mn, mx);
-                boxes.push_back({ mn.x, mn.y, mx.x, mx.y });
+                boxes.push_back({ mn.x, mn.y, mx.x, mx.y, false });
+            } else if (c->enabled && c->IsA<Collider2D>()) {
+                const auto* col = static_cast<const Collider2D*>(c.get());
+                if (col->isTrigger) continue;
+                Vec2 mn, mx;
+                col->WorldBounds2D(mn, mx);
+                const auto* rb = g.GetComponent<Rigidbody2D>();
+                boxes.push_back({ mn.x, mn.y, mx.x, mx.y, rb && rb->enabled && rb->bodyType == BodyType2D::Dynamic });
             }
         return true;
     });

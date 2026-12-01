@@ -8,6 +8,7 @@ add_library(ce_engine STATIC
     src/World.cpp
     src/Components.cpp
     src/Sprite2D.cpp
+    src/Physics2D.cpp
     src/DebugDraw.cpp
     src/Input.cpp
     src/Serialization.cpp
@@ -39,6 +40,7 @@ add_library(ce_engine STATIC
     include/ce/World.h
     include/ce/Components.h
     include/ce/Sprite2D.h
+    include/ce/Physics2D.h
     include/ce/DebugDraw.h
     include/ce/Input.h
     include/ce/Serialization.h
@@ -59,7 +61,7 @@ add_library(ce_engine STATIC
     include/ce/MediaComponents.h
     include/ce/Ensemble.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
-target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d)
 # 콘텐츠 폴더 (에디터 기본 씬 위치)
 target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content" CE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(MSVC)

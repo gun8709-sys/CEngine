@@ -1,6 +1,7 @@
 #include "EditorContext.h"
 #include "ce/Components.h"
 #include "ce/Sprite2D.h"
+#include "ce/Physics2D.h"
 #include "ce/DemoScene.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
@@ -420,7 +421,7 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
     World& w = ActiveWorld();
     BeginChange();
     const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player",
-                            "Sprite", "Player2D", "Camera2D", "Ground2D",
+                            "Sprite", "Player2D", "Camera2D", "Ground2D", "Crate", "Ball", "Trigger",
                             "Canvas", "Panel", "Text", "Button", "Progress Bar" };
     const bool isUI = kind >= CreateKind::UICanvas;
     // UI 요소는 캔버스 아래에 둔다: 부모 쪽에 캔버스가 없으면 캔버스를 먼저 만든다 (Unity 와 같은 동작)
@@ -486,6 +487,11 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
         sr->size = { 0.8f, 1.0f };
         sr->color = { 0.35f, 0.75f, 1.0f, 1.0f };
         o->AddComponent<PlatformerController2D>();
+        // 물체를 밀고 트리거에 닿도록 키네마틱 몸체 + 같은 크기 충돌체
+        o->AddComponent<Rigidbody2D>()->bodyType = BodyType2D::Kinematic;
+        auto* col = o->AddComponent<BoxCollider2D>();
+        col->size = { 0.7f, 1.0f };
+        col->offset = { 0.0f, 0.5f };
         break;
     }
     case CreateKind::Camera2D: { // 직교 카메라 (XY 평면을 -Z 방향으로 본다)
@@ -502,9 +508,28 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
         sr->color = { 0.45f, 0.36f, 0.28f, 1.0f };
         sr->size = { 8.0f, 1.0f };
         sr->tiled = true;
-        o->AddComponent<BoxCollider>()->size = { 8.0f, 1.0f, 1.0f };
+        o->AddComponent<BoxCollider2D>()->size = { 8.0f, 1.0f };
         break;
     }
+    case CreateKind::Crate2D: { // 물리 상자: 동적 강체 + 상자 충돌체
+        auto* sr = o->AddComponent<SpriteRenderer>();
+        sr->size = { 1.0f, 1.0f };
+        sr->color = { 0.73f, 0.47f, 0.25f, 1.0f };
+        o->AddComponent<Rigidbody2D>();
+        o->AddComponent<BoxCollider2D>();
+        break;
+    }
+    case CreateKind::Ball2D: { // 물리 공: 동적 강체 + 원 충돌체 (조금 튕김)
+        auto* sr = o->AddComponent<SpriteRenderer>();
+        sr->size = { 1.0f, 1.0f };
+        sr->color = { 0.94f, 0.35f, 0.31f, 1.0f };
+        o->AddComponent<Rigidbody2D>();
+        o->AddComponent<CircleCollider2D>()->restitution = 0.5f;
+        break;
+    }
+    case CreateKind::Trigger2D: // 트리거 영역 (보이지 않음): 들어옴·나감 알림만
+        o->AddComponent<BoxCollider2D>()->isTrigger = true;
+        break;
     case CreateKind::UICanvas: o->AddComponent<UICanvas>(); break;
     case CreateKind::UIPanel: {
         addRect({ 600, 400 });

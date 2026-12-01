@@ -4,6 +4,7 @@
 #include "ce/Ensemble.h"
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
+#include "ce/Physics2D.h"
 #include "ce/GameObject.h"
 #include "ce/Object.h"
 #include "ce/World.h"
@@ -76,6 +77,12 @@ void RegisterEngineTypes()
     SpriteAnimator::StaticType();
     PlatformerController2D::StaticType();
     CameraFollow2D::StaticType();
+    Rigidbody2D::StaticType();
+    Collider2D::StaticType();
+    BoxCollider2D::StaticType();
+    CircleCollider2D::StaticType();
+    CapsuleCollider2D::StaticType();
+    Collectible2D::StaticType();
     // 게임 UI
     UICanvas::StaticType();
     UIRect::StaticType();

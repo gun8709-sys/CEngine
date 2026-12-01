@@ -4,6 +4,7 @@
 #include "ce/Ensemble.h"
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
+#include "ce/Physics2D.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -61,7 +62,11 @@ const char* TypeLabel(const GameObject& o)
 {
     if (o.GetComponent<FirstPersonController>()) return "플레이어";
     if (o.GetComponent<PlatformerController2D>()) return "2D 플레이어";
-    if (o.GetComponent<SpriteRenderer>()) return o.GetComponent<BoxCollider>() ? "2D 발판" : "스프라이트";
+    if (o.GetComponent<Collectible2D>()) return "수집 아이템";
+    if (auto* rb = o.GetComponent<Rigidbody2D>(); rb && rb->bodyType == BodyType2D::Dynamic) return "2D 물리";
+    if (o.GetComponent<SpriteRenderer>())
+        return (o.GetComponent<BoxCollider>() || o.GetComponent<Collider2D>()) ? "2D 발판" : "스프라이트";
+    if (auto* col = o.GetComponent<Collider2D>()) return col->isTrigger ? "트리거" : "2D 충돌체";
     if (o.GetComponent<EnsemblePlayer>()) return "앙상블";
     if (o.GetComponent<ModelRenderer>()) return o.GetComponent<Animator>() ? "캐릭터" : "모델";
     if (o.GetComponent<ParticleSystemComponent>()) return "이펙트";
@@ -222,6 +227,10 @@ void DrawCreateObjectMenuItems(EditorContext& ctx, GameObject* parent)
         if (ImGui::MenuItem("2D 플레이어 (플랫포머)")) ctx.CreateObject(CreateKind::Player2D, parent);
         if (ImGui::MenuItem("2D 카메라 (직교 + 따라가기)")) ctx.CreateObject(CreateKind::Camera2D, parent);
         if (ImGui::MenuItem("발판 (스프라이트 + 충돌체)")) ctx.CreateObject(CreateKind::Ground2D, parent);
+        ImGui::Separator();
+        if (ImGui::MenuItem("물리 상자")) ctx.CreateObject(CreateKind::Crate2D, parent);
+        if (ImGui::MenuItem("물리 공")) ctx.CreateObject(CreateKind::Ball2D, parent);
+        if (ImGui::MenuItem("트리거 영역")) ctx.CreateObject(CreateKind::Trigger2D, parent);
         ImGui::EndMenu();
     }
     ImGui::Separator();

@@ -49,7 +49,7 @@ args = ["--port", "8765"]
 | 프로젝트·패키징 | `project_get`, `project_set`, `project_package`(windows/android/ios), `project_package_status` |
 | Steam | `steam_status`, `steam_achievement` |
 | 성능 | `profiler_stats`(프레임·CPU 구간·렌더 통계), `debug_spawn_grid`(부하 시험용 대량 생성) |
-| 2D | `object_create` kind `sprite`·`player2d`·`camera2d`·`ground2d`, 텍스처는 `asset_import`(PNG·JPG) — [2D.md](2D.md) |
+| 2D | `object_create` kind `sprite`·`player2d`·`camera2d`·`ground2d`·`crate2d`·`ball2d`·`trigger2d`, 텍스처는 `asset_import`(PNG·JPG) — [2D.md](2D.md) |
 | 게임 UI | `object_create` kind `ui_canvas`·`ui_panel`·`ui_text`·`ui_button`·`ui_progress`, `ui_layout`(화면 픽셀 영역·버튼 상태), `ui_click`(플레이 중 버튼 클릭), `ui_events`(최근 UI 이벤트) |
 
 규칙

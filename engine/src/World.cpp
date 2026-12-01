@@ -2,6 +2,7 @@
 #include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/Log.h"
+#include "ce/Physics2D.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -9,7 +10,7 @@
 
 namespace ce {
 
-World::World() = default;
+World::World() : m_physics2D(std::make_unique<PhysicsWorld2D>()) {}
 World::~World()
 {
     if (m_playing) EndPlay();
@@ -196,6 +197,7 @@ void World::Clear()
     m_roots.clear();
     m_effects.Clear(); // 되돌리기(WorldFromString→Clear) 뒤 같은 ID 오브젝트를 따라가는 고아 인스턴스가 남지 않게
     m_ui.Reset();      // 지운 오브젝트를 가리키던 UI 상태도 비운다
+    if (m_physics2D->Running()) m_physics2D->Start(*this); // 지운 오브젝트의 몸체를 버리고 새로
 }
 
 GameObject* World::Find(uint64_t id) const
@@ -257,6 +259,7 @@ void World::BeginPlay()
     m_playing = true;
     m_time = 0.0;
     m_ui.Reset();
+    m_physics2D->Start(*this); // 컴포넌트 BeginPlay 가 몸체를 만든다
     m_ticking = true; // BeginPlay 안의 Destroy·RemoveComponent 는 순회가 끝난 뒤 정리
     for (size_t i = 0; i < m_roots.size(); ++i) BeginPlayObject(*m_roots[i]);
     m_ticking = false;
@@ -270,6 +273,7 @@ void World::Tick(float dt)
     m_ticking = true;
     m_time += dt;
     m_ui.Update(*this); // UI 클릭 이벤트를 먼저 (핸들러 안의 Destroy 는 프레임 끝으로 미뤄진다)
+    m_physics2D->Step(dt); // 2D 물리 → 충돌 알림 → 컴포넌트 Tick 순 (Unity FixedUpdate → Update)
     ForEach([&](GameObject& o) {
         if (!o.active || o.m_pendingDestroy) return false; // 비활성 오브젝트는 하위까지 쉰다
         for (size_t i = 0; i < o.m_components.size(); ++i) {
@@ -304,6 +308,7 @@ void World::EndPlay()
     m_flushing = false;
     m_playing = false;
     FlushDestroyed(); // 예약분 정리 (플레이가 끝났으니 EndPlay 를 다시 부르지 않고 제거만)
+    m_physics2D->Stop();
     m_effects.Clear();
     m_ui.Reset();
     Audio::StopOwner(this); // 이 월드가 낸 소리만 끈다
@@ -354,6 +359,7 @@ CE_IMPLEMENT_CLASS(WorldSettings, "월드 설정")
     type.Property(&WorldSettings::lodEnabled, "lodEnabled", "LOD 사용").Category("최적화");
     type.Property(&WorldSettings::lodDistanceScale, "lodDistanceScale", "LOD 거리 배율").Range(0.05f, 20.0f).Speed(0.01f).Category("최적화");
     type.Property(&WorldSettings::killZ, "killZ", "KillZ").Speed(0.5f).Tooltip("플레이어가 이 높이 아래로 떨어지면 시작 위치로").Category("게임");
+    type.Property(&WorldSettings::gravity2D, "gravity2D", "2D 중력(m/s²)").Speed(0.05f).Category("게임");
 }
 
 } // namespace ce

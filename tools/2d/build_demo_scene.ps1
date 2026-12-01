@@ -10,15 +10,15 @@ function Call([string]$tool, $argsObj) {
     return $out
 }
 $src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\content\source\2d")).Path -replace '\\', '/'
-if (-not (Test-Path "$src/Hero.png")) { & (Join-Path $PSScriptRoot "make_demo_sprites.ps1") | Out-Null }
+if (-not (Test-Path "$src/Crate.png")) { & (Join-Path $PSScriptRoot "make_demo_sprites.ps1") | Out-Null }
 
 Call scene_new @{ force = $true } | Out-Null
 # 텍스처 (이미 있으면 같은 이름 애셋을 다시 쓴다)
 $assets = Call asset_list @{} | ConvertFrom-Json
-$need = @("Hero", "Ground", "Coin", "Cloud") | Where-Object { $n = $_; -not ($assets | Where-Object { $_.name -eq $n -and $_.type -eq "texture" }) }
+$need = @("Hero", "Ground", "Coin", "Cloud", "Crate", "Ball") | Where-Object { $n = $_; -not ($assets | Where-Object { $_.name -eq $n -and $_.type -eq "texture" }) }
 if ($need) { Call asset_import @{ paths = @($need | ForEach-Object { "$src/$_.png" }) } | Out-Null; $assets = Call asset_list @{} | ConvertFrom-Json }
 function Guid([string]$name) { ($assets | Where-Object { $_.name -eq $name -and $_.type -eq "texture" } | Select-Object -First 1).guid }
-$hero = Guid Hero; $ground = Guid Ground; $coin = Guid Coin; $cloud = Guid Cloud
+$hero = Guid Hero; $ground = Guid Ground; $coin = Guid Coin; $cloud = Guid Cloud; $crate = Guid Crate; $ball = Guid Ball
 
 # 새 씬 기본 오브젝트(빛·3D 카메라) 정리
 foreach ($o in (Call scene_list_objects @{} | ConvertFrom-Json)) { Call object_delete @{ id = $o.id } | Out-Null }
@@ -36,6 +36,8 @@ Make player2d "Player2D" @(0, 1, 0)
 SetComp "Player2D" "SpriteRenderer" @{ texture = $hero; columns = 8; rows = 1; pixelsPerUnit = 16; size = @(0, 0); pivot = @(0.5, 0.0625); filter = "Point"; color = @(1, 1, 1, 1); sortingOrder = 10 }
 Call component_add @{ id = "Player2D"; type = "SpriteAnimator"; properties = @{ firstFrame = 0; lastFrame = 1; fps = 8 } } | Out-Null
 SetComp "Player2D" "PlatformerController2D" @{ colliderSize = @(0.6, 0.8); idleFirst = 0; idleLast = 1; runFirst = 2; runLast = 5; jumpFrame = 6 }
+# 키네마틱 몸체 + 충돌체: 상자를 밀고 동전 트리거에 닿는다
+SetComp "Player2D" "BoxCollider2D" @{ size = @(0.6, 0.8); offset = @(0, 0.4) }
 
 # 카메라 (직교 + 따라가기)
 Make camera2d "Camera2D" @(0, 2.5, 10)
@@ -52,16 +54,35 @@ $grounds = @(
 foreach ($g in $grounds) {
     Make ground2d $g[0] $g[1]
     SetComp $g[0] "SpriteRenderer" @{ texture = $ground; pixelsPerUnit = 16; size = @($g[2], $g[3]); tiled = $true; filter = "Point"; color = @(1, 1, 1, 1) }
-    SetComp $g[0] "BoxCollider" @{ size = @($g[2], $g[3], 1) }
+    SetComp $g[0] "BoxCollider2D" @{ size = @($g[2], $g[3]) }
 }
 
-# 동전 (4칸 회전 애니메이션)
+# 점수 글자 (왼쪽 위)
+Call object_create @{ kind = "ui_text"; name = "Score" } | Out-Null
+SetComp "Score" "UIRect" @{ anchorMin = @(0, 0); anchorMax = @(0, 0); pivot = @(0, 0); position = @(32, 24); size = @(400, 64) }
+SetComp "Score" "UIText" @{ text = "코인 0"; fontSize = 44; alignH = "Left"; color = @(1, 0.86, 0.3, 1) }
+
+# 물리 상자 피라미드 (동적 강체 + 상자 충돌체) — 왼쪽으로 가서 밀어 본다
+$crates = @(@(-3.0, 0.5), @(-1.95, 0.5), @(-2.47, 1.5), @(11.5, 4.5))
+for ($i = 0; $i -lt $crates.Count; $i++) {
+    $n = "Crate_$i"
+    Make crate2d $n @($crates[$i][0], $crates[$i][1], 0)
+    SetComp $n "SpriteRenderer" @{ texture = $crate; pixelsPerUnit = 16; size = @(0, 0); filter = "Point"; color = @(1, 1, 1, 1); sortingOrder = 4 }
+}
+# 물리 공 (원 충돌체, 튕김) — 발판 A 위로 떨어져 굴러 내려온다
+Make ball2d "Ball" @(7.2, 6, 0)
+SetComp "Ball" "SpriteRenderer" @{ texture = $ball; pixelsPerUnit = 20; size = @(0, 0); filter = "Point"; color = @(1, 1, 1, 1); sortingOrder = 4 }
+SetComp "Ball" "CircleCollider2D" @{ radius = 0.4; restitution = 0.55; density = 0.5 }
+
+# 동전 (4칸 회전 애니메이션 + 트리거 + 수집)
 $coins = @(@(6, 2.7), @(10.5, 4.7), @(-6, 3.2), @(2, 0.6), @(3, 0.6), @(4, 0.6))
 for ($i = 0; $i -lt $coins.Count; $i++) {
     $n = "Coin_$i"
     Make sprite $n @($coins[$i][0], $coins[$i][1], 0)
     SetComp $n "SpriteRenderer" @{ texture = $coin; columns = 4; rows = 1; pixelsPerUnit = 24; filter = "Point"; sortingOrder = 5 }
     Call component_add @{ id = $n; type = "SpriteAnimator"; properties = @{ firstFrame = 0; lastFrame = 3; fps = 8 } } | Out-Null
+    Call component_add @{ id = $n; type = "CircleCollider2D"; properties = @{ radius = 0.3; isTrigger = $true } } | Out-Null
+    Call component_add @{ id = $n; type = "Collectible2D"; properties = @{ counterText = "Score" } } | Out-Null
 }
 
 # 구름 (뒤쪽, 반투명)

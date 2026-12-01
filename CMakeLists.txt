@@ -53,6 +53,23 @@ FetchContent_Declare(meshoptimizer
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(meshoptimizer)
 
+# --- Box2D v3 (2D 물리: 강체·충돌체·트리거. MIT) ---
+set(BOX2D_SAMPLES OFF CACHE BOOL "" FORCE)
+set(BOX2D_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(BOX2D_DOCS OFF CACHE BOOL "" FORCE)
+set(BOX2D_PROFILE OFF CACHE BOOL "" FORCE)
+set(BOX2D_VALIDATE OFF CACHE BOOL "" FORCE)
+set(BOX2D_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(box2d
+    GIT_REPOSITORY https://github.com/erincatto/box2d.git
+    GIT_TAG        v3.2.0
+    GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(box2d)
+set_target_properties(box2d PROPERTIES FOLDER ThirdParty)
+if(MSVC)
+    target_compile_options(box2d PRIVATE /utf-8)
+endif()
+
 # --- stb_image (이미지 디코딩 PNG·JPG·TGA, 에디터 텍스처 가져오기. MIT / Public Domain) ---
 FetchContent_Declare(stb
     GIT_REPOSITORY https://github.com/nothings/stb.git

@@ -12,6 +12,8 @@ namespace ce {
 class GameObject;
 class World;
 class DebugLines;
+class Collider2D;
+struct Collision2D;
 
 // 게임 오브젝트에 붙는 기능 단위 (Unity 의 Component / UE 의 UActorComponent 대응).
 // 파생 클래스는 CE_CLASS + CE_IMPLEMENT_CLASS 로 속성을 등록하면 Details 패널·직렬화가 자동으로 된다.
@@ -30,6 +32,13 @@ public:
     virtual void EndPlay() {}
     // 에디터(플레이 아님)에서 매 프레임 — 애니메이션·이펙트 미리보기용 (Unity ExecuteInEditMode 대응)
     virtual void EditorTick(float /*dt*/) {}
+
+    // 2D 물리 알림 (Unity OnCollisionEnter2D·OnTriggerEnter2D 대응). 같은 오브젝트의 모든 컴포넌트가 받는다.
+    // 알림 안에서의 Destroy·RemoveComponent 는 프레임 끝으로 미뤄진다
+    virtual void OnCollisionEnter2D(const Collision2D& /*collision*/) {}
+    virtual void OnCollisionExit2D(const Collision2D& /*collision*/) {}
+    virtual void OnTriggerEnter2D(Collider2D* /*other*/) {}
+    virtual void OnTriggerExit2D(Collider2D* /*other*/) {}
 
     // 에디터 뷰포트에 보조선 그리기 (Unity OnDrawGizmos 대응). selected = 소유 오브젝트가 선택됨
     virtual void DrawGizmos(DebugLines& /*lines*/, bool /*selected*/) const {}

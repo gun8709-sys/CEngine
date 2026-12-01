@@ -12,6 +12,8 @@
 
 namespace ce {
 
+class PhysicsWorld2D;
+
 // 월드 설정 (UE World Settings + 라이팅·포스트 프로세스 기본값). 리플렉션 → Details·직렬화·MCP 자동
 enum class Tonemapper : int { ACES = 0, None = 1 };
 
@@ -46,6 +48,7 @@ public:
     float lodDistanceScale = 1.0f; // 클수록 더 멀리까지 고품질 LOD (UE LOD 거리 배율 대응)
     // 게임
     float killZ = -50.0f; // 이 높이 아래로 떨어진 플레이어는 시작 위치로 (UE KillZ)
+    Vec2  gravity2D{ 0.0f, -9.81f }; // 2D 물리 중력 (m/s²)
 };
 
 // 씬 = 월드 (Unity Scene + UE UWorld). 루트 게임 오브젝트 목록과 월드 설정을 가진다.
@@ -94,6 +97,9 @@ public:
     // 게임 UI (캔버스 레이아웃·마우스 상호작용·이벤트)
     UISystem&           UI() { return m_ui; }
     const UISystem&     UI() const { return m_ui; }
+    // 2D 물리 (플레이 중에만 Running)
+    PhysicsWorld2D&       Physics2D() { return *m_physics2D; }
+    const PhysicsWorld2D& Physics2D() const { return *m_physics2D; }
     double TimeSeconds() const { return m_time; }
 
     // 활성 카메라(주 카메라 컴포넌트) 시점. 없으면 false
@@ -134,6 +140,7 @@ private:
     std::vector<PendingReparent> m_pendingReparent; // Tick·정리 중 SetParent 는 순회 뒤에 적용
     EffectSystem m_effects;
     UISystem     m_ui;
+    std::unique_ptr<PhysicsWorld2D> m_physics2D;
 };
 
 } // namespace ce
