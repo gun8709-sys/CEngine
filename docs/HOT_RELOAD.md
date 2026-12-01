@@ -47,7 +47,15 @@ C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 
   3. `World::ReplaceComponentTypes` — 에디터 월드·PIE 월드에서 이전 모듈 타입 컴포넌트를 같은 자리의 새 객체로 바꾼다.
      - `Serialization::CopyProperties` 는 델타 복사다. 이전 기본값과 같은 값은 코드에서 바꾼 새 기본값을 따른다.
      - PIE 중이면 이전 것은 (꺼져 있어도) `EndPlay`, 새 것은 켜져 있으면 `BeginPlay` 를 받는다.
+     - 세 단계로 한다: 모두 `EndPlay` → 모두 바꿔 끼움 → 모두 `BeginPlay`. 새 컴포넌트가 `BeginPlay` 에서 `GetComponent` 로 아직 안 바뀐 이전 객체를 잡았다가 매달리지 않게.
   4. 이전 DLL 은 내리지 않는다 — 남은 객체·CDO·함수 포인터가 계속 유효하다. 복사본 폴더는 다음 실행 때 지운다
+- **vtable · CDO** (UE `FVTableHelper` 와의 차이):
+  - UE 는 기존 객체를 그대로 두고 vtable 포인터만 새 모듈 것으로 고쳐 쓰므로(vtable 헬퍼 생성자로 새 vtable 주소를 얻음) 레이아웃이 같아야 한다.
+  - 여기서는 기존 객체를 새 DLL 의 factory 로 **다시 만들어** 바꿔 끼운다. 새 객체는 생성자가 새 vtable 을 넣으므로 가상 함수 추가·순서 변경·멤버 추가가 모두 안전하다.
+  - CDO 는 `TypeInfo` 마다 따로 지연 생성된다. 새 DLL 의 TypeInfo 는 주소가 다르므로 첫 `DefaultObject()` 때 새 factory 로 만들어진다. 이전 CDO 는 이전 DLL 과 함께 그대로 남아 이전 타입 객체의 델타 비교에만 쓰인다.
+  - 로드에 실패해 내려간 DLL 의 CDO 항목은 표에서 지운다 (다음 DLL 이 같은 주소에 올라와 TypeInfo 주소가 겹쳐도 낡은 CDO 를 돌려주지 않게).
+  - 적용 직후 `CheckVTables` 가 지금 모듈 클래스의 CDO·월드 컴포넌트의 vtable 포인터가 새 DLL 이미지 안에 있는지 확인하고, 아니면 오류 로그를 남긴다 (`hot_reload_status.vtables`, `hot_reload_verify`, 콘솔 `hotreload.verify`).
+  - 남는 한계: 다른 객체가 교체 전 컴포넌트를 날 포인터로 들고 있으면 매달린다 (UE 의 참조 치환 없음). 컴포넌트 간 참조는 `BeginPlay` 에서 다시 찾는다.
 - 실행 취소 기록은 직렬화 문자열이라 교체 영향을 받지 않는다.
 - 게임 실행 파일(Standalone/PIP/트레이 플레이)은 핫 리로드로 바뀌지 않는다 — 다음 전체 빌드 때 갱신.
 
@@ -62,6 +70,7 @@ C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 
 ## MCP
 
 - `hot_reload` — 컴파일 시작 (바로 돌아옴)
-- `hot_reload_status` — `state`·`finishedCompiles`(완료 확인용)·`lastOk`·`message`·`lastBuildSeconds`·`lastReplacedTypes`·`lastReplacedComponents`·`moduleTypes`
+- `hot_reload_status` — `state`·`finishedCompiles`(완료 확인용)·`lastOk`·`message`·`lastBuildSeconds`·`lastReplacedTypes`·`lastReplacedComponents`·`moduleTypes`·`vtables`
+- `hot_reload_verify` — 모듈 클래스 CDO·컴포넌트 vtable 점검 (`stale`·`staleCdos` 가 0 이면 정상)
 - `live_coding {"enabled":bool}`
 - 시험 스크립트: `tools/project/test_hot_reload.ps1`

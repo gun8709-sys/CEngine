@@ -112,6 +112,8 @@ struct TypeInfo
     // 클래스 기본 오브젝트 (UE CDO 대응): factory 로 한 번 만들어(처음 부를 때) 프로그램 끝까지 둔다.
     // 델타 직렬화가 "기본값과 같은 속성은 쓰지 않는다" 를 판단하는 기준. 추상 타입이면 nullptr. 메인 스레드에서 부른다
     const Object* DefaultObject() const;
+    // CDO 가 이미 만들어졌는지 (만들지 않고 확인, 핫 리로드 vtable 점검용)
+    bool          HasDefaultObject() const;
 
     TypeInfo& Require(const TypeInfo& base, const TypeInfo* defaultType = nullptr, void (*init)(Object*) = nullptr)
     {

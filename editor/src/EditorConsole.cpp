@@ -432,6 +432,11 @@ void InstallCommands()
         HotReload::SetLiveCoding(a.Bool("enabled"));
         out.Print("라이브 코딩 %s", a.Bool("enabled") ? "켬" : "끔");
     });
+    Register("hotreload.verify", "", "모듈 클래스 CDO·컴포넌트 vtable 이 지금 DLL 을 가리키는지 점검", [](const Args&, Output& out) {
+        const HotReload::VTableReport v = HotReload::CheckVTables(*g_ctx);
+        out.Print("CDO %d개 (낡음 %d) · 컴포넌트 %d개 (낡음 %d) · 사라진 클래스 %d개", v.cdos, v.staleCdos, v.instances, v.stale, v.removedClass);
+        for (const std::string& p : v.problems) out.Error("%s", p.c_str());
+    });
     // ── MCP 도구 전부 ──
     Register("mcp", "<tool:mcptool> [args:mcpargs...]", "MCP 도구 직접 호출 (args = JSON 객체, Tab 으로 필드 틀)", [](const Args& a, Output& out) {
         std::string result;

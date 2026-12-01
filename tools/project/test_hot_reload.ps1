@@ -36,10 +36,12 @@ M component_add @{ id = "HotReload_Cube"; type = $Component } | Out-Null
 M play_start | Out-Null
 Start-Sleep -Milliseconds 500
 try {
-    # 1) 새 속성 추가
+    # 1) 새 속성 + 새 가상 함수 (vtable 모양이 바뀜: 첫 가상 함수 앞에 슬롯 추가) — 교체된 객체·CDO 가 새 DLL vtable 을 쓰는지
     $utf8 = [Text.UTF8Encoding]::new($false)
-    $h2 = $hText -replace "(CE_CLASS\($Component, [^\)]*\)\r?\npublic:)", "`$1`r`n    float hotReloadProbe = 7.5f; // 시험용"
-    $cpp2 = $cppText -replace "(CE_IMPLEMENT_CLASS\($Component, [^\)]*\)\r?\n\{)", "`$1`r`n    type.Property(&$($Component)::hotReloadProbe, `"hotReloadProbe`", `"시험`");"
+    $h2 = $hText -replace "(CE_CLASS\($Component, [^\)]*\)\r?\npublic:)", "`$1`r`n    float hotReloadProbe = 7.5f; // 시험용`r`n    float hotReloadVirtual = 0.0f; // 시험용`r`n    virtual float HotReloadProbeValue() const { return 42.0f; } // 시험용"
+    $cpp2 = $cppText -replace "(CE_IMPLEMENT_CLASS\($Component, [^\)]*\)\r?\n\{)", "`$1`r`n    type.Property(&$($Component)::hotReloadProbe, `"hotReloadProbe`", `"시험`");`r`n    type.Property(&$($Component)::hotReloadVirtual, `"hotReloadVirtual`", `"시험`");"
+    $hasTick = $cpp2 -match "void $Component::Tick\(float \w+\)\r?\n\{"
+    if ($hasTick) { $cpp2 = $cpp2 -replace "(void $Component::Tick\(float \w+\)\r?\n\{)", "`$1`r`n    hotReloadVirtual = HotReloadProbeValue();" }
     [IO.File]::WriteAllText($h.FullName, $h2, $utf8); [IO.File]::WriteAllText($cpp.FullName, $cpp2, $utf8)
     $n = (M hot_reload_status).finishedCompiles
     M hot_reload | Out-Null
@@ -49,6 +51,15 @@ try {
     $o = M object_get @{ id = "HotReload_Cube" }
     $c = $o.components | Where-Object { $_.type -eq $Component }
     Check ($c.hotReloadProbe -eq 7.5) "새 속성 hotReloadProbe = $($c.hotReloadProbe)"
+    $v = $s.vtables
+    Check ($v.instances -ge 1 -and $v.stale -eq 0) "교체된 컴포넌트 vtable 이 새 DLL ($($v.instances)개, 낡음 $($v.stale))"
+    Check ($v.cdos -ge 1 -and $v.staleCdos -eq 0) "CDO vtable 이 새 DLL ($($v.cdos)개, 낡음 $($v.staleCdos))"
+    if ($hasTick) {
+        Start-Sleep -Milliseconds 300
+        $o = M object_get @{ id = "HotReload_Cube" }
+        $c = $o.components | Where-Object { $_.type -eq $Component }
+        Check ($c.hotReloadVirtual -eq 42) "새 가상 함수 호출 (PIE Tick → HotReloadProbeValue = $($c.hotReloadVirtual))"
+    }
 
     # 2) 컴파일 오류 → 이전 코드 유지
     [IO.File]::WriteAllText($cpp.FullName, $cpp2 + "`r`nstatic int hotReloadBroken = UNDECLARED_SYMBOL;`r`n", $utf8)
@@ -65,6 +76,8 @@ try {
     M hot_reload | Out-Null
     $s = WaitCompile $n
     Check ($s.lastOk) "원래 소스로 되돌려 컴파일"
+    $v = M hot_reload_verify
+    Check ($v.stale -eq 0 -and $v.staleCdos -eq 0) "되돌린 뒤 vtable 점검 (컴포넌트 $($v.instances)개 · CDO $($v.cdos)개 모두 새 DLL)"
     M play_stop | Out-Null
     M scene_new @{ force = $true } | Out-Null
 }

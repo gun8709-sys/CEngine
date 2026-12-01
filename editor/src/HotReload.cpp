@@ -103,6 +103,7 @@ struct Global
     // 지금 등록된 모듈 타입 (이름 → TypeInfo) · 지금까지 모듈이 등록한 모든 TypeInfo (이전 세대 포함)
     std::unordered_map<std::string, const TypeInfo*> current;
     std::set<const TypeInfo*> everModule;
+    void* module = nullptr; // 지금 쓰는 DLL (HMODULE)
 
     // 빌드 스레드
     std::thread             worker;
@@ -226,6 +227,7 @@ int LoadModuleCopy(std::string& err)
         err = "모듈 DLL 로드 실패: " + LastErrorText(loadErr);
         return -1;
     }
+    g.module = h;
     g.loadedDllTime = srcTime; // 로드가 성공한 뒤에만 (실패 뒤 "바뀐 코드 없음" 으로 착각하지 않게)
     // 이번 DLL 안에 정의된 타입만 모듈 타입으로 본다 (모듈 초기화 중 처음 등록된 엔진 타입 제외)
     std::unordered_map<std::string, const TypeInfo*> next;
@@ -265,6 +267,57 @@ int ApplyToWorlds(EditorContext& ctx)
     int n = ctx.EditorWorld().ReplaceComponentTypes(remap);
     if (World* play = ctx.PlayWorld()) n += play->ReplaceComponentTypes(remap);
     return n;
+}
+
+#ifdef _WIN32
+// 객체의 vtable 포인터 (MSVC: 다형 클래스 객체의 첫 포인터). 단일 상속 Object 계열만 쓴다
+const void* VPtr(const Object& o) { return *reinterpret_cast<const void* const*>(&o); }
+#endif
+
+VTableReport CheckVTablesImpl(EditorContext& ctx)
+{
+    VTableReport r;
+#ifdef _WIN32
+    Global& g = G();
+    if (!g.module) return r;
+    const HMODULE mod = static_cast<HMODULE>(g.module);
+    auto bad = [&r](std::string line) {
+        if (r.problems.size() < 20) r.problems.push_back(std::move(line));
+    };
+    // 1) 지금 모듈 클래스의 CDO: 새 DLL factory 로 만들어져 vtable 이 새 DLL 안에 있어야 한다
+    for (const auto& [name, t] : g.current) {
+        if (!t->factory) continue;
+        const Object* cdo = t->DefaultObject();
+        if (!cdo) continue;
+        ++r.cdos;
+        if (!InModule(mod, VPtr(*cdo)) || &cdo->GetType() != t) {
+            ++r.staleCdos;
+            bad("CDO " + name + ": vtable 이 지금 모듈 밖");
+        }
+    }
+    // 2) 월드의 모듈 클래스 컴포넌트: 타입이 지금 등록된 것이고 vtable 이 새 DLL 안에 있어야 한다
+    auto scan = [&](World& w, const char* label) {
+        w.ForEach([&](GameObject& go) {
+            for (const auto& c : go.Components()) {
+                const TypeInfo& t = c->GetType();
+                if (!g.everModule.count(&t)) continue;
+                const auto cur = g.current.find(t.name);
+                if (cur == g.current.end()) { ++r.removedClass; continue; } // 새 DLL 에서 사라진 클래스: 이전 코드로 남는 것이 정상
+                ++r.instances;
+                if (cur->second != &t || !InModule(mod, VPtr(*c))) {
+                    ++r.stale;
+                    bad(std::string(label) + " " + go.name + "/" + t.name + ": 이전 DLL vtable");
+                }
+            }
+            return true;
+        });
+    };
+    scan(ctx.EditorWorld(), "에디터");
+    if (World* play = ctx.PlayWorld()) scan(*play, "플레이");
+#else
+    (void)ctx;
+#endif
+    return r;
 }
 
 void StartWorker(bool regenerate)
@@ -348,6 +401,8 @@ void FinishCompile(EditorContext& ctx)
         return;
     }
     const int comps = ApplyToWorlds(ctx);
+    g.status.vtables = CheckVTablesImpl(ctx);
+    for (const std::string& p : g.status.vtables.problems) CE_LOGE(HotReload, "vtable 점검: %s", p.c_str());
     ++g.status.reloadCount;
     g.status.lastReplacedTypes = types;
     g.status.lastReplacedComponents = comps;
@@ -463,6 +518,7 @@ void Tick(EditorContext& ctx)
     if (g.status.liveCoding && g.status.sourcesChanged && nowTicks - g.lastChangeTicks >= 400) Compile("라이브 코딩: 소스 저장 감지");
 }
 
+VTableReport CheckVTables(EditorContext& ctx) { return CheckVTablesImpl(ctx); }
 const Status& GetStatus() { return G().status; }
 bool          IsCompiling() { return G().status.state == State::Compiling; }
 

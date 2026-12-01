@@ -290,6 +290,12 @@ std::string B64(const uint8_t* d, size_t n)
 // ─── 도구 정의 ──────────────────────────────────────────────────────────────
 
 // GC 상태 → JSON (gc_* 도구)
+json VTableJson(const HotReload::VTableReport& v)
+{
+    return json{ { "cdos", v.cdos }, { "staleCdos", v.staleCdos }, { "instances", v.instances },
+                 { "stale", v.stale }, { "removedClass", v.removedClass }, { "problems", v.problems } };
+}
+
 json HotReloadJson()
 {
     const HotReload::Status& s = HotReload::GetStatus();
@@ -299,7 +305,7 @@ json HotReloadJson()
                  { "lastOk", s.lastOk },                      { "message", s.message },
                  { "lastBuildSeconds", s.lastBuildSeconds },  { "lastReplacedTypes", s.lastReplacedTypes },
                  { "lastReplacedComponents", s.lastReplacedComponents }, { "modulePath", s.modulePath },
-                 { "moduleTypes", s.moduleTypes } };
+                 { "moduleTypes", s.moduleTypes }, { "vtables", VTableJson(s.vtables) } };
 }
 
 json GcStatsJson()
@@ -1060,6 +1066,8 @@ const std::vector<Tool>& Tools()
           } },
         { "hot_reload_status", "핫 리로드 상태: state·liveCoding·sourcesChanged·reloadCount·finishedCompiles·lastOk·message·교체 수·모듈 클래스", "{}",
           [](ToolCtx&, const json&) { return HotReloadJson(); } },
+        { "hot_reload_verify", "핫 리로드 vtable 점검: 지금 모듈 클래스 CDO·월드 컴포넌트의 vtable 이 지금 DLL 안에 있는지 (stale·staleCdos 가 0 이면 정상)", "{}",
+          [](ToolCtx& t, const json&) { return VTableJson(HotReload::CheckVTables(t.ctx)); } },
         { "live_coding", "라이브 코딩 켜기/끄기 (Source/ 저장 시 자동 컴파일·적용)", R"({"enabled":{"type":"boolean"}})",
           [](ToolCtx&, const json& a) {
               HotReload::SetLiveCoding(a.value("enabled", true));

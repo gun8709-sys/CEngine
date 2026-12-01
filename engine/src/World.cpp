@@ -282,26 +282,45 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
     if (targets.empty()) return 0;
     std::optional<DeferScope> defer;
     if (m_playing) defer.emplace(*this);
-    int replaced = 0;
+    // 세 단계로 한다 — ① 모두 EndPlay ② 모두 바꿔 끼움 ③ 모두 BeginPlay.
+    // 한 개씩 하면 먼저 BeginPlay 한 새 컴포넌트가 GetComponent 로 아직 안 바뀐 이전 객체를 잡아 두었다가 곧 지워져 매달린다
+    struct Swap
+    {
+        GameObject*                owner;
+        Component*                 oldComp;
+        std::unique_ptr<Component> fresh;
+        bool                       live;
+    };
+    std::vector<Swap> swaps;
+    auto findIn = [](GameObject& go, const Component* c) {
+        return std::find_if(go.m_components.begin(), go.m_components.end(), [&](const auto& p) { return p.get() == c; });
+    };
     for (const Target& t : targets) {
         GameObject& go = *t.owner;
         if (go.m_pendingDestroy) continue;
-        auto it = std::find_if(go.m_components.begin(), go.m_components.end(), [&](const auto& c) { return c.get() == t.component; });
-        if (it == go.m_components.end() || (*it)->m_pendingRemove) continue; // 앞선 BeginPlay 가 지웠다
+        auto it = findIn(go, t.component);
+        if (it == go.m_components.end() || (*it)->m_pendingRemove) continue; // 앞선 EndPlay 가 지웠다
         std::unique_ptr<Component> fresh(static_cast<Component*>(t.type->factory()));
         fresh->m_owner = &go;
         Serialization::CopyProperties(**it, *fresh);
         const bool live = m_playing && go.m_begunPlay;
         if (live) (*it)->EndPlay(); // 다른 정리 경로(RemovePendingComponents)처럼 enabled 와 상관없이 (꺼 둔 컴포넌트도 구독·물리 정리)
-        // EndPlay 가 벡터를 바꿨을 수 있으니 다시 찾는다
-        it = std::find_if(go.m_components.begin(), go.m_components.end(), [&](const auto& c) { return c.get() == t.component; });
-        if (it == go.m_components.end()) continue;
-        std::unique_ptr<Component> old = std::move(*it);
-        *it = std::move(fresh);
-        Component* now = it->get();
-        old.reset();
-        ++replaced;
-        if (live && now->enabled) now->BeginPlay();
+        swaps.push_back({ &go, t.component, std::move(fresh), live });
+    }
+    std::vector<std::unique_ptr<Component>> olds;
+    std::vector<std::pair<GameObject*, Component*>> started;
+    for (Swap& s : swaps) {
+        auto it = findIn(*s.owner, s.oldComp); // EndPlay 가 벡터를 바꿨을 수 있으니 다시 찾는다
+        if (it == s.owner->m_components.end()) continue;
+        olds.push_back(std::move(*it));
+        *it = std::move(s.fresh);
+        if (s.live) started.emplace_back(s.owner, it->get());
+    }
+    const int replaced = static_cast<int>(olds.size());
+    olds.clear(); // 이전 객체 소멸 (이전 DLL 은 내리지 않으므로 소멸자 코드는 유효)
+    for (const auto& [go, comp] : started) {
+        auto it = findIn(*go, comp); // 앞선 BeginPlay 가 지웠을 수 있다
+        if (it != go->m_components.end() && !(*it)->m_pendingRemove && comp->enabled) comp->BeginPlay();
     }
     return replaced;
 }

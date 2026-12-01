@@ -37,6 +37,18 @@ std::unordered_map<std::string, TypeInfo*>& TypeMap()
 namespace {
 bool g_moduleScope = false;
 TypeRegistry::ModuleLoadResult g_moduleLoad;
+
+// 클래스 기본 오브젝트 표 (TypeInfo* → CDO). 정적 소멸 순서에 얽히지 않게 지우지 않는 힙 객체로 둔다
+struct DefaultTable
+{
+    std::mutex                                     mutex;
+    std::unordered_map<const TypeInfo*, Object*>   map;
+};
+DefaultTable& Defaults()
+{
+    static auto* s = new DefaultTable();
+    return *s;
+}
 } // namespace
 
 void TypeRegistry::Register(TypeInfo& type)
@@ -85,6 +97,13 @@ TypeRegistry::ModuleLoadResult TypeRegistry::EndModuleLoad(bool commit, const st
     }
     for (TypeInfo* t : r.registered) {
         if (!owned(t)) continue;
+        {
+            // 내려간 DLL 의 CDO 는 vtable 이 사라진 메모리를 가리킨다. 다음 DLL 이 같은 주소에 올라와 TypeInfo 주소가 겹쳐도
+            // 낡은 CDO 를 돌려주지 않게 표에서만 뺀다 (객체는 역참조·소멸하지 않음)
+            DefaultTable& d = Defaults();
+            std::lock_guard<std::mutex> lock(d.mutex);
+            d.map.erase(t);
+        }
         bool wasReplacement = false;
         for (const auto& p : r.replaced) wasReplacement = wasReplacement || p.second == t;
         if (wasReplacement) continue;
@@ -124,13 +143,19 @@ const std::vector<TypeInfo*>& TypeRegistry::All() { return AllTypes(); }
 // TypeInfo 는 MakeTypeInfo 가 값으로 돌려주므로 구조체 안에 포인터를 두지 않고 여기 표에 둔다
 const Object* TypeInfo::DefaultObject() const
 {
-    static std::mutex* s_mutex = new std::mutex();
-    static auto* s_defaults = new std::unordered_map<const TypeInfo*, Object*>();
-    std::lock_guard<std::mutex> lock(*s_mutex);
-    if (auto it = s_defaults->find(this); it != s_defaults->end()) return it->second;
+    DefaultTable& d = Defaults();
+    std::lock_guard<std::mutex> lock(d.mutex);
+    if (auto it = d.map.find(this); it != d.map.end()) return it->second;
     Object* cdo = factory ? factory() : nullptr; // 추상 타입은 nullptr (그 타입의 실제 객체는 늘 구체 타입이라 쓰일 일 없음)
-    (*s_defaults)[this] = cdo;
+    d.map[this] = cdo;
     return cdo;
+}
+
+bool TypeInfo::HasDefaultObject() const
+{
+    DefaultTable& d = Defaults();
+    std::lock_guard<std::mutex> lock(d.mutex);
+    return d.map.count(this) != 0;
 }
 
 // ─── Object (GC 등록) ───────────────────────────────────────────────────────

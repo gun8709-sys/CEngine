@@ -24,6 +24,18 @@ enum class State
     Failed,      // 마지막 컴파일·로드 실패 (이전 코드로 계속 동작)
 };
 
+// 핫 리로드 뒤 vtable 점검 결과 (UE 는 FVTableHelper 로 기존 객체의 vtable 포인터를 고쳐 쓰지만,
+// 여기서는 기존 객체를 새 DLL factory 로 다시 만들어 바꿔 끼우므로 새 객체·CDO 가 처음부터 새 vtable 을 가진다 — 그것을 확인)
+struct VTableReport
+{
+    int cdos = 0;         // 점검한 지금 모듈 클래스 CDO
+    int staleCdos = 0;    // vtable 이 지금 DLL 밖 (0 이어야 정상)
+    int instances = 0;    // 점검한 월드의 모듈 클래스 컴포넌트
+    int stale = 0;        // 이전 DLL vtable·이전 TypeInfo 로 남은 것 (0 이어야 정상)
+    int removedClass = 0; // 새 DLL 에서 사라진 클래스의 컴포넌트 (이전 코드로 남는 것이 정상)
+    std::vector<std::string> problems; // 최대 20줄
+};
+
 struct Status
 {
     State       state = State::Unavailable;
@@ -38,6 +50,7 @@ struct Status
     std::string message;                // 마지막 결과 한 줄 (첫 오류 줄 포함)
     std::string modulePath;             // 지금 불러 쓰는 DLL 복사본
     std::vector<std::string> moduleTypes; // 모듈이 등록한 타입 이름
+    VTableReport vtables;                 // 마지막 적용 뒤 점검
 };
 
 // 에디터 시작 시 (RegisterEngineTypes·Project::Initialize 뒤, 시작 씬을 열기 전) — 모듈 DLL 첫 로드
@@ -49,6 +62,8 @@ void Tick(EditorContext& ctx);
 bool Compile(const char* reason);
 void SetLiveCoding(bool enable);
 const Status& GetStatus();
+// 지금 월드·CDO 의 모듈 클래스 vtable 점검 (콘솔 hotreload.verify, MCP hot_reload_verify)
+VTableReport  CheckVTables(EditorContext& ctx);
 // 백그라운드 빌드 중 (같은 빌드 폴더에 CMake 구성·빌드를 따로 돌리지 말 것)
 bool          IsCompiling();
 const char*   StateName(State s);
