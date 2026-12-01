@@ -13,6 +13,7 @@ add_library(ce_engine STATIC
     src/Physics2D.cpp
     src/Tilemap2D.cpp
     src/Events.cpp
+    src/Console.cpp
     src/DebugDraw.cpp
     src/Input.cpp
     src/Serialization.cpp
@@ -49,6 +50,7 @@ add_library(ce_engine STATIC
     include/ce/Physics2D.h
     include/ce/Tilemap2D.h
     include/ce/Events.h
+    include/ce/Console.h
     include/ce/DebugDraw.h
     include/ce/Input.h
     include/ce/Serialization.h

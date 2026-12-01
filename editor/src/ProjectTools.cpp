@@ -189,9 +189,20 @@ private:
 
 constexpr const char* kSampleComponentCpp = R"CE(#include "@CLASS@.h"
 
+#include "ce/Console.h"
 #include "ce/GameObject.h"
 
 #include <cmath>
+
+// 개발용 콘솔 변수·명령 예시 (docs/CONSOLE.md) — 에디터 Output Log 아래 입력 줄(` 키)에서
+//   @CLASS@.speedScale 3      회전 속도 배율 바꾸기 (이름만 치면 현재 값)
+//   @CLASS@.hello 철수         명령 실행
+CE_CONSOLE_VAR(float, g_@CLASS@SpeedScale, "@CLASS@.speedScale", 1.0f, "@DISPLAY@ 회전 속도 배율");
+
+CE_CONSOLE_COMMAND("@CLASS@.hello", "[name:string]", "콘솔 명령 예시: 인사")
+{
+    out.Print("안녕하세요, %s!", args.Str("name", "@PROJECT@").c_str());
+}
 
 CE_IMPLEMENT_CLASS(@CLASS@, "@DISPLAY@")
 {
@@ -209,7 +220,7 @@ void @CLASS@::Tick(float dt)
 {
     m_time += dt;
     ce::GameObject* go = Owner();
-    go->rotation.y += degreesPerSecond * dt;
+    go->rotation.y += degreesPerSecond * g_@CLASS@SpeedScale * dt;
     go->position.y = m_baseY + bobHeight * std::sin(m_time * bobSpeed * 6.2831853f);
 }
 )CE";

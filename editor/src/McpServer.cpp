@@ -7,6 +7,7 @@
 #include "JsonUtil.h" // 엔진 내부: 리플렉션 ↔ JSON
 #include "ce/Asset.h"
 #include "ce/Components.h"
+#include "ce/Console.h"
 #include "ce/CrashReporter.h"
 #include "ce/Ensemble.h"
 #include "ce/GC.h"
@@ -1000,6 +1001,26 @@ const std::vector<Tool>& Tools()
               j["started"] = started;
               return j;
           } },
+        { "console_exec", "콘솔 명령 실행 (docs/CONSOLE.md, 예: \"help\", \"obj.spawn cube; obj.set Cube position 0 2 0\"). ok·출력 글",
+          R"({"command":{"type":"string"}})", [](ToolCtx&, const json& a) {
+              const Console::Result r = Console::Execute(a.value("command", std::string()));
+              return json{ { "ok", r.ok }, { "output", r.text } };
+          } },
+        { "console_guide", "콘솔 입력 가이드 (자동 완성 후보·사용법·오류). text = 입력 중인 글. show=true 면 에디터 입력 칸에도 넣어 가이드를 띄운다(select = 고를 후보)",
+          R"({"text":{"type":"string"},"show":{"type":"boolean"},"select":{"type":"integer"}})", [](ToolCtx& t, const json& a) {
+              const std::string text = a.value("text", std::string());
+              if (a.value("show", false)) {
+                  t.ctx.focusWindowRequest = kOutputLogWindow;
+                  SetConsoleInput(text, a.value("select", -1));
+              }
+              const Console::Guide g = Console::BuildGuide(text);
+              json items = json::array();
+              for (const auto& s : g.items) items.push_back({ { "value", s.value }, { "label", s.label }, { "detail", s.detail } });
+              std::string usage;
+              for (const auto& p : g.usage) usage += (usage.empty() ? "" : " ") + (p.active ? "▶" + p.text : p.text);
+              return json{ { "command", g.command }, { "usage", usage }, { "help", g.help }, { "argHelp", g.argHelp },
+                           { "error", g.error }, { "items", items }, { "applied", g.items.empty() ? text : Console::Apply(text, g, 0) } };
+          } },
         { "hot_reload_status", "핫 리로드 상태: state·liveCoding·sourcesChanged·reloadCount·finishedCompiles·lastOk·message·교체 수·모듈 클래스", "{}",
           [](ToolCtx&, const json&) { return HotReloadJson(); } },
         { "live_coding", "라이브 코딩 켜기/끄기 (Source/ 저장 시 자동 컴파일·적용)", R"({"enabled":{"type":"boolean"}})",
@@ -1298,6 +1319,43 @@ json HandleRpc(EditorApp& app, EditorContext& ctx, const json& req)
         return error(-32603, "내부 오류");
     }
 }
+
+} // namespace
+
+// ─── 콘솔에서 직접 호출 (EditorConsole 의 mcp 명령·편의 명령) ───
+std::vector<McpToolInfo> McpToolList()
+{
+    std::vector<McpToolInfo> v;
+    for (const Tool& t : Tools()) v.push_back({ t.name, t.description, t.schema });
+    return v;
+}
+
+bool CallMcpTool(EditorApp& app, EditorContext& ctx, const std::string& name, const std::string& argsJson, std::string& result)
+{
+    for (const Tool& t : Tools()) {
+        if (name != t.name) continue;
+        try {
+            const json args = argsJson.empty() ? json::object() : json::parse(argsJson);
+            if (!args.is_object()) {
+                result = "인자는 JSON 객체여야 합니다: " + argsJson;
+                return false;
+            }
+            ToolCtx tc{ app, ctx };
+            Crash::Breadcrumb("Console", name);
+            result = t.run(tc, args).dump(1, ' ', false, json::error_handler_t::replace);
+            return true;
+        } catch (const ToolError& e) {
+            result = e.message;
+        } catch (const std::exception& e) {
+            result = std::string("잘못된 인자: ") + e.what();
+        }
+        return false;
+    }
+    result = "알 수 없는 MCP 도구: " + name;
+    return false;
+}
+
+namespace {
 
 } // namespace
 

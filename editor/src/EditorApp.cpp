@@ -1,5 +1,6 @@
 #include "EditorApp.h"
 #include "EditorGc.h"
+#include "EditorConsole.h"
 #include "HotReload.h"
 #include "EditorLog.h"
 #include "EditorStyle.h"
@@ -175,6 +176,7 @@ bool EditorApp::Init(int argc, char** argv)
     m_frame.backendName = m_gpu.BackendName();
     Input::SetEnabled(false);
     if (m_mcpPort > 0) m_mcp.Start(m_mcpPort); // Claude·Codex 조작용 MCP 서버
+    InstallEditorConsole(*this, m_ctx); // 개발용 콘솔 명령 (Output Log 아래 입력 줄, ` 키)
     // 개발용 녹화 전역 단축키 (에디터에 포커스가 없어도 동작)
     m_hotkeys.Bind("Ctrl+Alt+F9", [this] { m_ctx.record.toggleRequested = true; }, "동영상 녹화 시작/정지");
     m_hotkeys.Start();
@@ -467,6 +469,14 @@ void EditorApp::HandleShortcuts()
 {
     ImGuiIO& io = ImGui::GetIO();
     const bool pieCaptured = m_ctx.IsPieMouseCaptured();
+    // ` : 콘솔 입력으로 (PIE 중 마우스를 잡고 있어도 놓고 연다 — UE 콘솔 키 대응)
+    if (ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false) && !io.KeyCtrl && !io.KeyAlt && (!io.WantTextInput || IsConsoleInputActive())) {
+        if (pieCaptured) m_ctx.ReleasePieMouse();
+        m_panels.outputLog = true;
+        m_ctx.focusWindowRequest = kOutputLogWindow;
+        RequestConsoleFocus();
+        return;
+    }
     if (pieCaptured) return; // 게임이 키보드를 쓰는 중
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
 
@@ -728,7 +738,7 @@ SDL_AppResult EditorApp::Tick()
     else m_frame.visible = false;
     if (m_panels.hierarchy) DrawHierarchyPanel(&m_panels.hierarchy, m_ctx);
     if (m_panels.details) DrawDetailsPanel(&m_panels.details, m_ctx);
-    if (m_panels.outputLog) DrawOutputLogPanel(&m_panels.outputLog);
+    if (m_panels.outputLog) DrawOutputLogPanel(m_ctx, &m_panels.outputLog);
     if (m_panels.contentBrowser) DrawContentBrowserPanel(&m_panels.contentBrowser, m_ctx, m_window);
     if (m_panels.tilePalette) DrawTilePalettePanel(&m_panels.tilePalette, m_ctx, m_gpu);
     if (m_panels.spriteEditor) DrawSpriteEditorPanel(&m_panels.spriteEditor, m_ctx, m_gpu);

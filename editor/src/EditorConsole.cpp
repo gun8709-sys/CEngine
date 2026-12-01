@@ -1,0 +1,354 @@
+#include "EditorConsole.h"
+
+#include "EditorApp.h"
+#include "EditorContext.h"
+#include "HotReload.h"
+#include "McpServer.h"
+
+#include "ce/Components.h"
+#include "ce/Console.h"
+#include "ce/GameObject.h"
+#include "ce/Project.h"
+#include "ce/Reflection.h"
+#include "ce/World.h"
+
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+
+namespace ce::editor {
+
+namespace {
+
+using json = nlohmann::json;
+using Cands = std::vector<std::pair<std::string, std::string>>;
+using Console::Args;
+using Console::Output;
+
+EditorApp*     g_app = nullptr;
+EditorContext* g_ctx = nullptr;
+
+std::string Lower(std::string s)
+{
+    for (char& c : s) c = static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// MCP 도구 호출 → 결과를 줄로 출력 (길면 앞부분만)
+bool Tool(const std::string& name, const json& args, Output& out, bool printResult = true)
+{
+    std::string result;
+    const bool ok = CallMcpTool(*g_app, *g_ctx, name, args.dump(), result);
+    if (!ok) {
+        out.Error("%s", result.c_str());
+        return false;
+    }
+    if (printResult) {
+        constexpr size_t kMax = 4000;
+        if (result.size() > kMax) result = result.substr(0, kMax) + "\n... (" + std::to_string(result.size()) + "바이트 중 일부)";
+        out.Line(result);
+    }
+    return true;
+}
+
+// 콘솔에 적은 값 → JSON: 숫자·true/false·[..]·{..} 는 그대로, "1 2 3" / "1,2,3" 은 숫자 배열, 나머지는 문자열
+json ParseValue(const std::string& v)
+{
+    try {
+        return json::parse(v);
+    } catch (...) { // NOLINT(bugprone-empty-catch) JSON 이 아니면 아래에서 해석
+    }
+    std::vector<double> nums;
+    std::string cur;
+    bool allNum = true;
+    auto flush = [&] {
+        if (cur.empty()) return;
+        char* end = nullptr;
+        const double d = std::strtod(cur.c_str(), &end);
+        if (*end != '\0') allNum = false;
+        nums.push_back(d);
+        cur.clear();
+    };
+    for (char c : v) {
+        if (c == ' ' || c == ',') flush();
+        else cur += c;
+    }
+    flush();
+    if (allNum && nums.size() > 1) return json(nums);
+    return json(v);
+}
+
+std::vector<const TypeInfo*> ComponentTypes()
+{
+    std::vector<const TypeInfo*> v;
+    for (const TypeInfo* t : TypeRegistry::All())
+        if (t->factory && !t->hiddenInEditor && t->IsA(Component::StaticType())) v.push_back(t);
+    return v;
+}
+
+GameObject* FindObj(const std::string& name)
+{
+    World& w = g_ctx->ActiveWorld();
+    if (GameObject* o = w.FindByName(name)) return o;
+    char* end = nullptr;
+    const unsigned long long id = std::strtoull(name.c_str(), &end, 16);
+    return (end && *end == '\0') ? w.Find(id) : nullptr;
+}
+
+void InstallCandidates()
+{
+    Console::RegisterCandidates("object", [](const std::string&, const std::vector<std::string>&) {
+        Cands v;
+        g_ctx->ActiveWorld().ForEach([&](GameObject& o) {
+            char id[24];
+            SDL_snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(o.Id()));
+            std::string comps;
+            for (const auto& c : o.Components()) comps += (comps.empty() ? "" : ", ") + std::string(c->GetType().name);
+            v.emplace_back(o.name, comps.empty() ? std::string(id) : comps);
+            return v.size() < 500;
+        });
+        return v;
+    }, "현재 월드의 오브젝트 이름 (또는 16진 ID)");
+    Console::RegisterCandidates("scene", [](const std::string&, const std::vector<std::string>&) {
+        Cands v;
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path root(reinterpret_cast<const char8_t*>(Project::ContentDir().c_str()));
+        for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec) || it->path().extension() != ".scene") continue;
+            const std::u8string rel = fs::relative(it->path(), root, ec).generic_u8string();
+            v.emplace_back(std::string(reinterpret_cast<const char*>(rel.data()), rel.size()), "Content/");
+        }
+        return v;
+    }, "Content/ 기준 씬 경로");
+    Console::RegisterCandidates("component", [](const std::string&, const std::vector<std::string>&) {
+        Cands v;
+        for (const TypeInfo* t : ComponentTypes()) v.emplace_back(t->name, t->displayName);
+        return v;
+    }, "컴포넌트 타입");
+    // 앞 인자(오브젝트)에 붙은 컴포넌트
+    Console::RegisterCandidates("objcomponent", [](const std::string&, const std::vector<std::string>& prev) {
+        Cands v;
+        if (GameObject* o = prev.empty() ? nullptr : FindObj(prev[0]))
+            for (const auto& c : o->Components()) v.emplace_back(c->GetType().name, c->GetType().displayName);
+        return v;
+    }, "그 오브젝트에 붙은 컴포넌트");
+    // 앞 인자(오브젝트, 컴포넌트)의 속성과 현재 값
+    Console::RegisterCandidates("compprop", [](const std::string&, const std::vector<std::string>& prev) {
+        Cands v;
+        GameObject* o = prev.empty() ? nullptr : FindObj(prev[0]);
+        if (!o || prev.size() < 2) return v;
+        for (const auto& c : o->Components()) {
+            if (Lower(c->GetType().name) != Lower(prev[1])) continue;
+            c->GetType().ForEachProperty([&](const PropertyInfo& p) {
+                std::string val;
+                switch (p.type) {
+                case PropertyType::Bool: val = p.Get<bool>(c.get()) ? "true" : "false"; break;
+                case PropertyType::Int: val = std::to_string(p.Get<int>(c.get())); break;
+                case PropertyType::Float: {
+                    char b[32];
+                    SDL_snprintf(b, sizeof(b), "%g", static_cast<double>(p.Get<float>(c.get())));
+                    val = b;
+                    break;
+                }
+                case PropertyType::String: val = "\"" + p.Get<std::string>(c.get()) + "\""; break;
+                case PropertyType::Vec3: {
+                    const Vec3& x = p.Get<Vec3>(c.get());
+                    char b[96];
+                    SDL_snprintf(b, sizeof(b), "%g %g %g", static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z));
+                    val = b;
+                    break;
+                }
+                default: break;
+                }
+                v.emplace_back(p.name, std::string(p.displayName) + (val.empty() ? "" : "  = " + val));
+            });
+            break;
+        }
+        return v;
+    }, "그 컴포넌트의 속성 (현재 값 표시)");
+    Console::RegisterCandidates("mcptool", [](const std::string&, const std::vector<std::string>&) {
+        Cands v;
+        for (const McpToolInfo& t : McpToolList()) v.emplace_back(t.name, t.description);
+        return v;
+    }, "MCP 도구 이름");
+    // mcp 도구 인자: 스키마로 만든 JSON 틀 하나 (필드 이름·형식 안내)
+    Console::RegisterCandidates("mcpargs", [](const std::string&, const std::vector<std::string>& prev) {
+        Cands v;
+        if (prev.empty()) return v;
+        for (const McpToolInfo& t : McpToolList()) {
+            if (prev[0] != t.name) continue;
+            json schema = json::parse(t.schema, nullptr, false);
+            if (!schema.is_object()) break;
+            if (schema.contains("properties") && schema["properties"].is_object()) schema = schema["properties"];
+            json tmpl = json::object();
+            std::string fields;
+            for (auto it = schema.begin(); it != schema.end(); ++it) {
+                const std::string ty = it->is_object() ? it->value("type", "string") : "string";
+                tmpl[it.key()] = ty == "number" || ty == "integer" ? json(0) : ty == "boolean" ? json(false) : ty == "array" ? json::array()
+                                 : ty == "object" ? json::object() : json("");
+                fields += (fields.empty() ? "" : ", ") + it.key() + ":" + ty;
+            }
+            v.emplace_back(tmpl.dump(), fields.empty() ? std::string("인자 없음") : fields);
+            break;
+        }
+        return v;
+    }, "JSON 객체 (Tab = 필드 틀)");
+}
+
+void InstallCommands()
+{
+    using Console::Register;
+    // ── 플레이 ──
+    Register("play", "[mode:enum(pie|standalone|pip|tray)]", "플레이 시작 (모드 생략 = 툴바에서 고른 방식)", [](const Args& a, Output& out) {
+        const std::string m = a.Str("mode");
+        if (m.empty()) g_ctx->Play();
+        else if (m == "pie") g_ctx->StartPIE();
+        else g_ctx->LaunchExternal(m == "pip" ? PlayMode::Pip : m == "tray" ? PlayMode::Tray : PlayMode::Standalone);
+        out.Print("플레이 시작 (%s)", m.empty() ? PlayModeName(g_ctx->play.mode) : m.c_str());
+    });
+    Register("stop", "", "플레이 정지 (PIE·외부 실행 모두)", [](const Args&, Output& out) {
+        g_ctx->StopAll();
+        out.Print("정지");
+    });
+    Register("pause", "[paused:bool]", "PIE 일시정지/계속 (생략 = 전환)", [](const Args& a, Output& out) {
+        if (!g_ctx->IsPlayingInEditor()) {
+            out.Error("PIE 중이 아닙니다");
+            return;
+        }
+        g_ctx->SetPaused(a.Has("paused") ? a.Bool("paused") : !g_ctx->IsPaused());
+        out.Print(g_ctx->IsPaused() ? "일시정지" : "계속");
+    });
+    Register("step", "", "일시정지 중 한 프레임 진행", [](const Args&, Output&) { g_ctx->StepFrame(); });
+    // ── 씬 ──
+    Register("scene.open", "<path:scene>", "씬 열기 (Content/ 기준 경로 또는 절대 경로, 저장 안 한 변경은 버림)", [](const Args& a, Output& out) {
+        std::string p = a.Str("path");
+        if (!std::filesystem::path(reinterpret_cast<const char8_t*>(p.c_str())).is_absolute()) p = Project::ContentDir() + "/" + p;
+        Tool("scene_open", { { "path", p }, { "force", true } }, out, false);
+        out.Print("씬: %s", g_ctx->ScenePath().c_str());
+    });
+    Register("scene.save", "", "현재 씬 저장", [](const Args&, Output& out) {
+        if (g_ctx->SaveScene()) out.Print("저장: %s", g_ctx->ScenePath().c_str());
+        else out.Error("저장 실패 (경로 없음 — 파일 > 다른 이름으로 저장)");
+    });
+    Register("scene.new", "", "빈 새 씬 (저장 안 한 변경은 버림)", [](const Args&, Output& out) { Tool("scene_new", { { "force", true } }, out, false); });
+    // ── 오브젝트 ──
+    Register("obj.list", "[filter:string]", "현재 월드의 오브젝트 (이름 일부로 거르기)", [](const Args& a, Output& out) {
+        const std::string f = Lower(a.Str("filter"));
+        int n = 0;
+        g_ctx->ActiveWorld().ForEach([&](GameObject& o) {
+            if (!f.empty() && Lower(o.name).find(f) == std::string::npos) return true;
+            std::string comps;
+            for (const auto& c : o.Components()) comps += (comps.empty() ? "" : ", ") + std::string(c->GetType().name);
+            int depth = 0;
+            for (GameObject* p = o.Parent(); p; p = p->Parent()) ++depth;
+            out.Print("%*s%s  [%s]", depth * 2, "", o.name.c_str(), comps.c_str());
+            ++n;
+            return true;
+        });
+        out.Print("%d개", n);
+    });
+    Register("obj.select", "<name:object>", "오브젝트 선택", [](const Args& a, Output& out) {
+        GameObject* o = FindObj(a.Str("name"));
+        if (!o) {
+            out.Error("오브젝트가 없습니다: %s", a.Str("name").c_str());
+            return;
+        }
+        g_ctx->Select(o);
+        out.Print("선택: %s", o->name.c_str());
+    });
+    Register("obj.focus", "[name:object]", "뷰포트를 오브젝트로 (생략 = 선택)", [](const Args& a, Output& out) {
+        if (a.Has("name")) {
+            GameObject* o = FindObj(a.Str("name"));
+            if (!o) {
+                out.Error("오브젝트가 없습니다: %s", a.Str("name").c_str());
+                return;
+            }
+            g_ctx->Select(o);
+        }
+        g_ctx->focusRequested = true;
+    });
+    Register("obj.spawn",
+             "<kind:enum(empty|cube|sphere|plane|cylinder|light|camera|player|sprite|player2d|camera2d|ground2d|crate2d|ball2d|trigger2d|tilemap2d|ui_canvas|ui_panel|ui_text|ui_button|ui_progress)> [name:string]",
+             "오브젝트 생성 (실행 취소 가능)", [](const Args& a, Output& out) {
+                 json j = { { "kind", a.Str("kind") } };
+                 if (a.Has("name")) j["name"] = a.Str("name");
+                 if (Tool("object_create", j, out, false)) out.Print("생성: %s", g_ctx->Selected() ? g_ctx->Selected()->name.c_str() : a.Str("kind").c_str());
+             });
+    Register("obj.delete", "[name:object]", "오브젝트 삭제 (생략 = 선택)", [](const Args& a, Output& out) {
+        GameObject* o = a.Has("name") ? FindObj(a.Str("name")) : g_ctx->Selected();
+        if (!o) {
+            out.Error("지울 오브젝트가 없습니다");
+            return;
+        }
+        const std::string name = o->name;
+        if (Tool("object_delete", { { "id", name } }, out, false)) out.Print("삭제: %s", name.c_str());
+    });
+    Register("obj.get", "<name:object>", "오브젝트 정보 (트랜스폼·컴포넌트 속성)", [](const Args& a, Output& out) {
+        Tool("object_get", { { "id", a.Str("name") } }, out);
+    });
+    Register("obj.set", "<name:object> <property:enum(name|active|position|rotation|scale)> <value:string...>",
+             "오브젝트 속성 (position 1 2 3 · active off ...)", [](const Args& a, Output& out) {
+                 if (Tool("object_set_properties", { { "id", a.Str("name") }, { "properties", { { a.Str("property"), ParseValue(a.Str("value")) } } } }, out, false))
+                     out.Print("%s.%s = %s", a.Str("name").c_str(), a.Str("property").c_str(), a.Str("value").c_str());
+             });
+    // ── 컴포넌트 ──
+    Register("comp.add", "<name:object> <type:component>", "컴포넌트 추가 (필수 컴포넌트도 함께)", [](const Args& a, Output& out) {
+        if (Tool("component_add", { { "id", a.Str("name") }, { "type", a.Str("type") } }, out, false))
+            out.Print("%s 에 %s 추가", a.Str("name").c_str(), a.Str("type").c_str());
+    });
+    Register("comp.remove", "<name:object> <component:objcomponent>", "컴포넌트 제거", [](const Args& a, Output& out) {
+        if (Tool("component_remove", { { "id", a.Str("name") }, { "component", a.Str("component") } }, out, false))
+            out.Print("%s 에서 %s 제거", a.Str("name").c_str(), a.Str("component").c_str());
+    });
+    Register("comp.set", "<name:object> <component:objcomponent> <property:compprop> <value:string...>",
+             "컴포넌트 속성 (Vec3 는 1 2 3, enum 은 이름, 애셋은 GUID)", [](const Args& a, Output& out) {
+                 const json j = { { "id", a.Str("name") }, { "component", a.Str("component") },
+                                  { "properties", { { a.Str("property"), ParseValue(a.Str("value")) } } } };
+                 if (Tool("component_set_properties", j, out, false))
+                     out.Print("%s.%s.%s = %s", a.Str("name").c_str(), a.Str("component").c_str(), a.Str("property").c_str(), a.Str("value").c_str());
+             });
+    Register("types", "[filter:string]", "컴포넌트 추가 메뉴에 나오는 타입", [](const Args& a, Output& out) {
+        const std::string f = Lower(a.Str("filter"));
+        for (const TypeInfo* t : ComponentTypes())
+            if (f.empty() || Lower(t->name).find(f) != std::string::npos || Lower(t->displayName).find(f) != std::string::npos)
+                out.Print("%-28s %s", t->name, t->displayName);
+    });
+    // ── 편집 ──
+    Register("undo", "", "실행 취소", [](const Args&, Output& out) {
+        g_ctx->Undo();
+        out.Print("실행 취소");
+    });
+    Register("redo", "", "다시 실행", [](const Args&, Output& out) {
+        g_ctx->Redo();
+        out.Print("다시 실행");
+    });
+    // ── 핫 리로드 ──
+    Register("hotreload", "", "C++ 모듈 컴파일 + 핫 리로드 (Ctrl+Alt+F11)", [](const Args&, Output& out) {
+        if (HotReload::Compile("콘솔")) out.Print("컴파일 시작 — 결과는 HotReload 로그");
+        else out.Error("핫 리로드를 쓸 수 없습니다 (C++ 프로젝트 에디터가 아님)");
+    });
+    Register("livecoding", "<enabled:bool>", "라이브 코딩 켜기/끄기 (Source/ 저장 시 자동 컴파일)", [](const Args& a, Output& out) {
+        HotReload::SetLiveCoding(a.Bool("enabled"));
+        out.Print("라이브 코딩 %s", a.Bool("enabled") ? "켬" : "끔");
+    });
+    // ── MCP 도구 전부 ──
+    Register("mcp", "<tool:mcptool> [args:mcpargs...]", "MCP 도구 직접 호출 (args = JSON 객체, Tab 으로 필드 틀)", [](const Args& a, Output& out) {
+        std::string result;
+        const bool ok = CallMcpTool(*g_app, *g_ctx, a.Str("tool"), a.Str("args"), result);
+        if (result.size() > 8000) result = result.substr(0, 8000) + "\n... (일부)";
+        out.Line(result, !ok);
+    });
+}
+
+} // namespace
+
+void InstallEditorConsole(EditorApp& app, EditorContext& ctx)
+{
+    g_app = &app;
+    g_ctx = &ctx;
+    InstallCandidates();
+    InstallCommands();
+}
+
+} // namespace ce::editor

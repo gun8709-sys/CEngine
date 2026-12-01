@@ -62,7 +62,11 @@ void DrawHierarchyPanel(bool* open, EditorContext& ctx);
 void DrawDetailsPanel(bool* open, EditorContext& ctx);
 
 // Output Log: 엔진·에디터 로그
-void DrawOutputLogPanel(bool* open);
+void DrawOutputLogPanel(EditorContext& ctx, bool* open);
+// 콘솔 입력 (Output Log 아래 줄, docs/CONSOLE.md): ` 키로 포커스, MCP 시험용 입력 설정
+void RequestConsoleFocus();
+bool IsConsoleInputActive();
+void SetConsoleInput(const std::string& text, int select = -1);
 
 // Content Browser: content/ 애셋 목록, FBX·WAV 가져오기, 이펙트·앙상블 만들기, 끌어다 놓기
 void DrawContentBrowserPanel(bool* open, EditorContext& ctx, SDL_Window* window);

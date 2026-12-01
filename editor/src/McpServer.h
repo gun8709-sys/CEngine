@@ -9,11 +9,22 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace ce::editor {
 
 class EditorContext;
 class EditorApp;
+
+// 콘솔(EditorConsole)에서 MCP 도구를 직접 부른다 (메인 스레드). result = 결과 JSON 또는 오류 글
+struct McpToolInfo
+{
+    const char* name;
+    const char* description;
+    const char* schema; // properties JSON
+};
+std::vector<McpToolInfo> McpToolList();
+bool CallMcpTool(EditorApp& app, EditorContext& ctx, const std::string& name, const std::string& argsJson, std::string& result);
 
 // 에디터 내장 MCP 서버 (Model Context Protocol, Streamable HTTP / JSON-RPC 2.0).
 // Claude Code·Codex 등 MCP 클라이언트가 에디터의 모든 기능을 도구로 호출한다:
