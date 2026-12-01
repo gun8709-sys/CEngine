@@ -3,11 +3,13 @@
 #include "EditorContext.h"
 #include "EditorLog.h"
 #include "HotReload.h"
+#include "Packager.h"
 #include "Panels.h"
 #include "JsonUtil.h" // 엔진 내부: 리플렉션 ↔ JSON
 #include "ce/Asset.h"
 #include "ce/Components.h"
 #include "ce/Console.h"
+#include "ce/Video.h"
 #include "ce/CrashReporter.h"
 #include "ce/Ensemble.h"
 #include "ce/GC.h"
@@ -19,7 +21,6 @@
 #include "ce/Profiler.h"
 #include "ce/SceneRenderer.h"
 #include "ce/Tilemap2D.h"
-#include "Packager.h"
 #include "Porting.h"
 #include "ProjectTools.h"
 
@@ -421,6 +422,14 @@ const std::vector<Tool>& Tools()
               t.ctx.Reparent(o, p, a.value("index", -1));
               return ObjectSummary(*o);
           } },
+        { "asset_select", "애셋 선택 (Details 에 애셋 속성 표시, 콘텐츠 브라우저 강조)", R"({"guid":{"type":"string"}})",
+          [](ToolCtx& t, const json& a) {
+              const std::string guid = a.value("guid", "");
+              if (!AssetManager::Find(guid)) Fail("애셋을 찾지 못했습니다");
+              t.ctx.SelectId(0);
+              t.ctx.selectedAsset = guid;
+              return json{ { "selectedAsset", guid } };
+          } },
         { "object_select", "오브젝트 선택 (에디터 Details·기즈모 대상). focus=true 면 카메라 초점. id 를 비우면 선택 해제(오브젝트·애셋)", R"({"id":{"type":"string"},"focus":{"type":"boolean"}})",
           [](ToolCtx& t, const json& a) {
               if (a.value("id", "").empty()) {
@@ -768,6 +777,29 @@ const std::vector<Tool>& Tools()
                   AssetManager::Save(*asset);
               }
               return json{ { "guid", asset->guid }, { "name", asset->name }, { "path", asset->path } };
+          } },
+        { "video_pack_test", "동영상 애셋을 패키징 설정으로 압축 시험 (Saved/VideoPack/<이름>.mp4). 용량·해상도·비트레이트·첫 프레임 로드 시간 전후 비교. 몇 초 걸린다",
+          R"({"guid":{"type":"string"},"compression":{"type":"integer"},"maxHeight":{"type":"integer"}})", [](ToolCtx&, const json& a) {
+              auto v = AssetManager::Get<VideoAsset>(AssetRef{ a.value("guid", "") });
+              if (!v) Fail("동영상 애셋을 찾지 못했습니다");
+              VideoPackSettings ps{ a.value("compression", static_cast<int>(v->compression)), a.value("maxHeight", v->maxHeight), v->audioKbps };
+              SDL_CreateDirectory((Project::SavedDir() + "/VideoPack").c_str());
+              VideoPackResult r;
+              const bool ok = PackVideo(v->SourcePath(), Project::SavedDir() + "/VideoPack/" + v->name + ".mp4", ps, r);
+              return json{ { "ok", ok }, { "compressed", r.compressed }, { "bytesBefore", r.bytesBefore }, { "bytesAfter", r.bytesAfter },
+                           { "width", r.width }, { "height", r.height }, { "videoKbps", r.videoKbps }, { "encodeSeconds", r.encodeSeconds },
+                           { "firstFrameBeforeMs", r.firstFrameBeforeMs }, { "firstFrameAfterMs", r.firstFrameAfterMs },
+                           { "loadTimeOk", r.loadTimeOk }, { "note", r.note } };
+          } },
+        { "video_player_status", "오브젝트의 VideoPlayer 상태: playing·time·frame(width·height·revision)·firstFrameMs(열기~첫 프레임)·그릴 곳",
+          R"({"id":{"type":"string"}})", [](ToolCtx& t, const json& a) {
+              GameObject* o = FindObject(t.ctx, a);
+              const VideoPlayer* vp = o ? o->GetComponent<VideoPlayer>() : nullptr;
+              if (!vp) Fail("VideoPlayer 가 없습니다");
+              const auto& f = vp->Frame();
+              return json{ { "playing", vp->IsPlaying() }, { "time", vp->Time() }, { "hasFrame", vp->HasFrame() },
+                           { "width", f ? f->width : 0u }, { "height", f ? f->height : 0u }, { "revision", f ? f->revision : 0u },
+                           { "firstFrameMs", vp->FirstFrameMs() }, { "drawsOnMesh", vp->DrawsOnMesh() }, { "drawsOnUI", vp->DrawsOnUI() } };
           } },
         { "asset_get", "애셋 내용 (편집 가능한 속성 + 요약 정보)", R"({"guid":{"type":"string"}})",
           [](ToolCtx&, const json& a) {

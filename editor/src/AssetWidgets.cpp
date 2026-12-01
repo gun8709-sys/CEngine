@@ -16,6 +16,7 @@ ImU32 AssetTypeColor(AssetType t)
     case AssetType::Ensemble: return IM_COL32(180, 110, 220, 255);
     case AssetType::Texture: return IM_COL32(200, 90, 140, 255);
     case AssetType::Material: return IM_COL32(120, 170, 90, 255);
+    case AssetType::Video: return IM_COL32(220, 70, 70, 255);
     default: return IM_COL32(120, 120, 120, 255);
     }
 }
@@ -31,6 +32,7 @@ const char* AssetTypeShort(AssetType t)
     case AssetType::Ensemble: return "En";
     case AssetType::Texture: return "Tx";
     case AssetType::Material: return "Mt";
+    case AssetType::Video: return "Vd";
     default: return "?";
     }
 }

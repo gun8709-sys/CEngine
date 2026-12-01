@@ -212,6 +212,7 @@ public:
     uint32_t width = 0, height = 0;
     std::vector<uint8_t> pixels; // width*height*4
     uint32_t revision = 0;       // 내용이 바뀌면 증가 (렌더러 캐시 갱신)
+    bool dynamic = false;        // 런타임 전용 (동영상 프레임): 렌더러가 GPU 텍스처를 다시 만들지 않고 내용만 올린다
     std::vector<SpriteSlice> slices; // 비어 있으면 텍스처 전체가 스프라이트 하나 (스프라이트 편집기에서 자른다)
 
     int  FindSlice(const std::string& sliceName) const;

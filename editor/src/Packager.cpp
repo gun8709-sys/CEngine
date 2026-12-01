@@ -2,9 +2,14 @@
 #include "ce/Asset.h"
 #include "ce/Log.h"
 #include "ce/Project.h"
+#include "ce/Video.h"
 #include "ProjectTools.h"
 
 #include <SDL3/SDL.h>
+
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -36,6 +41,79 @@ std::string SafePackageName(std::string s)
     for (const char* r : kReserved)
         if (base == r) return "Game";
     return s;
+}
+
+namespace {
+std::filesystem::path FsPath(const std::string& s) { return std::filesystem::path(reinterpret_cast<const char8_t*>(s.c_str())); }
+int64_t FileSize(const std::string& p)
+{
+    std::error_code ec;
+    const auto n = std::filesystem::file_size(FsPath(p), ec);
+    return ec ? 0 : static_cast<int64_t>(n);
+}
+std::string Mb(int64_t bytes)
+{
+    char b[32];
+    SDL_snprintf(b, sizeof(b), "%.2fMB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    return b;
+}
+// 열기 + 첫 프레임 디코딩 (3번 중 최소 — 디스크 캐시·DLL 로드 영향 줄이기)
+double MeasureFirstFrame(const std::string& path)
+{
+    double best = -1.0;
+    for (int i = 0; i < 3; ++i) {
+        const double ms = Video::MeasureFirstFrameMs(path);
+        if (ms >= 0.0 && (best < 0.0 || ms < best)) best = ms;
+    }
+    return best;
+}
+} // namespace
+
+bool PackVideo(const std::string& src, const std::string& dst, const VideoPackSettings& s, VideoPackResult& r)
+{
+    r = {};
+    r.bytesBefore = FileSize(src);
+    r.firstFrameBeforeMs = MeasureFirstFrame(src);
+    if (s.compression <= 0) {
+        r.bytesAfter = r.bytesBefore;
+        r.firstFrameAfterMs = r.firstFrameBeforeMs;
+        r.note = "원본 그대로 (압축 안 함) " + Mb(r.bytesBefore);
+        return true;
+    }
+    Video::TranscodeOptions o;
+    o.compression = static_cast<VideoCompression>(s.compression);
+    o.maxHeight = s.maxHeight;
+    o.audioKbps = s.audioKbps;
+    Video::TranscodeResult tr;
+    if (!Video::Transcode(src, dst, o, tr)) {
+        std::error_code ec;
+        std::filesystem::remove(FsPath(dst), ec);
+        r.note = "압축 실패 — 원본 사용: " + tr.error;
+        return false;
+    }
+    r.encodeSeconds = tr.seconds;
+    r.width = tr.width;
+    r.height = tr.height;
+    r.videoKbps = tr.videoKbps;
+    if (tr.bytesAfter <= 0 || tr.bytesAfter >= r.bytesBefore) {
+        std::error_code ec;
+        std::filesystem::remove(FsPath(dst), ec);
+        r.bytesAfter = r.bytesBefore;
+        r.firstFrameAfterMs = r.firstFrameBeforeMs;
+        r.note = "압축본(" + Mb(tr.bytesAfter) + ")이 원본(" + Mb(r.bytesBefore) + ")보다 커서 원본 사용";
+        return true;
+    }
+    r.compressed = true;
+    r.bytesAfter = tr.bytesAfter;
+    r.firstFrameAfterMs = MeasureFirstFrame(dst);
+    r.loadTimeOk = r.firstFrameBeforeMs < 0.0 || r.firstFrameAfterMs <= r.firstFrameBeforeMs * 1.5 + 30.0;
+    char b[320];
+    SDL_snprintf(b, sizeof(b), "%s → %s (%.0f%%) · %dx%d · %d kbps · 인코딩 %.1f초 · 첫 프레임 %.0fms → %.0fms%s", Mb(r.bytesBefore).c_str(),
+                 Mb(r.bytesAfter).c_str(), 100.0 * static_cast<double>(r.bytesAfter) / static_cast<double>(std::max<int64_t>(1, r.bytesBefore)),
+                 r.width, r.height, r.videoKbps, r.encodeSeconds, r.firstFrameBeforeMs, r.firstFrameAfterMs,
+                 r.loadTimeOk ? "" : " (로드 시간 차이가 큼)");
+    r.note = b;
+    return true;
 }
 
 namespace {
@@ -108,6 +186,64 @@ int CopyTree(const std::string& src, const std::string& dst, const std::vector<s
 
 } // namespace
 
+int Packager::PackVideos(const std::string& outContent)
+{
+    int done = 0;
+    int64_t before = 0, after = 0;
+    for (const VideoJob& j : m_videoJobs) {
+        const std::string assetPath = outContent + "/" + j.relAsset;
+        const std::string dir = assetPath.substr(0, assetPath.find_last_of('/'));
+        const std::string copied = dir + "/" + j.source; // CopyTree 가 복사해 둔 원본
+        const size_t dot = j.source.find_last_of('.');
+        const std::string stem = dot == std::string::npos ? j.source : j.source.substr(0, dot);
+        const std::string finalName = stem + ".mp4";
+        const std::string tmp = dir + "/" + stem + ".packing.mp4";
+        VideoPackResult r;
+        PackVideo(copied, tmp, j.settings, r);
+        before += r.bytesBefore;
+        after += r.bytesAfter;
+        if (r.compressed) {
+            std::error_code ec;
+            MakeWritable(copied);
+            std::filesystem::remove(FsPath(copied), ec);
+            std::filesystem::rename(FsPath(tmp), FsPath(dir + "/" + finalName), ec);
+            if (ec) {
+                CE_LOGE(Package, "동영상 이름 바꾸기 실패 %s: %s", tmp.c_str(), ec.message().c_str());
+                continue;
+            }
+            // 패키지 안의 애셋이 압축본을 가리키게 (원본 이름·해상도)
+            std::string text;
+            if (SDL_IOStream* io = SDL_IOFromFile(assetPath.c_str(), "rb")) {
+                const Sint64 n = SDL_GetIOSize(io);
+                text.resize(static_cast<size_t>(std::max<Sint64>(0, n)));
+                if (n > 0) SDL_ReadIO(io, text.data(), text.size());
+                SDL_CloseIO(io);
+            }
+            nlohmann::json j2 = nlohmann::json::parse(text, nullptr, false);
+            if (j2.is_object() && j2.contains("data") && j2["data"].is_object()) {
+                j2["data"]["source"] = finalName;
+                j2["data"]["width"] = r.width;
+                j2["data"]["height"] = r.height;
+                const std::string outText = j2.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+                MakeWritable(assetPath);
+                if (SDL_IOStream* io = SDL_IOFromFile(assetPath.c_str(), "wb")) {
+                    SDL_WriteIO(io, outText.data(), outText.size());
+                    SDL_CloseIO(io);
+                }
+            } else {
+                CE_LOGE(Package, "동영상 애셋을 고치지 못했습니다: %s", assetPath.c_str());
+            }
+        }
+        ++done;
+        if (r.compressed && !r.loadTimeOk) CE_LOGW(Package, "동영상 %s: %s", j.relAsset.c_str(), r.note.c_str());
+        else CE_LOGI(Package, "동영상 %s: %s", j.relAsset.c_str(), r.note.c_str());
+    }
+    if (done)
+        CE_LOGI(Package, "동영상 %d개: %s → %s (%.0f%%)", done, Mb(before).c_str(), Mb(after).c_str(),
+                100.0 * static_cast<double>(after) / static_cast<double>(std::max<int64_t>(1, before)));
+    return done;
+}
+
 Packager::~Packager()
 {
     if (m_thread.joinable()) m_thread.join();
@@ -167,6 +303,16 @@ bool Packager::Start(const std::string& platform)
     // 폴더를 먼저 만든다 (WriteFileAtomic 은 폴더를 만들지 않아 첫 패키징에 game.json 이 빠졌다)
     SDL_CreateDirectory(SavedDir().c_str());
     AssetManager::Rescan();
+    m_videoJobs.clear();
+    for (const AssetManager::Entry& e : AssetManager::Entries()) {
+        if (e.type != AssetType::Video) continue;
+        auto v = AssetManager::Get<VideoAsset>(AssetRef{ e.guid });
+        if (!v || v->source.empty()) continue;
+        const std::string content = AssetManager::ContentDir() + "/";
+        if (e.path.compare(0, content.size(), content) != 0) continue;
+        m_videoJobs.push_back({ e.path.substr(content.size()), v->source,
+                                { static_cast<int>(v->compression), v->maxHeight, v->audioKbps } });
+    }
     if (!Project::SaveTo(ps, m_gameJson) || !AssetManager::WriteManifest(m_manifestTemp)) {
         SetStatus("게임 설정·매니페스트 저장 실패", 1.0f);
         m_running = false;
@@ -247,6 +393,11 @@ void Packager::RunWindows()
     // 4) 콘텐츠 (원본 소스 FBX·이미지 폴더는 제외)
     SetStatus("콘텐츠 복사...", 0.75f);
     const int files = CopyTree(Project::ContentDir(), out + "/content", { "source" });
+    // 4-1) 동영상 압축 (H.264+AAC, 애셋 설정)
+    if (!m_videoJobs.empty()) {
+        SetStatus("동영상 압축 " + std::to_string(m_videoJobs.size()) + "개...", 0.8f);
+        PackVideos(out + "/content");
+    }
     // 5) 설정·매니페스트·라이선스
     if (!SDL_CopyFile(m_gameJson.c_str(), (out + "/game.json").c_str()) ||
         !SDL_CopyFile(m_manifestTemp.c_str(), (out + "/content/manifest.json").c_str())) {

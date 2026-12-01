@@ -33,6 +33,7 @@ add_library(ce_engine STATIC
     src/Audio.cpp
     src/Effects.cpp
     src/MediaComponents.cpp
+    src/Video.cpp
     src/Ensemble.cpp
     src/JsonUtil.h
     include/ce/Log.h
@@ -69,6 +70,7 @@ add_library(ce_engine STATIC
     include/ce/Audio.h
     include/ce/Effects.h
     include/ce/MediaComponents.h
+    include/ce/Video.h
     include/ce/Ensemble.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d)

@@ -54,6 +54,10 @@ bool Tool(const std::string& name, const json& args, Output& out, bool printResu
 // 콘솔에 적은 값 → JSON: 숫자·true/false·[..]·{..} 는 그대로, "1 2 3" / "1,2,3" 은 숫자 배열, 나머지는 문자열
 json ParseValue(const std::string& v)
 {
+    // bool 속성에 쓰는 말 (콘솔 bool 인자와 같은 표기)
+    const std::string l = Lower(v);
+    if (l == "on" || l == "yes" || l == "켬") return json(true);
+    if (l == "off" || l == "no" || l == "끔") return json(false);
     try {
         return json::parse(v);
     } catch (...) { // NOLINT(bugprone-empty-catch) JSON 이 아니면 아래에서 해석

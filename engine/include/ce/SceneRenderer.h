@@ -87,6 +87,8 @@ private:
     bool EnsureHdrTarget(uint32_t width, uint32_t height);
     void RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold);
     SDL_GPUTexture* GetTexture(const AssetRef& ref, SDL_GPUTexture* fallback);
+    // 런타임 텍스처 (동영상 프레임 등). tex->dynamic 이면 크기가 같은 동안 GPU 텍스처를 두고 내용만 올린다
+    SDL_GPUTexture* GetTexture(const std::shared_ptr<TextureAsset>& tex, SDL_GPUTexture* fallback);
     SDL_GPUTexture* CreateSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a);
     // 게임 UI (SceneRendererUI.cpp)
     struct UIResources;
@@ -177,6 +179,8 @@ private:
         std::weak_ptr<TextureAsset> source;
         SDL_GPUTexture*             texture = nullptr;
         uint32_t                    revision = 0;
+        uint32_t                    width = 0, height = 0;
+        SDL_GPUTransferBuffer*      upload = nullptr; // dynamic 텍스처 업로드용 (계속 재사용)
     };
     std::unordered_map<const TextureAsset*, GpuTexture> m_textures;
     SDL_GPUTexture*          m_white = nullptr;      // 맵이 없을 때 (베이스·ORM·발광)

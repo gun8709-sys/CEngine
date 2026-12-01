@@ -1009,6 +1009,7 @@ void EditorContext::Reparent(GameObject* obj, GameObject* parent, int index)
 #include "ce/Asset.h"
 #include "ce/Ensemble.h"
 #include "ce/MediaComponents.h"
+#include "ce/Video.h"
 
 namespace ce::editor {
 
@@ -1018,7 +1019,7 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     if (!e) return nullptr;
     World& w = ActiveWorld();
     if (e->type != AssetType::Mesh && e->type != AssetType::Effect && e->type != AssetType::Sound && e->type != AssetType::Ensemble &&
-        e->type != AssetType::Texture)
+        e->type != AssetType::Texture && e->type != AssetType::Video)
         return nullptr;
     BeginChange("배치: " + e->name);
     GameObject* o = w.CreateGameObject(e->name);
@@ -1052,6 +1053,19 @@ GameObject* EditorContext::PlaceAsset(const std::string& guid, const Vec3& at)
     case AssetType::Ensemble: {
         auto* ep = o->AddComponent<EnsemblePlayer>();
         ep->ensemble.guid = guid;
+        break;
+    }
+    case AssetType::Video: { // 동영상 → 세워 둔 화면 (평면 + VideoPlayer, 에디터 미리보기 켬)
+        auto v = AssetManager::Get<VideoAsset>(AssetRef{ guid });
+        const float aspect = v && v->height > 0 ? static_cast<float>(v->width) / static_cast<float>(v->height) : 16.0f / 9.0f;
+        auto* mr = o->AddComponent<MeshRenderer>();
+        mr->shape = MeshShape::Plane;
+        o->rotation = { 90.0f, 0.0f, 0.0f };
+        o->scale = { 2.0f * aspect, 1.0f, 2.0f };
+        o->position = at + Vec3{ 0, 1.2f, 0 };
+        auto* vp = o->AddComponent<VideoPlayer>();
+        vp->video.guid = guid;
+        vp->previewInEditor = true;
         break;
     }
     case AssetType::Texture: { // 텍스처 → 2D 스프라이트

@@ -191,4 +191,30 @@ void Update()
 
 int ActiveVoices() { return static_cast<int>(g_voices.size()); }
 
+SDL_AudioStream* OpenStream(int channels, int sampleRate, float volume)
+{
+    if (!g_device || channels <= 0 || sampleRate <= 0) return nullptr;
+    SDL_AudioSpec src{ SDL_AUDIO_F32, channels, sampleRate };
+    SDL_AudioStream* s = SDL_CreateAudioStream(&src, &g_spec);
+    if (!s) return nullptr;
+    SDL_SetAudioStreamGain(s, volume);
+    if (!SDL_BindAudioStream(g_device, s)) {
+        SDL_DestroyAudioStream(s);
+        return nullptr;
+    }
+    return s;
+}
+
+void CloseStream(SDL_AudioStream* stream)
+{
+    if (stream) SDL_DestroyAudioStream(stream); // 장치에서 자동으로 풀린다
+}
+
+void SetStreamPaused(SDL_AudioStream* stream, bool paused)
+{
+    if (!stream || !g_device) return;
+    if (paused) SDL_UnbindAudioStream(stream);
+    else if (!SDL_GetAudioStreamDevice(stream)) SDL_BindAudioStream(g_device, stream);
+}
+
 } // namespace ce::Audio

@@ -7,6 +7,7 @@
 #include "ce/Log.h"
 #include "ce/Profiler.h"
 #include "ce/UI.h"
+#include "ce/Video.h"
 #include "ce/World.h"
 #include "GpuUpload.h"
 
@@ -128,10 +129,18 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
         const GameObject& o = *n.obj;
         if (const UIImage* img = o.GetComponent<UIImage>(); img && img->enabled) {
             SDL_GPUTexture* tex = m_white;
+            Color tint = img->color;
             float mode = 0;
             const SpriteSlice* sl = nullptr;
             std::shared_ptr<TextureAsset> ta;
-            if (img->texture.IsSet()) {
+            const VideoPlayer* vp = o.GetComponent<VideoPlayer>();
+            if (vp && vp->enabled && vp->HasFrame() && vp->DrawsOnUI()) { // 동영상 프레임 (컷신·UI 영상)
+                tex = GetTexture(vp->Frame(), m_white);
+                if (tex != m_white) {
+                    mode = 2;
+                    tint = Color{ 1, 1, 1, 1 }; // 동영상은 패널 색으로 물들이지 않는다
+                }
+            } else if (img->texture.IsSet()) {
                 tex = GetTexture(img->texture, m_white);
                 ta = AssetManager::Get<TextureAsset>(img->texture);
                 if (ta && ta->srgb && tex != m_white) mode = 2;
@@ -141,7 +150,7 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
                 }
             }
             if (!sl) {
-                box(n, n.x0, n.y0, n.x1, n.y1, img->color, img->cornerRadius, tex, mode);
+                box(n, n.x0, n.y0, n.x1, n.y1, tint, img->cornerRadius, tex, mode);
             } else {
                 // 슬라이스 UV (UI 는 y 아래 방향 = 텍스처 v 방향과 같다)
                 const float W = static_cast<float>(ta->width), H = static_cast<float>(ta->height);

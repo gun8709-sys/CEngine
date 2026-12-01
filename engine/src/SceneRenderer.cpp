@@ -4,6 +4,7 @@
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
 #include "ce/Tilemap2D.h"
+#include "ce/Video.h"
 #include "ce/GpuContext.h"
 #include "ce/JobSystem.h"
 #include "GpuUpload.h"
@@ -396,8 +397,10 @@ void SceneRenderer::Shutdown()
     for (SDL_GPUGraphicsPipeline** p : { &m_skinnedPipeline, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
                                          &m_linePipeline, &m_overlayLinePipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst, &m_spriteAlpha, &m_spriteAdd })
         if (*p) SDL_ReleaseGPUGraphicsPipeline(d, *p), *p = nullptr;
-    for (auto& [k, gt] : m_textures)
+    for (auto& [k, gt] : m_textures) {
         if (gt.texture) SDL_ReleaseGPUTexture(d, gt.texture);
+        if (gt.upload) SDL_ReleaseGPUTransferBuffer(d, gt.upload);
+    }
     m_textures.clear();
     for (SDL_GPUTexture** t : { &m_hdr, &m_shadowMap, &m_white, &m_flatNormal })
         if (*t) SDL_ReleaseGPUTexture(d, *t), *t = nullptr;
@@ -683,6 +686,7 @@ void SceneRenderer::PruneExpiredCaches()
     for (auto it = m_textures.begin(); it != m_textures.end();) {
         if (it->second.source.expired()) {
             SDL_ReleaseGPUTexture(d, it->second.texture);
+            if (it->second.upload) SDL_ReleaseGPUTransferBuffer(d, it->second.upload);
             it = m_textures.erase(it);
         } else {
             ++it;
@@ -711,7 +715,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     CE_PROFILE_SCOPE("렌더/전체");
     // 렌더 앞단(수집·컬링·머티리얼·인스턴스 채우기)은 잡 시스템으로 병렬 처리한다.
     // 병렬 구간에서는 SDL_GPU·AssetManager·Profiler 를 부르지 않는다 (그런 일은 앞뒤 직렬 구간에서).
-    struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true, needsAsset = false; };
+    struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true, needsAsset = false; const VideoPlayer* video = nullptr; };
     struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; uint32_t boneOffset = 0, boneCount = 1; };
     struct PointDraw { const PointLight* l; Vec3 pos; float dist; };
     struct ModelCand { ModelRenderer* mr; Mat4 model; };
@@ -783,6 +787,11 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                             mr->LocalBounds(lmn, lmx);
                             TransformAabb(wm, lmn, lmx, d.mn, d.mx);
                             d.needsAsset = mr->material.IsSet();
+                            // 같은 오브젝트의 동영상 재생 → 베이스 컬러를 동영상 프레임으로 (직렬 머티리얼 단계에서 텍스처 업로드)
+                            if (const VideoPlayer* vp = o.GetComponent<VideoPlayer>(); vp && vp->enabled && vp->HasFrame() && vp->DrawsOnMesh()) {
+                                d.video = vp;
+                                d.needsAsset = true;
+                            }
                             out.prims.push_back(d);
                         } else if (auto* md = c->Cast<ModelRenderer>()) {
                             out.models.push_back({ md, wm });
@@ -907,6 +916,13 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         for (size_t i = 0; i < prims.size(); ++i) {
             const PrimDraw& p = prims[i];
             if (!p.vis || !p.needsAsset) continue;
+            if (p.video) { // 동영상 화면: 조명 없이 프레임 색 그대로
+                MaterialBinding vb = ResolveMaterial(nullptr, Color{ 1, 1, 1, 1 }, 0.0f, 1.0f, Color{ 0, 0, 0, 1 }, 0.0f);
+                vb.uniforms[7] = 1.0f; // unlit
+                vb.textures[0] = GetTexture(p.video->Frame(), m_white);
+                primMats[i] = vb;
+                continue;
+            }
             if (!lastGuid || *lastGuid != p.mr->material.guid) {
                 auto mat = AssetManager::Get<MaterialAsset>(p.mr->material);
                 lastMb = ResolveMaterial(mat.get(), p.mr->color, p.mr->metallic, p.mr->roughness, p.mr->emissive, p.mr->emissiveIntensity);
@@ -1390,19 +1406,49 @@ SDL_GPUTexture* SceneRenderer::CreateSolidTexture(uint8_t r, uint8_t g, uint8_t 
 
 SDL_GPUTexture* SceneRenderer::GetTexture(const AssetRef& ref, SDL_GPUTexture* fallback)
 {
-    auto tex = AssetManager::Get<TextureAsset>(ref);
+    return GetTexture(AssetManager::Get<TextureAsset>(ref), fallback);
+}
+
+SDL_GPUTexture* SceneRenderer::GetTexture(const std::shared_ptr<TextureAsset>& tex, SDL_GPUTexture* fallback)
+{
     if (!tex || !tex->width || !tex->height || tex->pixels.size() < static_cast<size_t>(tex->width) * tex->height * 4) return fallback;
+    SDL_GPUDevice* d = m_gpu->Device();
     auto it = m_textures.find(tex.get());
     if (it != m_textures.end()) {
-        if (!it->second.source.expired() && it->second.revision == tex->revision) return it->second.texture;
-        SDL_ReleaseGPUTexture(m_gpu->Device(), it->second.texture);
+        GpuTexture& gt = it->second;
+        if (!gt.source.expired() && gt.revision == tex->revision) return gt.texture;
+        // 동영상 프레임: 같은 크기면 텍스처·업로드 버퍼를 그대로 두고 픽셀만 올린다 (매 프레임 생성·밉 생성 없음)
+        if (tex->dynamic && !gt.source.expired() && gt.width == tex->width && gt.height == tex->height && gt.upload) {
+            const Uint32 bytes = tex->width * tex->height * 4;
+            void* mapped = SDL_MapGPUTransferBuffer(d, gt.upload, true);
+            SDL_GPUCommandBuffer* cmd = mapped ? SDL_AcquireGPUCommandBuffer(d) : nullptr;
+            if (!cmd) {
+                if (mapped) SDL_UnmapGPUTransferBuffer(d, gt.upload);
+                return gt.texture; // 이번 프레임은 이전 내용
+            }
+            std::memcpy(mapped, tex->pixels.data(), bytes);
+            SDL_UnmapGPUTransferBuffer(d, gt.upload);
+            SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+            SDL_GPUTextureTransferInfo src{ gt.upload, 0, tex->width, tex->height };
+            SDL_GPUTextureRegion dst{};
+            dst.texture = gt.texture;
+            dst.w = tex->width;
+            dst.h = tex->height;
+            dst.d = 1;
+            SDL_UploadToGPUTexture(cp, &src, &dst, true);
+            SDL_EndGPUCopyPass(cp);
+            SDL_SubmitGPUCommandBuffer(cmd);
+            gt.revision = tex->revision;
+            return gt.texture;
+        }
+        SDL_ReleaseGPUTexture(d, gt.texture);
+        if (gt.upload) SDL_ReleaseGPUTransferBuffer(d, gt.upload);
         m_textures.erase(it);
     }
-    SDL_GPUDevice* d = m_gpu->Device();
     uint32_t levels = 1;
     // 밉 단계는 짧은 변 기준: SDL 3.4.22 D3D12 BeginRenderPass 가 밉 크기를 (크기 >> 단계)로 계산하며 1 로 올리지 않아
     // 128x16 같은 긴 텍스처의 작은 밉은 가위 사각형이 0 이 되어 아무것도 그려지지 않는다 (#695 경고 + 쓰레기 밉)
-    if (tex->generateMips)
+    if (tex->generateMips && !tex->dynamic)
         for (uint32_t s = std::min(tex->width, tex->height); s > 1; s >>= 1) ++levels;
     SDL_GPUTextureCreateInfo ti{};
     ti.type = SDL_GPU_TEXTURETYPE_2D;
@@ -1438,8 +1484,10 @@ SDL_GPUTexture* SceneRenderer::GetTexture(const AssetRef& ref, SDL_GPUTexture* f
     SDL_EndGPUCopyPass(cp);
     if (levels > 1) SDL_GenerateMipmapsForGPUTexture(cmd, t);
     SDL_SubmitGPUCommandBuffer(cmd);
-    SDL_ReleaseGPUTransferBuffer(d, tb);
-    m_textures[tex.get()] = { tex, t, tex->revision };
+    GpuTexture gt{ tex, t, tex->revision, tex->width, tex->height, nullptr };
+    if (tex->dynamic) gt.upload = tb; // 다음 프레임 업로드에 재사용
+    else SDL_ReleaseGPUTransferBuffer(d, tb);
+    m_textures[tex.get()] = gt;
     return t;
 }
 

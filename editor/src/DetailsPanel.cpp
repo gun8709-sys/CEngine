@@ -1,11 +1,14 @@
 #include "Panels.h"
 #include "AssetWidgets.h"
 #include "EditorContext.h"
+#include "Packager.h"
 #include "ce/Audio.h"
 #include "ce/Ensemble.h"
 #include "ce/MediaComponents.h"
 #include "ce/Components.h"
 #include "ce/Physics2D.h"
+#include "ce/Project.h"
+#include "ce/Video.h"
 #include "ce/World.h"
 
 #include "imgui.h"
@@ -16,6 +19,8 @@
 #include <set>
 #include <cmath>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <string>
 
 namespace ce::editor {
@@ -561,6 +566,60 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         }
         break;
     }
+    case AssetType::Video: {
+        auto v = std::static_pointer_cast<VideoAsset>(asset);
+        if (DrawReflectedProperties(ctx, *v, true)) ctx.dirtyAssets.insert(guid);
+        ImGui::Text("%d x %d · %.1f초 · %.0f fps%s", v->width, v->height, static_cast<double>(v->duration), static_cast<double>(v->frameRate),
+                    v->hasAudio ? " · 소리" : "");
+        // 패키징 압축 미리 시험 (백그라운드): Saved/VideoPack/<이름>.mp4 로 압축해 용량·첫 프레임 로드 시간 비교
+        struct PackTest
+        {
+            std::mutex mutex;
+            std::thread thread;
+            bool running = false;
+            std::string guid, result;
+            ~PackTest()
+            {
+                if (thread.joinable()) thread.join();
+            }
+        };
+        static PackTest s_test;
+        bool running = false;
+        std::string result;
+        {
+            std::lock_guard<std::mutex> lock(s_test.mutex);
+            running = s_test.running;
+            if (s_test.guid == guid) result = s_test.result;
+        }
+        if (!running && s_test.thread.joinable()) s_test.thread.join();
+        ImGui::BeginDisabled(running || !Video::IsSupported());
+        if (ImGui::Button(running ? "압축 시험 중..." : "패키징 압축 미리 시험")) {
+            const std::string src = v->SourcePath();
+            const std::string dst = Project::SavedDir() + "/VideoPack/" + v->name + ".mp4";
+            SDL_CreateDirectory((Project::SavedDir() + "/VideoPack").c_str());
+            const VideoPackSettings ps{ static_cast<int>(v->compression), v->maxHeight, v->audioKbps };
+            {
+                std::lock_guard<std::mutex> lock(s_test.mutex);
+                s_test.running = true;
+                s_test.guid = guid;
+                s_test.result.clear();
+            }
+            s_test.thread = std::thread([src, dst, ps] {
+                VideoPackResult r;
+                PackVideo(src, dst, ps, r);
+                std::lock_guard<std::mutex> lock(s_test.mutex);
+                s_test.result = r.note;
+                s_test.running = false;
+            });
+        }
+        ImGui::EndDisabled();
+        ctx.uiRects["video_pack_test"] = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y };
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("패키징과 같은 설정으로 압축해 용량과 로드 시간(열기 + 첫 프레임)을 원본과 비교한다");
+        if (!result.empty()) ImGui::TextWrapped("%s", result.c_str());
+        ImGui::TextDisabled("씬에 배치 = 동영상 화면(평면 + VideoPlayer). UI 에 쓰려면 UIImage 오브젝트에 VideoPlayer 추가");
+        break;
+    }
     case AssetType::Material: {
         auto mat = std::static_pointer_cast<MaterialAsset>(asset);
         // 같은 애셋 객체를 쓰는 모든 오브젝트에 즉시 반영된다
@@ -579,7 +638,7 @@ void DrawAssetInspector(EditorContext& ctx, const std::string& guid)
         if (AssetManager::Save(*asset)) ctx.dirtyAssets.erase(guid);
     }
     ImGui::EndDisabled();
-    if (e->type == AssetType::Mesh || e->type == AssetType::Effect || e->type == AssetType::Sound) {
+    if (e->type == AssetType::Mesh || e->type == AssetType::Effect || e->type == AssetType::Sound || e->type == AssetType::Video) {
         ImGui::SameLine();
         if (ImGui::Button("씬에 배치")) ctx.PlaceAsset(guid, ctx.spawnPoint);
     }

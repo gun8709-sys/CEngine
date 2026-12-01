@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -9,6 +10,26 @@ namespace ce::editor {
 
 // 게임 이름 → 패키지 폴더·실행 파일 이름 (경로 문자·끝의 점/공백·"."/".."·Windows 예약 이름은 "Game" 등으로 바꾼다)
 std::string SafePackageName(std::string name);
+
+// ─── 동영상 패키징 압축 (docs/VIDEO.md) ───
+struct VideoPackSettings
+{
+    int  compression = 1; // VideoCompression: 0 원본, 1 균형, 2 작게
+    int  maxHeight = 0;
+    int  audioKbps = 128;
+};
+struct VideoPackResult
+{
+    bool        compressed = false; // false = 원본 그대로 (설정 None·실패·더 커짐)
+    int64_t     bytesBefore = 0, bytesAfter = 0;
+    int         width = 0, height = 0, videoKbps = 0;
+    double      encodeSeconds = 0;
+    double      firstFrameBeforeMs = -1, firstFrameAfterMs = -1; // 열기 + 첫 프레임 (3번 중 최소)
+    bool        loadTimeOk = true; // 압축본 로드 시간이 원본의 1.5배 + 30ms 이내
+    std::string note;              // 결과 한 줄 (로그·Details)
+};
+// src(원본) → dst(.mp4). 압축이 오히려 크거나 실패하면 원본을 dst 로 복사하고 compressed=false
+bool PackVideo(const std::string& src, const std::string& dst, const VideoPackSettings& s, VideoPackResult& r);
 
 // 프로젝트 패키징 (UE Package Project 대응). 백그라운드 스레드에서 진행하고 Output Log 로 경과를 남긴다.
 //   windows : Release 빌드 → Packaged/Windows/<게임 이름>/ 에 실행 파일·shaders·content·game.json·manifest·라이선스
@@ -27,6 +48,7 @@ public:
 
 private:
     void RunWindows();
+    int  PackVideos(const std::string& outContent); // 출력 content 의 동영상 애셋을 압축. 처리한 수
     void RunScript(const std::string& script, const std::vector<std::string>& args);
     void SetStatus(const std::string& s, float progress);
     bool RunProcess(const std::vector<std::string>& args, int& exitCode);
@@ -45,6 +67,13 @@ private:
     int               m_steamAppId = 0;
     bool              m_steamAppIdFile = true;
     std::string       m_steamDllDir;
+    struct VideoJob
+    {
+        std::string relAsset;  // content 기준 .video 경로
+        std::string source;    // 원본 파일 이름 (애셋 옆)
+        VideoPackSettings settings;
+    };
+    std::vector<VideoJob> m_videoJobs;
 };
 
 } // namespace ce::editor

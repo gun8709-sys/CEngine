@@ -1,0 +1,872 @@
+#include "ce/Video.h"
+
+#include "ce/Audio.h"
+#include "ce/Components.h"
+#include "ce/Log.h"
+#include "ce/UI.h"
+#include "ce/World.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <strmif.h> // ICodecAPI
+#include <codecapi.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <wrl/client.h>
+#endif
+
+namespace ce {
+
+// ─── 리플렉션 ───────────────────────────────────────────────────────────────
+CE_IMPLEMENT_CLASS(VideoAsset, "동영상")
+{
+    type.Property(&VideoAsset::source, "source", "원본 파일").Tooltip("동영상 애셋과 같은 폴더의 파일 이름 (mp4·mov·m4v·wmv·avi)");
+    type.Property(&VideoAsset::loop, "loop", "반복");
+    type.Property(&VideoAsset::volume, "volume", "볼륨").Range(0.0f, 4.0f).Speed(0.01f);
+    type.EnumProperty(&VideoAsset::compression, "compression", "패키징 압축",
+                      { { 0, "None", "원본 그대로" }, { 1, "Balanced", "균형 (화질 우선)" }, { 2, "Small", "작게 (용량 우선, 720p)" } })
+        .Category("패키징")
+        .Tooltip("패키징할 때 H.264+AAC 로 다시 압축한다. 에디터에서는 항상 원본으로 재생");
+    type.Property(&VideoAsset::maxHeight, "maxHeight", "최대 높이(px)").Range(0, 4320).Category("패키징").Tooltip("0 = 압축 설정 기본 (균형: 원본, 작게: 720)");
+    type.Property(&VideoAsset::audioKbps, "audioKbps", "소리 kbps").Range(96, 192).Category("패키징").Tooltip("AAC 96·128·160·192");
+    type.Property(&VideoAsset::width, "width", "너비").Category("정보");
+    type.Property(&VideoAsset::height, "height", "높이").Category("정보");
+    type.Property(&VideoAsset::duration, "duration", "길이(초)").Category("정보");
+    type.Property(&VideoAsset::frameRate, "frameRate", "fps").Category("정보");
+    type.Property(&VideoAsset::hasAudio, "hasAudio", "소리 있음").Category("정보");
+}
+
+CE_IMPLEMENT_CLASS(VideoPlayer, "동영상 재생")
+{
+    type.Property(&VideoPlayer::video, "video", "동영상").Accepts(AssetType::Video);
+    type.Property(&VideoPlayer::playOnStart, "playOnStart", "시작 시 재생");
+    type.Property(&VideoPlayer::loop, "loop", "반복");
+    type.Property(&VideoPlayer::volume, "volume", "볼륨").Range(0.0f, 4.0f).Speed(0.01f);
+    type.Property(&VideoPlayer::playbackSpeed, "playbackSpeed", "재생 속도").Range(0.1f, 4.0f).Speed(0.01f).Tooltip("소리는 1배속으로 나온다");
+    type.EnumProperty(&VideoPlayer::target, "target", "그릴 곳",
+                      { { 0, "Auto", "자동 (UIImage → MeshRenderer)" }, { 1, "Mesh", "MeshRenderer (조명 없이)" }, { 2, "UIImage", "UIImage" } });
+    type.Property(&VideoPlayer::previewInEditor, "previewInEditor", "에디터에서 미리보기");
+}
+
+std::string VideoAsset::SourcePath() const
+{
+    if (source.empty() || path.empty() || source.find_first_of("/\\:") != std::string::npos || source == "." || source == "..") return {};
+    return path.substr(0, path.find_last_of('/')) + "/" + source;
+}
+
+namespace Video {
+
+bool IsVideoFile(const std::string& path)
+{
+    const size_t dot = path.find_last_of('.');
+    std::string ext = dot == std::string::npos ? std::string() : path.substr(dot);
+    for (char& c : ext) c = static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+    return ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".wmv" || ext == ".avi";
+}
+
+#ifdef _WIN32
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+std::wstring W(const std::string& s)
+{
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::string Hr(HRESULT hr)
+{
+    char b[32];
+    SDL_snprintf(b, sizeof(b), "0x%08lX", static_cast<unsigned long>(hr));
+    return b;
+}
+
+// 스레드마다 COM(MTA) + Media Foundation 시작/끝
+struct MfScope
+{
+    HRESULT co = E_FAIL;
+    bool    mf = false;
+    MfScope()
+    {
+        co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+    }
+    ~MfScope()
+    {
+        if (mf) MFShutdown();
+        if (SUCCEEDED(co)) CoUninitialize();
+    }
+    MfScope(const MfScope&) = delete;
+    MfScope& operator=(const MfScope&) = delete;
+};
+
+const char* CodecName(const GUID& g)
+{
+    if (g == MFVideoFormat_H264) return "H.264";
+    if (g == MFVideoFormat_HEVC) return "H.265";
+    if (g == MFVideoFormat_MP4V) return "MPEG-4";
+    if (g == MFVideoFormat_WMV3) return "WMV9";
+    if (g == MFVideoFormat_MJPG) return "MJPEG";
+    if (g == MFVideoFormat_VP90) return "VP9";
+    if (g == MFVideoFormat_AV1) return "AV1";
+    if (g == MFAudioFormat_AAC) return "AAC";
+    if (g == MFAudioFormat_MP3) return "MP3";
+    if (g == MFAudioFormat_PCM) return "PCM";
+    if (g == MFAudioFormat_Float) return "PCM float";
+    if (g == MFAudioFormat_WMAudioV8) return "WMA";
+    return "기타";
+}
+
+// processing: 0 = 없음, 1 = 영상 처리(색 변환·크기 조절)
+HRESULT CreateReader(const std::string& path, ComPtr<IMFSourceReader>& reader)
+{
+    ComPtr<IMFAttributes> attrs;
+    HRESULT hr = MFCreateAttributes(&attrs, 2);
+    if (FAILED(hr)) return hr;
+    attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE); // YUV → RGB32/NV12 변환, 크기 조절
+    attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    return MFCreateSourceReaderFromURL(W(path).c_str(), attrs.Get(), &reader);
+}
+
+// 영상 출력 형식 (RGB32 또는 NV12). w/h 가 0 이 아니면 그 크기로
+HRESULT SetVideoOutput(IMFSourceReader* r, const GUID& subtype, UINT32 w = 0, UINT32 h = 0)
+{
+    ComPtr<IMFMediaType> t;
+    HRESULT hr = MFCreateMediaType(&t);
+    if (FAILED(hr)) return hr;
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    t->SetGUID(MF_MT_SUBTYPE, subtype);
+    if (w && h) MFSetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, w, h);
+    return r->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, t.Get());
+}
+
+HRESULT SetAudioOutput(IMFSourceReader* r, const GUID& subtype, UINT32 bits)
+{
+    ComPtr<IMFMediaType> t;
+    HRESULT hr = MFCreateMediaType(&t);
+    if (FAILED(hr)) return hr;
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    t->SetGUID(MF_MT_SUBTYPE, subtype);
+    if (bits) t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, bits);
+    return r->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr, t.Get());
+}
+
+bool ProbeReader(IMFSourceReader* r, Info& out)
+{
+    out = Info{};
+    ComPtr<IMFMediaType> vt, at;
+    if (SUCCEEDED(r->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &vt))) {
+        out.hasVideo = true;
+        UINT32 w = 0, h = 0, num = 0, den = 0;
+        MFGetAttributeSize(vt.Get(), MF_MT_FRAME_SIZE, &w, &h);
+        if (SUCCEEDED(MFGetAttributeRatio(vt.Get(), MF_MT_FRAME_RATE, &num, &den)) && den) out.frameRate = static_cast<double>(num) / den;
+        out.width = static_cast<int>(w);
+        out.height = static_cast<int>(h);
+        GUID sub{};
+        vt->GetGUID(MF_MT_SUBTYPE, &sub);
+        out.videoCodec = CodecName(sub);
+    }
+    if (SUCCEEDED(r->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &at))) {
+        out.hasAudio = true;
+        out.audioChannels = static_cast<int>(MFGetAttributeUINT32(at.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0));
+        out.audioRate = static_cast<int>(MFGetAttributeUINT32(at.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0));
+        GUID sub{};
+        at->GetGUID(MF_MT_SUBTYPE, &sub);
+        out.audioCodec = CodecName(sub);
+    }
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    if (SUCCEEDED(r->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &var)) && var.vt == VT_UI8)
+        out.duration = static_cast<double>(var.uhVal.QuadPart) / 1e7;
+    PropVariantClear(&var);
+    return out.hasVideo || out.hasAudio;
+}
+
+// RGB32(BGRX) 샘플 → RGBA
+bool CopyRgb32(IMFSample* s, UINT32 w, UINT32 h, LONG defaultStride, std::vector<uint8_t>& out)
+{
+    ComPtr<IMFMediaBuffer> buf;
+    if (FAILED(s->ConvertToContiguousBuffer(&buf))) return false;
+    BYTE* scan0 = nullptr;
+    LONG pitch = 0;
+    ComPtr<IMF2DBuffer> b2;
+    bool locked2d = false;
+    BYTE* raw = nullptr;
+    if (SUCCEEDED(buf.As(&b2)) && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) {
+        locked2d = true;
+    } else {
+        DWORD maxLen = 0, len = 0;
+        if (FAILED(buf->Lock(&raw, &maxLen, &len))) return false;
+        pitch = defaultStride ? defaultStride : static_cast<LONG>(w * 4);
+        scan0 = pitch < 0 ? raw + static_cast<size_t>(-pitch) * (h - 1) : raw;
+        if (len < static_cast<DWORD>(std::abs(pitch)) * h) {
+            buf->Unlock();
+            return false;
+        }
+    }
+    out.resize(static_cast<size_t>(w) * h * 4);
+    for (UINT32 y = 0; y < h; ++y) {
+        const BYTE* src = scan0 + static_cast<ptrdiff_t>(pitch) * static_cast<ptrdiff_t>(y);
+        uint8_t* dst = out.data() + static_cast<size_t>(y) * w * 4;
+        for (UINT32 x = 0; x < w; ++x) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+            src += 4;
+            dst += 4;
+        }
+    }
+    if (locked2d) b2->Unlock2D();
+    else buf->Unlock();
+    return true;
+}
+
+void SeekToStart(IMFSourceReader* r)
+{
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    var.vt = VT_I8;
+    var.hVal.QuadPart = 0;
+    r->SetCurrentPosition(GUID_NULL, var);
+    PropVariantClear(&var);
+}
+
+} // namespace
+
+bool IsSupported() { return true; }
+
+bool Probe(const std::string& path, Info& out, std::string* error)
+{
+    MfScope mf;
+    ComPtr<IMFSourceReader> r;
+    const HRESULT hr = CreateReader(path, r);
+    if (FAILED(hr)) {
+        if (error) *error = "동영상을 열 수 없습니다 (" + Hr(hr) + "): " + path;
+        return false;
+    }
+    if (!ProbeReader(r.Get(), out)) {
+        if (error) *error = "영상·소리 트랙이 없습니다: " + path;
+        return false;
+    }
+    return true;
+}
+
+double MeasureFirstFrameMs(const std::string& path)
+{
+    MfScope mf;
+    const auto t0 = std::chrono::steady_clock::now();
+    ComPtr<IMFSourceReader> r;
+    if (FAILED(CreateReader(path, r))) return -1.0;
+    r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+    if (FAILED(SetVideoOutput(r.Get(), MFVideoFormat_RGB32))) return -1.0;
+    for (int i = 0; i < 64; ++i) {
+        DWORD flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> s;
+        if (FAILED(r->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, &ts, &s))) return -1.0;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return -1.0;
+        if (s) return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    return -1.0;
+}
+
+// ─── 트랜스코드 (패키징) ────────────────────────────────────────────────────
+bool Transcode(const std::string& src, const std::string& dst, const TranscodeOptions& opt, TranscodeResult& res)
+{
+    res = {};
+    const auto t0 = std::chrono::steady_clock::now();
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    res.bytesBefore = static_cast<int64_t>(fs::file_size(fs::path(reinterpret_cast<const char8_t*>(src.c_str())), ec));
+    MfScope mf;
+    ComPtr<IMFSourceReader> reader;
+    HRESULT hr = CreateReader(src, reader);
+    if (FAILED(hr)) {
+        res.error = "원본을 열 수 없습니다 (" + Hr(hr) + ")";
+        return false;
+    }
+    Info info;
+    if (!ProbeReader(reader.Get(), info) || !info.hasVideo) {
+        res.error = "영상 트랙이 없습니다";
+        return false;
+    }
+    // 크기: 최대 높이를 넘으면 비율을 지켜 줄인다 (H.264 는 짝수)
+    int maxH = opt.maxHeight > 0 ? opt.maxHeight : (opt.compression == VideoCompression::Small ? 720 : 0);
+    int outW = info.width, outH = info.height;
+    if (maxH > 0 && outH > maxH) {
+        outW = static_cast<int>(std::lround(static_cast<double>(info.width) * maxH / info.height));
+        outH = maxH;
+    }
+    outW &= ~1;
+    outH &= ~1;
+    const double fps = info.frameRate > 1.0 ? info.frameRate : 30.0;
+    const double bpp = opt.compression == VideoCompression::Small ? 0.045 : 0.08;
+    const UINT32 bitrate = static_cast<UINT32>(std::clamp(bpp * outW * outH * fps, 300000.0, 20000000.0));
+    // 소리: AAC 인코더는 16비트 PCM · 44.1/48kHz · 1~2채널만
+    const bool audio = info.hasAudio && info.audioChannels >= 1 && info.audioChannels <= 2 &&
+                       (info.audioRate == 44100 || info.audioRate == 48000);
+    if (info.hasAudio && !audio)
+        CE_LOGW(Package, "동영상 소리 형식(%d ch, %d Hz)은 AAC 로 바꿀 수 없어 소리를 뺍니다: %s", info.audioChannels, info.audioRate, src.c_str());
+
+    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+    if (FAILED(hr = SetVideoOutput(reader.Get(), MFVideoFormat_NV12, static_cast<UINT32>(outW), static_cast<UINT32>(outH)))) {
+        // 크기 조절을 못 하면 원본 크기로
+        outW = info.width & ~1;
+        outH = info.height & ~1;
+        if (FAILED(hr = SetVideoOutput(reader.Get(), MFVideoFormat_NV12))) {
+            res.error = "영상 디코딩 형식 설정 실패 (" + Hr(hr) + ")";
+            return false;
+        }
+    }
+    {
+        ComPtr<IMFMediaType> cur;
+        UINT32 w = 0, h = 0;
+        if (SUCCEEDED(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &cur)) &&
+            SUCCEEDED(MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &w, &h))) {
+            outW = static_cast<int>(w);
+            outH = static_cast<int>(h);
+        }
+    }
+    if (audio) {
+        reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
+        if (FAILED(SetAudioOutput(reader.Get(), MFAudioFormat_PCM, 16))) {
+            res.error = "소리 디코딩 형식 설정 실패";
+            return false;
+        }
+    }
+
+    // 쓰기
+    fs::remove(fs::path(reinterpret_cast<const char8_t*>(dst.c_str())), ec);
+    ComPtr<IMFAttributes> wa;
+    MFCreateAttributes(&wa, 3);
+    wa->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    // MF_MPEG4SINK_MOOV_BEFORE_MDAT 은 쓰지 않는다: 이 싱크 조합에서 청크 위치가 어긋난 파일이 나왔다. 로컬 파일은 moov 가 끝에 있어도
+    // 첫 프레임까지 시간이 원본보다 짧았다 (측정: Video::MeasureFirstFrameMs, 패키징 로그)
+    wa->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
+    ComPtr<IMFSinkWriter> writer;
+    // 읽기·쓰기 바이트 스트림을 직접 만든다
+    ComPtr<IMFByteStream> outStream;
+    if (FAILED(hr = MFCreateFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, W(dst).c_str(), &outStream)) ||
+        FAILED(hr = MFCreateSinkWriterFromURL(L".mp4", outStream.Get(), wa.Get(), &writer))) {
+        res.error = "출력 파일을 만들 수 없습니다 (" + Hr(hr) + ")";
+        return false;
+    }
+    UINT32 fpsNum = static_cast<UINT32>(std::lround(fps * 1000.0)), fpsDen = 1000;
+    DWORD vs = 0, as = 0;
+    {
+        ComPtr<IMFMediaType> o, i;
+        MFCreateMediaType(&o);
+        o->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        o->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+        o->SetUINT32(MF_MT_AVG_BITRATE, bitrate);
+        o->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        o->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+        MFSetAttributeSize(o.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(outW), static_cast<UINT32>(outH));
+        MFSetAttributeRatio(o.Get(), MF_MT_FRAME_RATE, fpsNum, fpsDen);
+        MFSetAttributeRatio(o.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        if (FAILED(hr = writer->AddStream(o.Get(), &vs))) {
+            res.error = "H.264 인코더를 쓸 수 없습니다 (" + Hr(hr) + ")";
+            return false;
+        }
+        MFCreateMediaType(&i);
+        i->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        i->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        i->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        MFSetAttributeSize(i.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(outW), static_cast<UINT32>(outH));
+        MFSetAttributeRatio(i.Get(), MF_MT_FRAME_RATE, fpsNum, fpsDen);
+        MFSetAttributeRatio(i.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        if (FAILED(hr = writer->SetInputMediaType(vs, i.Get(), nullptr))) {
+            res.error = "H.264 입력 형식 설정 실패 (" + Hr(hr) + ")";
+            return false;
+        }
+        // 로드·탐색이 빠르도록: B 프레임 없음(첫 프레임을 바로 디코딩), GOP = keyframeSeconds, 가변 비트레이트
+        ComPtr<ICodecAPI> codec;
+        if (SUCCEEDED(writer->GetServiceForStream(vs, GUID_NULL, IID_PPV_ARGS(&codec)))) {
+            VARIANT v;
+            VariantInit(&v);
+            v.vt = VT_UI4;
+            v.ulVal = static_cast<ULONG>(std::max(1.0, std::round(fps * opt.keyframeSeconds)));
+            codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
+            v.ulVal = 0;
+            codec->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
+            v.ulVal = eAVEncCommonRateControlMode_UnconstrainedVBR;
+            codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            v.ulVal = bitrate;
+            codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+            v.ulVal = 100; // 속도보다 화질 (패키징은 한 번)
+            codec->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &v);
+        }
+    }
+    if (audio) {
+        const int kbps = opt.audioKbps <= 96 ? 96 : opt.audioKbps <= 128 ? 128 : opt.audioKbps <= 160 ? 160 : 192;
+        ComPtr<IMFMediaType> o, i;
+        MFCreateMediaType(&o);
+        o->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        o->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
+        o->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        o->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, static_cast<UINT32>(info.audioRate));
+        o->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, static_cast<UINT32>(info.audioChannels));
+        o->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, static_cast<UINT32>(kbps * 125));
+        o->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
+        if (FAILED(hr = writer->AddStream(o.Get(), &as))) {
+            res.error = "AAC 인코더를 쓸 수 없습니다 (" + Hr(hr) + ")";
+            return false;
+        }
+        MFCreateMediaType(&i);
+        i->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        i->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+        i->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        i->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, static_cast<UINT32>(info.audioRate));
+        i->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, static_cast<UINT32>(info.audioChannels));
+        i->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, static_cast<UINT32>(info.audioChannels * 2));
+        i->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, static_cast<UINT32>(info.audioRate * info.audioChannels * 2));
+        if (FAILED(hr = writer->SetInputMediaType(as, i.Get(), nullptr))) {
+            res.error = "AAC 입력 형식 설정 실패 (" + Hr(hr) + ")";
+            return false;
+        }
+    }
+    if (FAILED(hr = writer->BeginWriting())) {
+        res.error = "쓰기 시작 실패 (" + Hr(hr) + ")";
+        return false;
+    }
+    // 리더 스트림 번호 → 쓰기 스트림
+    DWORD readerVideo = MAXDWORD, readerAudio = MAXDWORD;
+    for (DWORD i = 0;; ++i) {
+        ComPtr<IMFMediaType> t;
+        if (FAILED(reader->GetNativeMediaType(i, 0, &t))) break;
+        GUID major{};
+        t->GetGUID(MF_MT_MAJOR_TYPE, &major);
+        if (major == MFMediaType_Video && readerVideo == MAXDWORD) readerVideo = i;
+        if (major == MFMediaType_Audio && readerAudio == MAXDWORD) readerAudio = i;
+    }
+    bool videoDone = false, audioDone = !audio;
+    while (!videoDone || !audioDone) {
+        DWORD idx = 0, flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> s;
+        if (FAILED(hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM), 0, &idx, &flags, &ts, &s))) {
+            res.error = "디코딩 실패 (" + Hr(hr) + ")";
+            return false;
+        }
+        const bool isVideo = idx == readerVideo;
+        const DWORD ws = isVideo ? vs : as;
+        if (!isVideo && idx != readerAudio) continue;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            (isVideo ? videoDone : audioDone) = true;
+            continue;
+        }
+        if (flags & MF_SOURCE_READERF_STREAMTICK) writer->SendStreamTick(ws, ts);
+        if (s && FAILED(hr = writer->WriteSample(ws, s.Get()))) {
+            res.error = "인코딩 실패 (" + Hr(hr) + ")";
+            return false;
+        }
+    }
+    if (FAILED(hr = writer->Finalize())) {
+        res.error = "마무리 실패 (" + Hr(hr) + ")";
+        return false;
+    }
+    writer.Reset();
+    outStream->Close(); // 파일 핸들을 닫아야 크기·이름 바꾸기가 된다
+    outStream.Reset();
+    res.bytesAfter = static_cast<int64_t>(fs::file_size(fs::path(reinterpret_cast<const char8_t*>(dst.c_str())), ec));
+    res.width = outW;
+    res.height = outH;
+    res.videoKbps = static_cast<int>(bitrate / 1000);
+    res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return true;
+}
+
+// ─── 디코더 ─────────────────────────────────────────────────────────────────
+struct Decoder::Impl
+{
+    struct Frame
+    {
+        double pts = 0;
+        std::vector<uint8_t> rgba;
+    };
+    static constexpr size_t kMaxFrames = 4;    // 앞질러 디코딩해 두는 프레임
+    static constexpr double kAudioAhead = 0.5; // 앞질러 넣어 두는 소리 (초)
+
+    std::string path;
+    Info        info;
+    bool        loop = false;
+    std::thread videoThread, audioThread;
+    std::atomic<bool> stop{ false };
+    std::mutex  mutex;
+    std::condition_variable cv;
+    std::deque<Frame> frames;
+    std::vector<std::vector<uint8_t>> pool;
+    bool        videoEnded = false;
+    double      lastShownPts = -1.0;
+    SDL_AudioStream* audio = nullptr;
+    int         audioChannels = 0, audioRate = 0;
+    std::atomic<bool> audioPaused{ false };
+    std::chrono::steady_clock::time_point openTime;
+    std::atomic<double> firstFrameMs{ -1.0 };
+
+    void VideoLoop()
+    {
+        MfScope mf;
+        ComPtr<IMFSourceReader> r;
+        if (FAILED(CreateReader(path, r))) return Fail("영상 리더 열기 실패");
+        r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+        r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+        if (FAILED(SetVideoOutput(r.Get(), MFVideoFormat_RGB32))) return Fail("RGB 변환 설정 실패");
+        UINT32 w = 0, h = 0;
+        LONG stride = 0;
+        auto readType = [&] {
+            ComPtr<IMFMediaType> t;
+            if (SUCCEEDED(r->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &t))) {
+                MFGetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, &w, &h);
+                stride = static_cast<LONG>(static_cast<INT32>(MFGetAttributeUINT32(t.Get(), MF_MT_DEFAULT_STRIDE, w * 4)));
+            }
+        };
+        readType();
+        const double frameDur = info.frameRate > 1.0 ? 1.0 / info.frameRate : 1.0 / 30.0;
+        double loopBase = 0.0, lastPts = 0.0;
+        while (!stop) {
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait(lock, [&] { return stop || frames.size() < kMaxFrames; });
+                if (stop) break;
+            }
+            DWORD flags = 0;
+            LONGLONG ts = 0;
+            ComPtr<IMFSample> s;
+            if (FAILED(r->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, &ts, &s))) return Fail("영상 디코딩 실패");
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) readType();
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+                if (!loop) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    videoEnded = true;
+                    return;
+                }
+                loopBase += lastPts + frameDur; // 다음 바퀴는 마지막 프레임 다음부터
+                lastPts = 0.0;
+                SeekToStart(r.Get());
+                continue;
+            }
+            if (!s || !w || !h) continue;
+            Frame f;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!pool.empty()) {
+                    f.rgba = std::move(pool.back());
+                    pool.pop_back();
+                }
+            }
+            if (!CopyRgb32(s.Get(), w, h, stride, f.rgba)) continue;
+            lastPts = static_cast<double>(ts) / 1e7;
+            f.pts = loopBase + lastPts;
+            if (firstFrameMs < 0.0) firstFrameMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - openTime).count();
+            std::lock_guard<std::mutex> lock(mutex);
+            frameW = static_cast<int>(w);
+            frameH = static_cast<int>(h);
+            frames.push_back(std::move(f));
+        }
+    }
+
+    void AudioLoop()
+    {
+        MfScope mf;
+        ComPtr<IMFSourceReader> r;
+        if (FAILED(CreateReader(path, r))) return;
+        r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+        r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
+        if (FAILED(SetAudioOutput(r.Get(), MFAudioFormat_Float, 32))) return;
+        const int bytesPerSec = audioRate * audioChannels * static_cast<int>(sizeof(float));
+        while (!stop) {
+            if (audioPaused || SDL_GetAudioStreamQueued(audio) > static_cast<int>(bytesPerSec * kAudioAhead)) {
+                SDL_Delay(5);
+                continue;
+            }
+            DWORD flags = 0;
+            LONGLONG ts = 0;
+            ComPtr<IMFSample> s;
+            if (FAILED(r->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, nullptr, &flags, &ts, &s))) return;
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+                if (!loop) {
+                    SDL_FlushAudioStream(audio);
+                    return;
+                }
+                SeekToStart(r.Get());
+                continue;
+            }
+            if (!s) continue;
+            ComPtr<IMFMediaBuffer> buf;
+            if (FAILED(s->ConvertToContiguousBuffer(&buf))) continue;
+            BYTE* p = nullptr;
+            DWORD maxLen = 0, len = 0;
+            if (FAILED(buf->Lock(&p, &maxLen, &len))) continue;
+            SDL_PutAudioStreamData(audio, p, static_cast<int>(len));
+            buf->Unlock();
+        }
+    }
+
+    void Fail(const char* what)
+    {
+        CE_LOGW(Video, "%s: %s", what, path.c_str());
+        std::lock_guard<std::mutex> lock(mutex);
+        videoEnded = true;
+    }
+
+    int frameW = 0, frameH = 0;
+};
+
+Decoder::Decoder() : m(std::make_unique<Impl>()) {}
+Decoder::~Decoder() { Close(); }
+
+bool Decoder::Open(const std::string& path, bool loop, bool withAudio, float volume, const void* /*audioOwner*/, std::string* error)
+{
+    Close();
+    m = std::make_unique<Impl>();
+    m->openTime = std::chrono::steady_clock::now();
+    m->path = path;
+    m->loop = loop;
+    {
+        MfScope mf;
+        ComPtr<IMFSourceReader> r;
+        const HRESULT hr = CreateReader(path, r);
+        if (FAILED(hr) || !ProbeReader(r.Get(), m->info) || !m->info.hasVideo) {
+            if (error) *error = "동영상을 열 수 없습니다 (" + Hr(hr) + "): " + path;
+            return false;
+        }
+        if (withAudio && m->info.hasAudio) {
+            // 디코더가 내놓는 float 형식의 채널·샘플레이트로 스트림을 만든다
+            r->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
+            ComPtr<IMFMediaType> t;
+            if (SUCCEEDED(SetAudioOutput(r.Get(), MFAudioFormat_Float, 32)) &&
+                SUCCEEDED(r->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), &t))) {
+                m->audioChannels = static_cast<int>(MFGetAttributeUINT32(t.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0));
+                m->audioRate = static_cast<int>(MFGetAttributeUINT32(t.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0));
+                m->audio = Audio::OpenStream(m->audioChannels, m->audioRate, volume);
+            }
+        }
+    }
+    m->videoThread = std::thread([impl = m.get()] { impl->VideoLoop(); });
+    if (m->audio) m->audioThread = std::thread([impl = m.get()] { impl->AudioLoop(); });
+    return true;
+}
+
+void Decoder::Close()
+{
+    if (!m) return;
+    m->stop = true;
+    m->cv.notify_all();
+    if (m->videoThread.joinable()) m->videoThread.join();
+    if (m->audioThread.joinable()) m->audioThread.join();
+    Audio::CloseStream(m->audio);
+    m->audio = nullptr;
+}
+
+bool Decoder::IsOpen() const { return m && m->videoThread.joinable() && !m->stop; }
+const Info& Decoder::GetInfo() const { return m->info; }
+double Decoder::FirstFrameMs() const { return m ? m->firstFrameMs.load() : -1.0; }
+
+bool Decoder::FetchFrame(double time, std::vector<uint8_t>& rgba, int& width, int& height)
+{
+    std::lock_guard<std::mutex> lock(m->mutex);
+    // time 이하인 마지막 프레임 (그 앞 프레임은 버린다 — 디코딩이 느리면 건너뛰기)
+    int pick = -1;
+    for (size_t i = 0; i < m->frames.size(); ++i)
+        if (m->frames[i].pts <= time + 1e-4) pick = static_cast<int>(i);
+    if (pick < 0) return false;
+    for (int i = 0; i < pick; ++i) {
+        m->pool.push_back(std::move(m->frames.front().rgba));
+        m->frames.pop_front();
+    }
+    Impl::Frame& f = m->frames.front();
+    std::swap(rgba, f.rgba);
+    if (!f.rgba.empty()) m->pool.push_back(std::move(f.rgba));
+    m->lastShownPts = f.pts;
+    m->frames.pop_front();
+    width = m->frameW;
+    height = m->frameH;
+    m->cv.notify_all();
+    return true;
+}
+
+bool Decoder::Finished(double /*time*/) const
+{
+    std::lock_guard<std::mutex> lock(m->mutex);
+    return m->videoEnded && m->frames.empty();
+}
+
+void Decoder::SetPaused(bool paused)
+{
+    if (!m) return;
+    m->audioPaused = paused;
+    Audio::SetStreamPaused(m->audio, paused);
+}
+
+void Decoder::SetVolume(float volume)
+{
+    if (m && m->audio) SDL_SetAudioStreamGain(m->audio, volume);
+}
+
+#else // ─── Windows 밖: 아직 지원하지 않음 ───────────────────────────────────
+
+bool IsSupported() { return false; }
+bool Probe(const std::string&, Info&, std::string* error)
+{
+    if (error) *error = "이 플랫폼은 동영상을 지원하지 않습니다";
+    return false;
+}
+double MeasureFirstFrameMs(const std::string&) { return -1.0; }
+bool Transcode(const std::string&, const std::string&, const TranscodeOptions&, TranscodeResult& r)
+{
+    r.error = "이 플랫폼은 동영상 인코딩을 지원하지 않습니다";
+    return false;
+}
+struct Decoder::Impl {};
+Decoder::Decoder() : m(std::make_unique<Impl>()) {}
+Decoder::~Decoder() = default;
+bool Decoder::Open(const std::string& path, bool, bool, float, const void*, std::string* error)
+{
+    if (error) *error = "이 플랫폼은 동영상 재생을 지원하지 않습니다: " + path;
+    return false;
+}
+void Decoder::Close() {}
+bool Decoder::IsOpen() const { return false; }
+const Info& Decoder::GetInfo() const
+{
+    static Info i;
+    return i;
+}
+bool Decoder::FetchFrame(double, std::vector<uint8_t>&, int&, int&) { return false; }
+bool Decoder::Finished(double) const { return true; }
+void Decoder::SetPaused(bool) {}
+void Decoder::SetVolume(float) {}
+double Decoder::FirstFrameMs() const { return -1.0; }
+#endif
+
+} // namespace Video
+
+// ─── VideoPlayer 컴포넌트 ───────────────────────────────────────────────────
+VideoPlayer::~VideoPlayer() { Stop(); }
+
+bool VideoPlayer::HasFrame() const { return m_frame && m_frame->width > 0 && !m_frame->pixels.empty(); }
+
+bool VideoPlayer::DrawsOnUI() const
+{
+    if (target == VideoTarget::UIImage) return true;
+    return target == VideoTarget::Auto && Owner() && Owner()->GetComponent<UIImage>();
+}
+bool VideoPlayer::DrawsOnMesh() const
+{
+    if (target == VideoTarget::Mesh) return true;
+    return target == VideoTarget::Auto && Owner() && !Owner()->GetComponent<UIImage>();
+}
+
+void VideoPlayer::Play()
+{
+    auto asset = AssetManager::Get<VideoAsset>(video);
+    if (!asset) {
+        if (video.IsSet()) CE_LOGW(Video, "동영상 애셋을 찾지 못했습니다: %s", video.guid.c_str());
+        return;
+    }
+    const std::string path = asset->SourcePath();
+    if (!m_decoder) m_decoder = std::make_unique<Video::Decoder>();
+    std::string err;
+    if (path.empty() || !m_decoder->Open(path, loop || asset->loop, true, volume * asset->volume, this, &err)) {
+        CE_LOGW(Video, "동영상 재생 실패 (%s): %s", asset->name.c_str(), err.empty() ? "원본 파일 이름이 비었습니다" : err.c_str());
+        return;
+    }
+    if (!m_frame) {
+        m_frame = std::make_shared<TextureAsset>();
+        m_frame->name = "VideoFrame";
+        m_frame->srgb = true;
+        m_frame->generateMips = false;
+        m_frame->dynamic = true;
+    }
+    m_openedGuid = video.guid;
+    m_frame->width = m_frame->height = 0; // 새 첫 프레임이 올 때까지 그리지 않는다
+    m_time = 0.0;
+    m_playing = true;
+    m_paused = false;
+    CE_LOGI(Video, "재생: %s (%dx%d, %.1f초%s)", asset->name.c_str(), m_decoder->GetInfo().width, m_decoder->GetInfo().height,
+            m_decoder->GetInfo().duration, m_decoder->GetInfo().hasAudio ? ", 소리" : "");
+}
+
+void VideoPlayer::Stop()
+{
+    if (m_decoder) m_decoder->Close();
+    m_playing = false;
+    m_paused = false;
+    m_editorPreview = false;
+}
+
+void VideoPlayer::Pause(bool paused)
+{
+    m_paused = paused;
+    if (m_decoder) m_decoder->SetPaused(paused);
+}
+
+void VideoPlayer::Advance(float dt)
+{
+    if (!m_playing || m_paused || !m_decoder) return;
+    m_time += static_cast<double>(dt) * std::max(0.1f, playbackSpeed);
+    int w = 0, h = 0;
+    if (m_decoder->FetchFrame(m_time, m_frame->pixels, w, h)) {
+        if (m_frame->width == 0) // 첫 프레임: 로드 시간 기록 (패키지 압축 전후 비교, docs/VIDEO.md)
+            CE_LOGI(Video, "첫 프레임 %dx%d — 열기부터 %.1fms", w, h, m_decoder->FirstFrameMs());
+        m_frame->width = static_cast<uint32_t>(w);
+        m_frame->height = static_cast<uint32_t>(h);
+        ++m_frame->revision;
+    }
+    if (m_decoder->Finished(m_time)) m_playing = false; // 마지막 프레임은 남겨 둔다
+}
+
+void VideoPlayer::BeginPlay()
+{
+    if (playOnStart) Play();
+}
+
+void VideoPlayer::Tick(float dt) { Advance(dt); }
+
+void VideoPlayer::EndPlay() { Stop(); }
+
+void VideoPlayer::EditorTick(float dt)
+{
+    if (!previewInEditor) {
+        if (m_editorPreview) {
+            Stop();
+            m_frame.reset();
+        }
+        return;
+    }
+    if (!m_editorPreview || m_openedGuid != video.guid) {
+        Stop();
+        Play();
+        m_editorPreview = true; // 실패해도 매 프레임 다시 열지 않게
+    }
+    Advance(dt);
+}
+
+} // namespace ce

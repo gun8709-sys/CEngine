@@ -6,6 +6,7 @@
 #include "ce/Ensemble.h"
 #include "ce/CrashReporter.h"
 #include "ce/Log.h"
+#include "ce/Video.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -89,17 +90,57 @@ void ImportWav(const std::string& src)
     CE_LOGI(Import, "사운드 가져옴: %s", snd->name.c_str());
 }
 
+// 동영상을 현재 폴더로 복사하고 동영상 애셋을 만든다 (해상도·길이·소리 정보를 읽어 둔다)
+void ImportVideo(const std::string& src)
+{
+    Video::Info info;
+    std::string err;
+    if (!Video::Probe(src, info, &err) || !info.hasVideo) {
+        CE_LOGE(Import, "동영상을 읽을 수 없습니다: %s", err.empty() ? src.c_str() : err.c_str());
+        return;
+    }
+    const std::string dir = AssetManager::ContentDir() + (g_b.folder.empty() ? "" : "/" + g_b.folder);
+    SDL_CreateDirectory(dir.c_str());
+    std::string fileName = FileName(src);
+    std::string dst = dir + "/" + fileName;
+    std::string a = dst, b = src;
+    std::replace(a.begin(), a.end(), '\\', '/');
+    std::replace(b.begin(), b.end(), '\\', '/');
+    if (SDL_strcasecmp(a.c_str(), b.c_str()) != 0) {
+        for (int n = 1; SDL_GetPathInfo(dst.c_str(), nullptr); ++n) {
+            fileName = Stem(src) + "_" + std::to_string(n) + Ext(src);
+            dst = dir + "/" + fileName;
+        }
+        if (!SDL_CopyFile(src.c_str(), dst.c_str())) {
+            CE_LOGE(Import, "동영상 복사 실패: %s (%s)", src.c_str(), SDL_GetError());
+            return;
+        }
+    }
+    auto v = AssetManager::Create<VideoAsset>(g_b.folder, Stem(fileName));
+    if (!v) return;
+    v->source = fileName;
+    v->width = info.width;
+    v->height = info.height;
+    v->duration = static_cast<float>(info.duration);
+    v->frameRate = static_cast<float>(info.frameRate);
+    v->hasAudio = info.hasAudio;
+    AssetManager::Save(*v);
+    CE_LOGI(Import, "동영상 가져옴: %s (%dx%d %s, %.1f초, %.0f fps%s)", v->name.c_str(), info.width, info.height, info.videoCodec.c_str(),
+            info.duration, info.frameRate, info.hasAudio ? (", 소리 " + info.audioCodec).c_str() : "");
+}
+
 void ShowImportDialog(SDL_Window* parent)
 {
-    static const SDL_DialogFileFilter filters[] = { { "가져올 수 있는 파일 (*.fbx;*.wav;*.png;*.jpg;*.tga)", "fbx;wav;png;jpg;jpeg;tga;bmp" },
-                                                    { "FBX (*.fbx)", "fbx" }, { "WAV (*.wav)", "wav" }, { "이미지 (*.png;*.jpg;*.tga)", "png;jpg;jpeg;tga;bmp" } };
+    static const SDL_DialogFileFilter filters[] = { { "가져올 수 있는 파일 (*.fbx;*.wav;*.png;*.jpg;*.tga;*.mp4;*.mov)", "fbx;wav;png;jpg;jpeg;tga;bmp;mp4;m4v;mov;wmv;avi" },
+                                                    { "FBX (*.fbx)", "fbx" }, { "WAV (*.wav)", "wav" }, { "이미지 (*.png;*.jpg;*.tga)", "png;jpg;jpeg;tga;bmp" },
+                                                    { "동영상 (*.mp4;*.mov;*.m4v;*.wmv;*.avi)", "mp4;m4v;mov;wmv;avi" } };
     SDL_ShowOpenFileDialog(
         [](void*, const char* const* files, int) {
             if (!files) return;
             std::lock_guard<std::mutex> lock(g_b.dialogMutex);
             for (const char* const* f = files; *f; ++f) g_b.pendingFiles.push_back(*f);
         },
-        nullptr, parent, filters, 4, nullptr, true);
+        nullptr, parent, filters, 5, nullptr, true);
 }
 
 void DrawFolderTree(const std::set<std::string>& folders)
@@ -204,6 +245,7 @@ void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool
         if (ext == ".fbx") fbxTarget.push_back(f);
         else if (ext == ".wav") ImportWav(f);
         else if (IsImageFile(f)) ImportTexture(f, g_b.folder);
+        else if (Video::IsVideoFile(f)) ImportVideo(f);
         else CE_LOGW(Import, "가져올 수 없는 파일: %s", f.c_str());
     }
     if (showModal) {

@@ -15,6 +15,7 @@ enum class AssetType : int
     Ensemble,  // .ensemble — 트랙·태스크 타임라인 연출
     Texture,   // .texture  — RGBA8 픽셀 (PNG·JPG·TGA 가져오기)
     Material,  // .material — PBR 재질 (색·맵·금속성·거칠기·발광)
+    Video,     // .video    — 원본 동영상 파일 + 재생·패키징 압축 설정 (docs/VIDEO.md)
     Count
 };
 

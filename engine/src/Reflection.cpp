@@ -11,6 +11,7 @@
 #include "ce/Object.h"
 #include "ce/World.h"
 #include "ce/Project.h"
+#include "ce/Video.h"
 
 #include "ce/GC.h"
 
@@ -198,12 +199,14 @@ void RegisterEngineTypes()
     EnsembleAsset::StaticType();
     TextureAsset::StaticType();
     MaterialAsset::StaticType();
+    VideoAsset::StaticType();
     // 애셋 컴포넌트
     ModelRenderer::StaticType();
     Animator::StaticType();
     ParticleSystemComponent::StaticType();
     AudioSource::StaticType();
     EnsemblePlayer::StaticType();
+    VideoPlayer::StaticType();
     // 앙상블 태스크 (새 태스크 종류는 여기에 추가)
     EnsembleTask::StaticType();
     PlayAnimationTask::StaticType();

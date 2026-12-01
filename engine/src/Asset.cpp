@@ -79,6 +79,7 @@ const TypeDesc kTypes[] = {
     { AssetType::AnimClip, "애니메이션", ".anim" }, { AssetType::Sound, "사운드", ".sound" },
     { AssetType::Effect, "이펙트", ".effect" },     { AssetType::Ensemble, "앙상블", ".ensemble" },
     { AssetType::Texture, "텍스처", ".texture" },   { AssetType::Material, "머티리얼", ".material" },
+    { AssetType::Video, "동영상", ".video" },
 };
 } // namespace
 

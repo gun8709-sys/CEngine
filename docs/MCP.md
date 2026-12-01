@@ -53,6 +53,7 @@ args = ["--port", "8765"]
 | 프로젝트·패키징 | `project_get`(설정 + 프로젝트·콘텐츠·Saved·엔진 경로, C++ 모듈 여부), `project_set`, `project_generate_solution`, `project_add_cpp_component`, `project_package`(windows/android/ios), `project_package_status` |
 | 핫 리로드 | `hot_reload`, `hot_reload_status`(finishedCompiles 로 완료 확인), `live_coding` — [HOT_RELOAD.md](HOT_RELOAD.md) |
 | 콘솔 | `console_exec`(명령 실행), `console_guide`(자동 완성 후보·사용법·오류, show 면 입력 줄에 표시) — [CONSOLE.md](CONSOLE.md) |
+| 동영상 | `video_player_status`(재생·프레임·첫 프레임 ms), `video_pack_test`(패키징 압축 시험: 용량·로드 시간 전후), `asset_select` — [VIDEO.md](VIDEO.md) |
 | Steam | `steam_status`, `steam_achievement` |
 | 성능 | `profiler_stats`(프레임·CPU 구간·렌더 통계), `debug_spawn_grid`(부하 시험용 대량 생성) |
 | 2D | `object_create` kind `sprite`·`player2d`·`camera2d`·`ground2d`·`crate2d`·`ball2d`·`trigger2d`·`tilemap2d`, 타일맵 `tilemap_set_tiles`·`tilemap_get`·`tile_tool`, 마우스 자동 조작용 `viewport_world_to_screen`, 스프라이트 슬라이스 `texture_slice`·`sprite_editor_open`, 이벤트 `events_recent`·`event_emit`, 텍스처는 `asset_import`(PNG·JPG) — [2D.md](2D.md) |
