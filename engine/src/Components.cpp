@@ -181,12 +181,24 @@ void FirstPersonController::BeginPlay()
     m_spawnYaw = m_yaw;
     m_velY = 0.0f;
     m_onGround = false;
-    m_cameraObj = nullptr;
+    m_cameraId = 0;
     if (auto* cam = o->GetComponentInChildren<CameraComponent>()) {
-        m_cameraObj = cam->Owner();
-        m_pitch = m_cameraObj == o ? 0.0f : m_cameraObj->rotation.x;
+        GameObject* camObj = cam->Owner();
+        m_cameraId = camObj->Id();
+        m_pitch = camObj == o ? 0.0f : camObj->rotation.x;
     }
 }
+
+namespace {
+// root 와 그 자손 중 ID 가 id 인 오브젝트 (없으면 nullptr)
+GameObject* FindInSubtree(GameObject& root, uint64_t id)
+{
+    if (root.Id() == id) return &root;
+    for (const auto& ch : root.Children())
+        if (GameObject* f = FindInSubtree(*ch, id)) return f;
+    return nullptr;
+}
+} // namespace
 
 bool FirstPersonController::Overlaps(const Vec3& mn, const Vec3& mx) const
 {
@@ -263,9 +275,10 @@ void FirstPersonController::Tick(float dt)
     }
 
     o->SetWorldMatrix(Mat4::TRS(m_pos, { 0, -m_yaw, 0 }, o->scale));
-    if (m_cameraObj && m_cameraObj != o) {
-        m_cameraObj->rotation.x = m_pitch;
-        m_cameraObj->rotation.z = 0.0f;
+    // 카메라는 ID 로 매번 찾는다 (자식 카메라가 Destroy 됐으면 건너뜀)
+    if (GameObject* camObj = m_cameraId ? FindInSubtree(*o, m_cameraId) : nullptr; camObj && camObj != o) {
+        camObj->rotation.x = m_pitch;
+        camObj->rotation.z = 0.0f;
     }
 }
 

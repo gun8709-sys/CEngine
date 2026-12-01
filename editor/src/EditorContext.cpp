@@ -54,6 +54,7 @@ void CopyProperties(const Object& src, Object& dst)
         case PropertyType::Vec2:   p.Get<Vec2>(&dst) = p.Get<Vec2>(&src); break;
         case PropertyType::Color:  p.Get<Color>(&dst) = p.Get<Color>(&src); break;
         case PropertyType::String: p.Get<std::string>(&dst) = p.Get<std::string>(&src); break;
+        case PropertyType::Asset:  p.Get<AssetRef>(&dst) = p.Get<AssetRef>(&src); break;
         }
     });
 }
@@ -107,6 +108,7 @@ void EditorContext::Undo()
     m_selectedId = s.selected;
     m_dirty = true;
     m_activeEditId = 0;
+    ++m_historyGen;
 }
 
 void EditorContext::Redo()
@@ -119,6 +121,7 @@ void EditorContext::Redo()
     m_selectedId = s.selected;
     m_dirty = true;
     m_activeEditId = 0;
+    ++m_historyGen;
 }
 
 void EditorContext::ClearHistory()
@@ -153,6 +156,7 @@ void EditorContext::NewScene(bool demo)
     m_selectedId = 0;
     m_dirty = false;
     ClearHistory();
+    ++m_worldGeneration;
     CE_LOG_INFO("새 씬 (%s)", demo ? "데모" : "빈 씬");
 }
 
@@ -163,6 +167,7 @@ bool EditorContext::OpenScene(const std::string& path)
     std::string err;
     if (!Serialization::LoadWorld(*w, path, &err)) return false;
     m_editorWorld = std::move(w);
+    ++m_worldGeneration;
     m_scenePath = path;
     m_selectedId = 0;
     m_dirty = false;
@@ -220,17 +225,21 @@ void EditorContext::ShowSaveAsDialog(SDL_Window* parent)
     SDL_ShowSaveFileDialog(
         [](void* ud, const char* const* files, int) {
             auto* r = static_cast<DialogRequest*>(ud);
-            if (files && files[0]) {
+            {
                 std::lock_guard<std::mutex> lock(r->ctx->m_dialogMutex);
-                r->ctx->m_dialogAction = r->action;
-                r->ctx->m_dialogPath = files[0];
+                if (files && files[0]) {
+                    r->ctx->m_dialogAction = r->action;
+                    r->ctx->m_dialogPath = files[0];
+                } else {
+                    r->ctx->m_dialogAction = DialogAction::Cancelled; // 저장 뒤 이어 할 동작(종료 등)을 버리게 알린다
+                }
             }
             delete r;
         },
         req, parent, kSceneFilter, 1, dir.c_str());
 }
 
-void EditorContext::PollDialogResult()
+EditorContext::DialogOutcome EditorContext::PollDialogResult()
 {
     DialogAction action;
     std::string path;
@@ -240,8 +249,10 @@ void EditorContext::PollDialogResult()
         path = m_dialogPath;
         m_dialogAction = DialogAction::None;
     }
-    if (action == DialogAction::Open) OpenScene(path);
-    else if (action == DialogAction::SaveAs) SaveSceneAs(path);
+    DialogOutcome out{ action, false };
+    if (action == DialogAction::Open) out.ok = OpenScene(path);
+    else if (action == DialogAction::SaveAs) out.ok = SaveSceneAs(path);
+    return out;
 }
 
 // ─── 플레이 ─────────────────────────────────────────────────────────────────
@@ -519,22 +530,30 @@ void EditorContext::DeleteSelected()
     MarkDirty();
 }
 
-void EditorContext::DuplicateSelected()
+bool EditorContext::DuplicateSelected()
 {
     GameObject* sel = Selected();
-    if (!sel) return;
+    if (!sel) return false;
     World& w = ActiveWorld();
+    const bool wasDirty = m_dirty;
+    const size_t undoBefore = m_undo.size();
     BeginChange();
     const std::string text = Serialization::ObjectsToString({ sel });
     GameObject* parent = sel->Parent();
     const int index = w.SiblingIndex(sel);
     auto created = Serialization::ObjectsFromString(w, text, parent, true);
-    if (created.empty()) return;
+    if (created.empty()) {
+        // 아무것도 안 바뀌었으니 방금 찍은 실행 취소 스냅샷을 되돌린다
+        if (m_undo.size() > undoBefore) m_undo.pop_back();
+        m_dirty = wasDirty;
+        return false;
+    }
     GameObject* dup = created.front();
     dup->name = UniqueSiblingName(w, parent, sel->name);
     w.SetParent(dup, parent, index + 1, false);
     Select(dup);
     MarkDirty();
+    return true;
 }
 
 void EditorContext::CopySelected()
@@ -554,11 +573,18 @@ void EditorContext::Paste()
     }
     if (text.empty()) return;
     World& w = ActiveWorld();
+    const bool wasDirty = m_dirty;
+    const size_t undoBefore = m_undo.size();
     BeginChange();
     GameObject* sel = Selected();
     GameObject* parent = sel ? sel->Parent() : nullptr;
     auto created = Serialization::ObjectsFromString(w, text, parent, true);
-    if (created.empty()) return;
+    if (created.empty()) {
+        // 깨진 클립보드: 아무것도 안 바뀌었으니 방금 찍은 실행 취소 스냅샷을 되돌린다
+        if (m_undo.size() > undoBefore) m_undo.pop_back();
+        m_dirty = wasDirty;
+        return;
+    }
     if (sel) w.SetParent(created.front(), parent, w.SiblingIndex(sel) + 1, false);
     Select(created.front());
     MarkDirty();

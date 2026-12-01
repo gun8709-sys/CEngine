@@ -51,13 +51,36 @@ function(ce_add_shaders)
             DEPENDS ${abs} ${CE_SHADER_INCLUDES}
             COMMENT "셰이더 컴파일: ${fname}"
             VERBATIM)
-        # iOS(Metal) 용 MSL — SDL_GPU 바인딩 규칙에 맞게 SPIR-V 바인딩 번호를 그대로 쓴다 (--msl-decoration-binding)
+        # iOS(Metal) 용 MSL — SPIR-V 바인딩 번호를 그대로 MSL 인덱스로 쓴다 (--msl-decoration-binding).
+        # Metal 은 유니폼과 스토리지 버퍼가 같은 [[buffer]] 공간이고 SDL_GPU 규칙은 "유니폼 다음 스토리지 버퍼"다.
+        # Vulkan 용 SPIR-V 는 둘 다 binding 0 (다른 set) 이라 그대로면 충돌하므로, MSL 전용 SPIR-V 는
+        # 정점 셰이더의 t 레지스터(space0 = 스토리지 버퍼)를 유니폼 수만큼 밀어서 만든다
         if(TARGET spirv-cross)
             set(msl ${CE_SHADER_OUT_DIR}/${base}.msl)
+            set(msl_src ${spv})
+            set(msl_deps ${spv})
+            if(profile STREQUAL "vs_6_0")
+                file(STRINGS ${abs} ub_lines REGEX "register\\(b[0-9]+")
+                file(STRINGS ${abs} sb_lines REGEX "register\\(t[0-9]+")
+                list(LENGTH ub_lines ub_count)
+                list(LENGTH sb_lines sb_count)
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${abs}) # 레지스터 수가 바뀌면 다시 구성
+                if(ub_count GREATER 0 AND sb_count GREATER 0)
+                    set(msl_src ${CMAKE_CURRENT_BINARY_DIR}/msl_spv/${base}.spv)
+                    add_custom_command(
+                        OUTPUT ${msl_src}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/msl_spv
+                        COMMAND ${CE_DXC} -nologo -T ${profile} -E main -spirv -fspv-target-env=vulkan1.0 -fvk-t-shift ${ub_count} 0 -Fo ${msl_src} ${abs}
+                        DEPENDS ${abs} ${CE_SHADER_INCLUDES}
+                        COMMENT "MSL 용 SPIR-V (스토리지 버퍼 ${ub_count}칸 밀기): ${fname}"
+                        VERBATIM)
+                    set(msl_deps ${msl_src})
+                endif()
+            endif()
             add_custom_command(
                 OUTPUT ${msl}
-                COMMAND $<TARGET_FILE:spirv-cross> ${spv} --msl --msl-version 20100 --msl-ios --msl-decoration-binding --output ${msl}
-                DEPENDS ${spv} spirv-cross
+                COMMAND $<TARGET_FILE:spirv-cross> ${msl_src} --msl --msl-version 20100 --msl-ios --msl-decoration-binding --output ${msl}
+                DEPENDS ${msl_deps} spirv-cross
                 COMMENT "MSL 생성: ${base}"
                 VERBATIM)
             list(APPEND outputs ${msl})

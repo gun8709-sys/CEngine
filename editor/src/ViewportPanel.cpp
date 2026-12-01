@@ -360,6 +360,12 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
         snap[0] = snap[1] = snap[2] = s;
         const bool snapping = ctx.snapEnabled != ImGui::GetIO().KeyCtrl; // Ctrl 누르면 반대로
         const Vec3 oldP = sel->position, oldR = sel->rotation, oldS = sel->scale;
+        // 끌기 도중 Undo/Redo 가 일어나면 이어지는 끌기는 새 실행 취소 단위로 시작한다
+        static uint64_t s_gizmoHistoryGen = 0;
+        if (s_gizmoHistoryGen != ctx.HistoryGeneration()) {
+            s_gizmoHistoryGen = ctx.HistoryGeneration();
+            s_gizmoWasUsing = false;
+        }
         if (ImGuizmo::Manipulate(view.m, proj.m, op, mode, m.m, nullptr, snapping ? snap : nullptr)) {
             sel->SetWorldMatrix(m);
             if (!s_gizmoWasUsing) {

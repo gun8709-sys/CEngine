@@ -30,6 +30,11 @@ bool DecodeSound(SoundAsset& s)
     s.decoded = false;
     s.pcm.clear();
     if (s.source.empty() || s.path.empty()) return false;
+    // source 는 애셋 옆 파일 이름만 허용 (경로 구분자·'..' 로 콘텐츠 폴더 밖 파일을 읽지 않게)
+    if (s.source.find_first_of("/\\:") != std::string::npos || s.source == "." || s.source == "..") {
+        CE_LOG_WARN("사운드 source 는 파일 이름만 허용: %s", s.source.c_str());
+        return false;
+    }
     const std::string dir = s.path.substr(0, s.path.find_last_of('/'));
     const std::string file = dir + "/" + s.source;
     SDL_AudioSpec spec{};

@@ -17,6 +17,9 @@ bool GpuContext::Init(SDL_Window* window, bool debug)
     if (window) {
         if (!SDL_ClaimWindowForGPUDevice(m_device, window)) {
             CE_LOG_ERROR("SDL_ClaimWindowForGPUDevice 실패: %s", SDL_GetError());
+            SDL_DestroyGPUDevice(m_device); // 클레임 안 된 창으로 Shutdown 이 Release 하지 않게 정리
+            m_device = nullptr;
+            m_window = nullptr;
             return false;
         }
         SDL_SetGPUSwapchainParameters(m_device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
@@ -101,11 +104,22 @@ SDL_GPUBuffer* GpuContext::CreateBufferWithData(SDL_GPUBufferUsageFlags usage, c
     ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
     ti.size = size;
     SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(m_device, &ti);
-    void* mapped = SDL_MapGPUTransferBuffer(m_device, transfer, false);
+    void* mapped = transfer ? SDL_MapGPUTransferBuffer(m_device, transfer, false) : nullptr;
+    if (!mapped) { // 메모리 부족 등 — 만든 자원을 돌려주고 실패
+        CE_LOG_ERROR("업로드 버퍼 준비 실패 (%u 바이트): %s", size, SDL_GetError());
+        if (transfer) SDL_ReleaseGPUTransferBuffer(m_device, transfer);
+        SDL_ReleaseGPUBuffer(m_device, buffer);
+        return nullptr;
+    }
     std::memcpy(mapped, data, size);
     SDL_UnmapGPUTransferBuffer(m_device, transfer);
 
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(m_device);
+    if (!cmd) {
+        SDL_ReleaseGPUTransferBuffer(m_device, transfer);
+        SDL_ReleaseGPUBuffer(m_device, buffer);
+        return nullptr;
+    }
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTransferBufferLocation src{ transfer, 0 };
     SDL_GPUBufferRegion dst{ buffer, 0, size };

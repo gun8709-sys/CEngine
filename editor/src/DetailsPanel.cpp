@@ -239,6 +239,7 @@ void ResetToDefaults(Component& c)
         case PropertyType::Vec2:   p.Get<Vec2>(&c) = p.Get<Vec2>(fresh.get()); break;
         case PropertyType::Color:  p.Get<Color>(&c) = p.Get<Color>(fresh.get()); break;
         case PropertyType::String: p.Get<std::string>(&c) = p.Get<std::string>(fresh.get()); break;
+        case PropertyType::Asset:  p.Get<AssetRef>(&c) = p.Get<AssetRef>(fresh.get()); break;
         }
     });
 }

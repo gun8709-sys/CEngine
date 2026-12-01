@@ -62,15 +62,17 @@ void ModelRenderer::EnsureBindPose()
         m_skin.clear();
         m_modelBones.clear();
         m_poseMeshGuid.clear();
+        m_poseMesh.reset();
         return;
     }
-    if (m_poseMeshGuid == mesh.guid && !m_modelBones.empty()) return;
+    if (m_poseMeshGuid == mesh.guid && !m_modelBones.empty() && m_poseMesh.lock() == m) return;
     auto skel = Skeleton();
     if (!skel) return;
     std::vector<Transform> local;
     skel->BindPose(local);
     skel->LocalToModel(local, m_modelBones);
     m_poseMeshGuid = mesh.guid;
+    m_poseMesh = m;
     m_skin.clear();
 }
 
@@ -78,17 +80,21 @@ void ModelRenderer::SetPose(const std::vector<Mat4>& modelBones)
 {
     m_modelBones = modelBones;
     m_poseMeshGuid = mesh.guid;
+    m_poseMesh = Mesh();
     m_skin.clear();
 }
 
 const std::vector<Mat4>& ModelRenderer::SkinMatrices()
 {
     EnsureBindPose();
-    if (m_skin.empty() && !m_modelBones.empty()) {
+    if (!m_modelBones.empty()) {
         auto m = Mesh();
-        if (m) {
+        // 다시 임포트로 역바인드 수가 바뀌면 캐시가 낡았으므로 다시 채운다
+        if (m && (m_skin.empty() || m_skin.size() != m->inverseBind.size())) {
+            // 스켈레톤 뼈 수와 역바인드 수가 다를 수 있다 (다른 스켈레톤 연결·손상). 정점 뼈 인덱스는
+            // 역바인드 수 미만으로 검증돼 있으므로 그 수만큼 채우고, 포즈가 없는 뼈는 바인드 포즈(단위 행렬)로
             const size_t n = std::min(m_modelBones.size(), m->inverseBind.size());
-            m_skin.resize(n);
+            m_skin.assign(m->inverseBind.size(), Mat4::Identity());
             for (size_t i = 0; i < n; ++i) m_skin[i] = m_modelBones[i] * m->inverseBind[i];
         }
     }
@@ -239,6 +245,13 @@ void Animator::Evaluate()
 }
 
 // ─── ParticleSystemComponent ────────────────────────────────────────────────
+
+ParticleSystemComponent::~ParticleSystemComponent()
+{
+    // 에디터에서 컴포넌트·오브젝트를 지우면 EndPlay 가 없으므로 여기서 인스턴스를 지운다
+    // (남겨 두면 autoDestroy=false 라 영영 안 지워지고, 같은 ID 오브젝트가 되살아나면 다시 따라간다)
+    Stop(true);
+}
 
 void ParticleSystemComponent::Play()
 {

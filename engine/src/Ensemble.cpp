@@ -192,28 +192,29 @@ void EnsembleAsset::WriteData(std::string& jsonData, std::vector<uint8_t>&) cons
 bool EnsembleAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t)
 {
     json j = json::parse(jsonData, nullptr, false);
-    if (j.is_discarded()) return false;
+    if (j.is_discarded() || !j.is_object()) return false;
     detail::ReadProperties(*this, j);
     tracks.clear();
-    if (j.contains("tracks"))
-        for (const json& tj : j["tracks"]) {
-            EnsembleTrack t;
-            t.name = tj.value("name", std::string("Track"));
-            t.kind = KindFromKey(tj.value("kind", std::string()));
-            t.muted = tj.value("muted", false);
-            if (tj.contains("tasks"))
-                for (const json& kj : tj["tasks"]) {
-                    const TypeInfo* type = TypeRegistry::Find(kj.value("type", std::string()));
-                    if (!type || !type->factory || !type->IsA(EnsembleTask::StaticType())) {
-                        CE_LOG_WARN("알 수 없는 앙상블 태스크 '%s' — 건너뜀", kj.value("type", std::string()).c_str());
-                        continue;
-                    }
-                    std::unique_ptr<EnsembleTask> task(static_cast<EnsembleTask*>(type->factory()));
-                    detail::ReadProperties(*task, kj);
-                    t.tasks.push_back(std::move(task));
-                }
-            tracks.push_back(std::move(t));
+    for (const json& tj : detail::JsonArray(j, "tracks")) {
+        if (!tj.is_object()) continue; // 손상된 항목은 건너뜀
+        EnsembleTrack t;
+        t.name = detail::JsonValue(tj, "name", "Track");
+        t.kind = KindFromKey(detail::JsonValue(tj, "kind", ""));
+        t.muted = detail::JsonValue(tj, "muted", false);
+        for (const json& kj : detail::JsonArray(tj, "tasks")) {
+            if (!kj.is_object()) continue;
+            const std::string typeName = detail::JsonValue(kj, "type", "");
+            const TypeInfo* type = TypeRegistry::Find(typeName);
+            if (!type || !type->factory || !type->IsA(EnsembleTask::StaticType())) {
+                CE_LOG_WARN("알 수 없는 앙상블 태스크 '%s' — 건너뜀", typeName.c_str());
+                continue;
+            }
+            std::unique_ptr<EnsembleTask> task(static_cast<EnsembleTask*>(type->factory()));
+            detail::ReadProperties(*task, kj);
+            t.tasks.push_back(std::move(task));
         }
+        tracks.push_back(std::move(t));
+    }
     return true;
 }
 

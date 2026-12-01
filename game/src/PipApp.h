@@ -23,7 +23,7 @@ namespace ce::game {
 //
 //   마우스가 창 범위에 들어오면 반투명 라운딩 테두리가 페이드 인
 //   테두리 가장자리·모서리를 끌면 창 크기 조절 (반대쪽 변 고정)
-//   그 밖의 곳을 끌면 창 이동 / 휠: 크기 조절 / Esc: 종료
+//   그 밖의 곳을 끌면 창 이동 / 휠: 크기 조절 / Esc·Alt+F4: 종료 (닫기(X) 버튼과 같음)
 //   SetResizeLocked(true) 또는 --lock-size: 크기 조절 잠금 (이동만 가능)
 //   마우스 오버 시 위쪽 구석에 최소화(_)·닫기(X) 버튼 — SetCaptionButtons() 또는
 //     --pip-buttons min,close | min | close | none, --pip-buttons-left (왼쪽 위에 배치)
@@ -80,6 +80,9 @@ public:
     void SetMinimizeHandler(std::function<void()> handler) { m_onMinimize = std::move(handler); }
     void Minimize();
     void Show(); // 최소화·숨김 상태에서 다시 보이기
+    // false 면 보일 때(Init·Show) 창을 활성화하지 않는다 — 트레이·전역 단축키로 띄울 때 다른 앱의 키 입력을 뺏지 않게.
+    // 클릭하면 평소대로 활성화되고 UI·창 버튼도 그대로 동작한다. 기본 true, Init 전에 호출
+    void SetActivateOnShow(bool activate) { m_activateOnShow = activate; }
     uint32_t ButtonAt(int screenX, int screenY) const; // 화면 좌표 아래의 창 버튼 (kButton*, 0 = 없음)
     SDL_Window* Window() const { return m_window; }
     enum : uint32_t { kEdgeLeft = 1, kEdgeRight = 2, kEdgeTop = 4, kEdgeBottom = 8 };
@@ -146,6 +149,7 @@ private:
     uint32_t               m_pressedButton = 0;  // 누르고 있는 버튼
     bool                   m_buttonsDirty = true;
     std::function<void()>  m_onMinimize;
+    bool                   m_activateOnShow = true;
 
     // 게임 UI 클릭 (UI 위에서 누른 왼쪽 버튼)
     bool                   m_uiDown = false;

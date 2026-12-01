@@ -134,11 +134,14 @@ bool GlobalInput::Start()
         return false;
     }
     g_instance = this;
+    m_injectQueued = 0;
     std::promise<bool> ready;
     std::future<bool> result = ready.get_future();
-    m_thread = std::thread([this, &ready] {
+    DWORD hookError = 0; // 훅 스레드의 GetLastError (promise 가 넘겨주는 순간 이전에 쓰므로 메인에서 읽어도 안전)
+    m_thread = std::thread([this, ready = std::move(ready), &hookError]() mutable { // promise 는 스레드가 소유 (set_value 도중 Start 가 끝나며 파괴되는 경합 방지)
         m_threadId = GetCurrentThreadId();
         HHOOK hook = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, GetModuleHandleW(nullptr), 0);
+        if (!hook) hookError = GetLastError();
         ready.set_value(hook != nullptr);
         if (!hook) return;
         MSG msg;
@@ -149,18 +152,27 @@ bool GlobalInput::Start()
             }
             if (msg.message == kInjectMsg && !msg.hwnd) {
                 HandleInjectMessage(msg);
+                if (static_cast<uint64_t>(msg.lParam) & 1) m_injectQueued &= ~static_cast<uint32_t>(msg.wParam); // 누름을 실제로 보냄
                 continue;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if (m_pending) InjectButton(m_pending, true, nullptr); // 보류 중에 끝나면 눌린 버튼을 돌려준다
+        // 훅을 먼저 내린다. 메시지 펌프가 멈춘 채 훅이 남아 있으면 아래 SendInput 이 그 훅을 거치느라
+        // 시스템 입력이 훅 시간 제한만큼 멈춘다
         UnhookWindowsHookEx(hook);
+        // WM_QUIT 뒤에 남은 재전송(특히 삼킨 진짜 뗌 대신 보낼 뗌)을 마저 보낸다 — 안 그러면 대상 앱에 버튼이 눌린 채 남는다
+        while (PeekMessageW(&msg, nullptr, kInjectMsg, kInjectMsg, PM_REMOVE))
+            if (!msg.hwnd) HandleInjectMessage(msg);
+        if (m_pending) { // 보류 중에 끝나면 눌린 버튼을 처음 누른 위치로 돌려준다 (FlushPending 과 같게)
+            const POINT at{ m_pendingX, m_pendingY };
+            InjectButton(m_pending, true, &at);
+        }
     });
     if (!result.get()) {
         m_thread.join();
         g_instance = nullptr;
-        CE_LOG_ERROR("전역 마우스 훅 설치 실패 (%lu)", GetLastError());
+        CE_LOG_ERROR("전역 마우스 훅 설치 실패 (%lu)", hookError);
         return false;
     }
     CE_LOG_INFO("전역 입력 시작 (마우스 코드 %zu개)", m_bindings.size());
@@ -231,6 +243,7 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
             // 다른 조합이면 보류분을 먼저, 이 입력을 이어서 보내 순서를 지킨다
             FlushPending(false);
             QueueInject(bit, true);
+            m_injectQueued |= bit;
             return true;
         }
         for (const Binding& b : m_bindings) {
@@ -252,7 +265,21 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
         FlushPending(true);
         return true;
     }
-    if (m_active < 0) return false;
+    // 이 버튼의 다시 보낼 누름이 아직 큐에 있는데 진짜 뗌이 먼저 지나가면 뗌→누름 순서로 뒤바뀐다.
+    // 그럴 땐 진짜 뗌을 삼키고 같은 큐 뒤에 뗌을 붙여 순서를 지킨다
+    const auto passUp = [&] {
+        if (!(m_injectQueued & bit)) return false;
+        QueueInject(bit, false);
+        return true;
+    };
+    if (m_active < 0) {
+        // 제스처 중 추가로 눌러 삼킨 버튼은 코드 버튼을 먼저 뗀 뒤라도 뗌도 삼킨다 (짝 없는 뗌 → 브라우저 '뒤로' 등 방지)
+        if (m_swallowed & bit) {
+            m_swallowed &= ~bit;
+            return true;
+        }
+        return passUp();
+    }
     const Binding& b = m_bindings[static_cast<size_t>(m_active)];
     if (!m_fired && (b.buttons & bit)) {
         m_fired = true;
@@ -266,7 +293,7 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
     const bool swallow = (m_swallowed & bit) != 0;
     m_swallowed &= ~bit;
     if ((m_down & b.buttons) == 0) m_active = -1;
-    return swallow;
+    return swallow || passUp();
 #else
     (void)message; (void)mouseData; (void)x; (void)y;
     return false;
@@ -283,6 +310,7 @@ void GlobalInput::FlushPending(bool withRelease)
     if (!bit) return;
     const POINT at{ m_pendingX, m_pendingY };
     QueueInject(bit, true, &at); // 처음 누른 자리에서
+    m_injectQueued |= bit;
     if (withRelease) QueueInject(bit, false);
 #else
     (void)withRelease;

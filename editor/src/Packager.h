@@ -7,6 +7,9 @@
 
 namespace ce::editor {
 
+// 게임 이름 → 패키지 폴더·실행 파일 이름 (경로 문자·끝의 점/공백·"."/".."·Windows 예약 이름은 "Game" 등으로 바꾼다)
+std::string SafePackageName(std::string name);
+
 // 프로젝트 패키징 (UE Package Project 대응). 백그라운드 스레드에서 진행하고 Output Log 로 경과를 남긴다.
 //   windows : Release 빌드 → Packaged/Windows/<게임 이름>/ 에 실행 파일·shaders·content·game.json·manifest·라이선스
 //   android : tools/package/android/build_android.ps1 (Android SDK/NDK 필요)

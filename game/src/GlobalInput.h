@@ -70,6 +70,7 @@ private:
     uint64_t             m_pendingTick = 0;
     int                  m_pendingX = 0, m_pendingY = 0;
     uintptr_t            m_timer = 0;
+    uint32_t             m_injectQueued = 0; // 다시 보낼 누름이 아직 훅 스레드 큐에 있는 버튼 (진짜 뗌이 앞지르지 않게)
 };
 
 } // namespace ce::game

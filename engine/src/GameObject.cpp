@@ -66,7 +66,15 @@ void GameObject::RemoveComponent(Component* component)
 {
     auto it = std::find_if(m_components.begin(), m_components.end(), [&](const auto& c) { return c.get() == component; });
     if (it == m_components.end()) return;
-    if (m_world && m_world->IsPlaying() && m_begunPlay) (*it)->EndPlay();
+    if (m_world && m_world->IsPlaying()) {
+        // 플레이 중: 예약만 하고 월드가 EndPlay 후 제거 (Tick·EndPlay 도중 벡터 변경·자기 삭제 방지)
+        if (component->m_pendingRemove) return;
+        component->m_pendingRemove = true;
+        m_hasPendingRemovals = true;
+        m_world->m_componentRemovals = true;
+        if (!m_world->m_ticking) m_world->FlushDestroyed(); // Tick 밖이면 바로 정리 (FlushDestroyed 중이면 그쪽 반복에서 처리)
+        return;
+    }
     m_components.erase(it);
 }
 

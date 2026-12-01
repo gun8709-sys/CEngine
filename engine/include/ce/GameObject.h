@@ -36,7 +36,9 @@ public:
 
 private:
     friend class GameObject;
+    friend class World;
     GameObject* m_owner = nullptr;
+    bool        m_pendingRemove = false; // 플레이 중 RemoveComponent → 월드가 프레임 끝(또는 즉시 정리 시)에 EndPlay 후 제거
 };
 
 // 씬 계층의 노드 (Unity GameObject + Transform). 부모-자식 트리를 이루고 컴포넌트를 가진다.
@@ -91,6 +93,8 @@ public:
             if (T* c = ch->GetComponentInChildren<T>()) return c;
         return nullptr;
     }
+    // 플레이 중에는 바로 지우지 않고 예약만 한다 (Tick 도중 제거로 다음 컴포넌트를 건너뛰거나 실행 중인 자신을 지우는 것 방지).
+    // Tick 밖이면 같은 호출 안에서 곧바로 정리되고, Tick 안이면 프레임 끝에 EndPlay 후 제거된다
     void RemoveComponent(Component* component);
     void MoveComponent(Component* component, int newIndex);
     const std::vector<std::unique_ptr<Component>>& Components() const { return m_components; }
@@ -102,6 +106,7 @@ private:
     GameObject* m_parent = nullptr;
     bool        m_begunPlay = false;
     bool        m_pendingDestroy = false;
+    bool        m_hasPendingRemovals = false; // 제거 예약된 컴포넌트가 있음
     mutable bool m_localValid = false;
     mutable Vec3 m_cachedPos, m_cachedRot, m_cachedScale;
     mutable Mat4 m_cachedLocal;

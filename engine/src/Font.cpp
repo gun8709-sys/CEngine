@@ -46,7 +46,7 @@ bool Font::Load(const std::string& path)
         return false;
     }
     stbtt_GetFontVMetrics(&m_impl->info, &m_impl->ascent, &m_impl->descent, &m_impl->lineGap);
-    m_impl->hasKern = m_impl->info.kern != 0;
+    m_impl->hasKern = m_impl->info.kern != 0 || m_impl->info.gpos != 0; // OTF 는 커닝이 GPOS 에 있다
     m_glyphs.clear();
     ResetAtlas();
     return true;
@@ -213,23 +213,31 @@ void LayoutText(Font& font, const std::string& text, int px, float lineSpacing, 
     const float totalH = baseLine + lineH * static_cast<float>(lines.size() - 1);
     float maxW = 0.0f;
     for (const Line& l : lines) maxW = std::max(maxW, l.w);
-    float y = alignV == 1 ? (boxH - totalH) * 0.5f : alignV == 2 ? boxH - totalH : 0.0f;
     const float ascent = font.Ascent(px);
-    for (const Line& l : lines) {
-        float pen = alignH == 1 ? (boxW - l.w) * 0.5f : alignH == 2 ? boxW - l.w : 0.0f;
-        pen = std::round(pen);
-        const float base = std::round(y + ascent);
-        for (size_t i = l.b; i < l.e; ++i) {
-            const Font::Glyph* g = font.GetGlyph(cps[i], px);
-            if (!g) continue;
-            if (g->x1 > g->x0) {
-                const float gx = std::round(pen) + g->x0;
-                out.push_back({ gx, base + g->y0, gx + (g->x1 - g->x0), base + g->y1, g->u0, g->v0, g->u1, g->v1 });
+    // 배치 도중 아틀라스가 가득 차 비워지면(Generation 증가) 앞서 만든 사각형의 UV 가 무효가 된다.
+    // 그러면 이번 호출의 결과를 버리고 한 번 다시 배치한다 (두 번째는 빈 아틀라스에서 시작하므로 보통 들어간다)
+    const size_t outStart = out.size();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const uint32_t gen = font.Generation();
+        float y = alignV == 1 ? (boxH - totalH) * 0.5f : alignV == 2 ? boxH - totalH : 0.0f;
+        for (const Line& l : lines) {
+            float pen = alignH == 1 ? (boxW - l.w) * 0.5f : alignH == 2 ? boxW - l.w : 0.0f;
+            pen = std::round(pen);
+            const float base = std::round(y + ascent);
+            for (size_t i = l.b; i < l.e; ++i) {
+                const Font::Glyph* g = font.GetGlyph(cps[i], px);
+                if (!g) continue;
+                if (g->x1 > g->x0) {
+                    const float gx = std::round(pen) + g->x0;
+                    out.push_back({ gx, base + g->y0, gx + (g->x1 - g->x0), base + g->y1, g->u0, g->v0, g->u1, g->v1 });
+                }
+                pen += g->advance;
+                if (i + 1 < l.e) pen += font.Kerning(cps[i], cps[i + 1], px);
             }
-            pen += g->advance;
-            if (i + 1 < l.e) pen += font.Kerning(cps[i], cps[i + 1], px);
+            y += lineH;
         }
-        y += lineH;
+        if (font.Generation() == gen || attempt == 1) break; // 두 번째도 넘치면(글자가 아틀라스보다 많음) 그대로 둔다
+        out.resize(outStart);
     }
     if (outW) *outW = maxW;
     if (outH) *outH = totalH;

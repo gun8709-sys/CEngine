@@ -19,8 +19,9 @@ struct Vec3
 
     float*       Data() { return &x; }
     const float* Data() const { return &x; }
-    float& operator[](int i) { return (&x)[i]; }
-    float  operator[](int i) const { return (&x)[i]; }
+    // (&x)[i] 는 멤버 x 밖을 읽는 정의되지 않은 동작이라 분기로 고른다 (최적화되면 같은 코드)
+    float& operator[](int i) { return i == 0 ? x : (i == 1 ? y : z); }
+    float  operator[](int i) const { return i == 0 ? x : (i == 1 ? y : z); }
 
     Vec3 operator+(const Vec3& o) const { return { x + o.x, y + o.y, z + o.z }; }
     Vec3 operator-(const Vec3& o) const { return { x - o.x, y - o.y, z - o.z }; }

@@ -17,6 +17,26 @@
 
 namespace ce::editor {
 
+std::string SafePackageName(std::string s)
+{
+    for (char& c : s)
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' ||
+            static_cast<unsigned char>(c) < 0x20)
+            c = '_';
+    // Windows 는 끝의 점·공백을 무시한다 ("Game." == "Game", "." / ".." 는 상위 폴더) → 떼어 낸다
+    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
+    if (s.empty()) return "Game";
+    // 예약 장치 이름 (확장자가 붙어도 예약: "CON.txt")
+    std::string base = s.substr(0, s.find('.'));
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    for (char& c : base) c = static_cast<char>(SDL_toupper(static_cast<unsigned char>(c)));
+    static const char* const kReserved[] = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                                             "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+    for (const char* r : kReserved)
+        if (base == r) return "Game";
+    return s;
+}
+
 namespace {
 
 // P4 에서 온 파일은 읽기 전용 — 복사본·삭제 대상은 쓰기 가능으로 (Windows)
@@ -31,13 +51,6 @@ void MakeWritable(const std::string& path)
 #else
     (void)path;
 #endif
-}
-
-std::string SafeFileName(std::string s)
-{
-    for (char& c : s)
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
-    return s.empty() ? std::string("Game") : s;
 }
 
 bool RemoveTree(const std::string& path)
@@ -167,16 +180,20 @@ bool Packager::Start(const std::string& platform)
     m_progress = 0.0f;
     // 메인 스레드에서 설정·매니페스트를 확정
     const ProjectSettings& ps = Project::Settings();
-    m_gameName = SafeFileName(ps.gameName);
+    m_gameName = SafePackageName(ps.gameName);
     m_steamAppId = ps.steamAppId;
     m_steamAppIdFile = ps.steamAppIdFileInPackage;
     m_steamDllDir = Project::SteamDllDir();
-    Project::SaveTo(ps, std::string(SDL_GetBasePath()) + "Saved/package_game.json");
     m_gameJson = std::string(SDL_GetBasePath()) + "Saved/package_game.json";
     m_manifestTemp = std::string(SDL_GetBasePath()) + "Saved/package_manifest.json";
+    // 폴더를 먼저 만든다 (WriteFileAtomic 은 폴더를 만들지 않아 첫 패키징에 game.json 이 빠졌다)
     SDL_CreateDirectory((std::string(SDL_GetBasePath()) + "Saved").c_str());
     AssetManager::Rescan();
-    AssetManager::WriteManifest(m_manifestTemp);
+    if (!Project::SaveTo(ps, m_gameJson) || !AssetManager::WriteManifest(m_manifestTemp)) {
+        SetStatus("게임 설정·매니페스트 저장 실패", 1.0f);
+        m_running = false;
+        return false;
+    }
 
     if (platform == "windows") {
         m_thread = std::thread([this] { RunWindows(); });
@@ -242,8 +259,12 @@ void Packager::RunWindows()
     SetStatus("콘텐츠 복사...", 0.75f);
     const int files = CopyTree(src + "/content", out + "/content", { "source" });
     // 5) 설정·매니페스트·라이선스
-    SDL_CopyFile(m_gameJson.c_str(), (out + "/game.json").c_str());
-    SDL_CopyFile(m_manifestTemp.c_str(), (out + "/content/manifest.json").c_str());
+    if (!SDL_CopyFile(m_gameJson.c_str(), (out + "/game.json").c_str()) ||
+        !SDL_CopyFile(m_manifestTemp.c_str(), (out + "/content/manifest.json").c_str())) {
+        SetStatus("game.json·매니페스트 복사 실패", 1.0f);
+        m_running = false;
+        return;
+    }
     SDL_CopyFile((src + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str());
     // Steam: App ID 가 있으면 steam_api64.dll (+ 테스트용 steam_appid.txt)
     if (m_steamAppId > 0) {

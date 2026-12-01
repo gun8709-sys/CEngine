@@ -255,6 +255,12 @@ SDL_AppResult GameApp::Tick()
         CE_LOG_INFO("%llu 프레임 완료, 종료 (%ux%u)", static_cast<unsigned long long>(m_frameCount), w, h);
         return SDL_APP_SUCCESS;
     }
+    if (minimized) {
+        // 스왑체인(VSync) 대기가 없으므로 그대로 두면 수천 FPS 로 돈다 — 약 60 FPS 로 맞춘다
+        constexpr Uint64 kFrameNs = 16'666'667;
+        const Uint64 spent = SDL_GetTicksNS() - now;
+        if (spent < kFrameNs) SDL_DelayPrecise(kFrameNs - spent);
+    }
     return SDL_APP_CONTINUE;
 }
 

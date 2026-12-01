@@ -4,6 +4,8 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,6 +28,7 @@ class EditorApp;
 class McpServer
 {
 public:
+    ~McpServer();
     bool Start(int port);
     void Stop();
     bool IsRunning() const { return m_running; }
@@ -42,9 +45,17 @@ private:
         std::string response; // 결과 JSON (빈 문자열 = 알림, 본문 없음)
         bool        done = false;
     };
+    // 클라이언트 연결 하나 (스레드는 Stop 이 join — 분리하지 않으므로 소멸 뒤 this 를 건드리지 않는다)
+    struct Connection
+    {
+        std::thread thread;
+        uintptr_t   sock = ~uintptr_t(0); // m_connMutex 보호 (닫으면 ~0)
+        bool        finished = false;     // m_connMutex 보호
+    };
 
     void ServeLoop();
-    void HandleConnection(uintptr_t sock);
+    void HandleConnection(Connection* conn);
+    void ServeRequests(uintptr_t sock);
 
     std::thread             m_thread;
     std::atomic<bool>       m_running{ false };
@@ -53,7 +64,9 @@ private:
     std::atomic<int>        m_requests{ 0 };
     std::mutex              m_mutex;
     std::condition_variable m_cv;
-    std::deque<Job*>        m_jobs;
+    std::deque<std::shared_ptr<Job>> m_jobs; // 공유 소유: 연결 스레드가 시간 초과로 떠나도 Poll 이 안전하게 쓴다
+    std::mutex              m_connMutex;
+    std::list<std::unique_ptr<Connection>> m_conns;
 };
 
 } // namespace ce::editor

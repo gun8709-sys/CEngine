@@ -75,19 +75,58 @@ bool TrayApp::Init(int argc, char** argv)
     CE_LOG_ERROR("트레이 모드는 아직 Windows 전용입니다");
     return false;
 #else
+    // 하나만 상주 (두 번 실행하면 트레이 아이콘·전역 훅이 둘이 된다). 세션 단위 이름 있는 뮤텍스
+    m_instanceMutex = CreateMutexW(nullptr, FALSE, L"Local\\CustomEngine.Tray.SingleInstance");
+    if (m_instanceMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CE_LOG_WARN("트레이 모드가 이미 실행 중이라 종료합니다 (기존 트레이 아이콘을 사용하세요)");
+        CloseHandle(static_cast<HANDLE>(m_instanceMutex));
+        m_instanceMutex = nullptr;
+        return false;
+    }
     SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0"); // PIP 창을 닫아도 트레이는 남는다
     SDL_SetAppMetadata("CustomEngine", "0.1", "dev.customengine.tray");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         CE_LOG_ERROR("SDL_Init 실패: %s", SDL_GetError());
         return false;
     }
+    // SDL 이벤트 대기("waitevent")는 SDL 창이 하나라도 있어야 진짜로 잠든다 (없으면 1ms 마다 폴링).
+    // PIP 가 없을 때도 쓰도록 보이지 않는 창을 하나 둔다
+    m_wakeWindow = SDL_CreateWindow("CustomEngine Tray", 1, 1, SDL_WINDOW_HIDDEN | SDL_WINDOW_UTILITY);
+    if (!m_wakeWindow) CE_LOG_WARN("대기용 숨김 창 생성 실패 (유휴 중 폴링): %s", SDL_GetError());
+    m_wakeEvent = SDL_RegisterEvents(1);
     if (!CreateTrayIcon()) return false;
     BindDefaultInputs();
     if (!m_input.Start()) return false;
-    m_hotkeys.Start();
+    if (m_hotkeys.Start()) CE_LOG_INFO("전역 단축키 %d개 등록", m_hotkeys.RegisteredCount());
+    else CE_LOG_WARN("전역 단축키를 하나도 등록하지 못했습니다 (다른 프로그램이 사용 중?) — 마우스 제스처·트레이 메뉴만 동작");
+    UpdateIdleWait();
     CE_LOG_INFO("트레이 모드 시작");
     return true;
 #endif
+}
+
+void TrayApp::Wake()
+{
+    if (!m_wakeEvent) return;
+    SDL_Event ev{};
+    ev.type = m_wakeEvent;
+    SDL_PushEvent(&ev);
+}
+
+bool TrayApp::PipVisible() const
+{
+    return m_pip && !(SDL_GetWindowFlags(m_pip->Window()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
+}
+
+void TrayApp::UpdateIdleWait()
+{
+    // PIP 가 안 보이면 이벤트가 올 때까지 잠든다 (전역 입력·단축키·트레이 메뉴가 SDL 이벤트로 깨움).
+    // PIP 가 보이면 매 프레임 돈다 (PipApp::Tick 이 60 FPS 로 직접 맞춤).
+    // 숨긴 채 녹화 중이어도 매 프레임 돌아야 영상이 이어진다 (Iterate 끝에서 매번 호출되므로 녹화 시작·정지도 반영됨)
+    const bool wait = !PipVisible() && !(m_pip && m_pip->IsRecording());
+    if (wait == m_idleWaiting) return;
+    m_idleWaiting = wait;
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, wait ? "waitevent" : "0");
 }
 
 void TrayApp::BindDefaultInputs()
@@ -128,6 +167,7 @@ void TrayApp::OpenPipAt(int screenX, int screenY)
     m_hasOpenRequest = true;
     m_openAt[0] = screenX;
     m_openAt[1] = screenY;
+    Wake(); // 트레이 메뉴에서 불리면 SDL 이벤트가 없어 Tick 이 안 돌므로 깨운다
 }
 
 void TrayApp::OpenPipAtScreenCenter()
@@ -143,6 +183,13 @@ void TrayApp::OpenPipAtScreenCenter()
 void TrayApp::ClosePip()
 {
     m_closePip = true;
+    Wake();
+}
+
+void TrayApp::Quit()
+{
+    m_quit = true;
+    Wake();
 }
 
 void TrayApp::TogglePipVisible()
@@ -199,6 +246,7 @@ SDL_AppResult TrayApp::Tick()
         } else {
             auto pip = std::make_unique<PipApp>();
             pip->SetOwnHotkeys(false); // 녹화 단축키는 트레이가 등록 (PIP 를 닫았다 열어도 유지)
+            pip->SetActivateOnShow(false); // 제스처·단축키로 띄워도 쓰던 앱의 키보드 포커스를 뺏지 않는다 (클릭하면 활성화)
             pip->SetSpawnCenter(m_openAt[0], m_openAt[1]);
             // 최소화 버튼 → 작업 표시줄이 아니라 트레이로 숨김 (제스처·트레이 메뉴로 다시 열림)
             pip->SetMinimizeHandler([this] {
@@ -220,14 +268,16 @@ SDL_AppResult TrayApp::Tick()
         const SDL_AppResult r = m_pip->Tick(); // 60 FPS 맞춤 대기 포함
         if (r == SDL_APP_FAILURE) CE_LOG_ERROR("PIP 프레임 실패, PIP 를 닫습니다");
         if (r != SDL_APP_CONTINUE) ClosePip();
-    } else {
-        SDL_Delay(15); // 트레이만 있을 때는 이벤트만 처리 (전역 입력은 별도 스레드라 지연 없음)
+    } else if (!m_wakeWindow) {
+        SDL_Delay(15); // 대기용 창이 없어 이벤트 대기가 폴링으로 떨어질 때만 직접 쉰다
     }
+    UpdateIdleWait();
     return SDL_APP_CONTINUE;
 }
 
 void TrayApp::Shutdown()
 {
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, nullptr);
     m_hotkeys.Stop();
     m_input.Stop();
     if (m_pip) {
@@ -238,6 +288,12 @@ void TrayApp::Shutdown()
     m_tray = nullptr;
     if (m_icon) SDL_DestroySurface(m_icon);
     m_icon = nullptr;
+    if (m_wakeWindow) SDL_DestroyWindow(m_wakeWindow);
+    m_wakeWindow = nullptr;
+#ifdef _WIN32
+    if (m_instanceMutex) CloseHandle(static_cast<HANDLE>(m_instanceMutex));
+#endif
+    m_instanceMutex = nullptr;
 }
 
 } // namespace ce::game

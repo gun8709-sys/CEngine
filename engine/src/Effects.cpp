@@ -154,8 +154,10 @@ void EffectSystem::Update(World& world, float dt)
                 e.m[13] = p.y;
                 e.m[14] = p.z;
                 inst->emitter = e;
-            } else if (inst->IsEmitting()) {
-                inst->Stop(false); // 따라가던 오브젝트가 사라짐
+            } else {
+                // 따라가던 오브젝트가 사라짐 — 남은 입자가 다 지면 인스턴스도 정리한다 (autoDestroy=false 여도 고아로 남지 않게)
+                if (inst->IsEmitting()) inst->Stop(false);
+                inst->autoDestroy = true;
             }
         }
         inst->Update(dt);

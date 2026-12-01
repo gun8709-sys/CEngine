@@ -235,6 +235,8 @@ void UISystem::Reset()
     m_prevDown = m_down = false;
     m_overUI = m_wantsCursor = false;
     m_recent.clear();
+    m_nodes.clear();
+    m_blockers.clear();
 }
 
 void UISystem::Update(World& world)
@@ -271,28 +273,28 @@ void UISystem::Update(World& world)
     const bool pressedNow = m_down && !m_prevDown, releasedNow = !m_down && m_prevDown;
     m_prevDown = m_down;
 
-    // 모든 버튼 상태 갱신
+    // 모든 버튼 상태 갱신 + 가로막기 영역 기록 (BlocksPointerAt 용, 포인터 없이 사각형만)
+    m_blockers.clear();
     UIButton* clicked = nullptr;
     for (const UINode& n : m_nodes) {
         UIButton* b = n.obj->GetComponent<UIButton>();
+        const UIImage* img = Enabled<UIImage>(*n.obj);
+        if ((b && b->enabled) || (img && img->raycastTarget)) m_blockers.push_back({ n.x0, n.y0, n.x1, n.y1 });
         if (!b) continue;
         b->hovered = b == hit && b->interactable;
         if (pressedNow && b->hovered) m_pressedId = n.obj->Id();
         b->pressed = m_down && m_pressedId == n.obj->Id();
         if (releasedNow && m_pressedId == n.obj->Id() && b->hovered && b->enabled) clicked = b;
     }
+    m_nodes.clear(); // 이후 Tick·FlushDestroyed 로 오브젝트가 지워질 수 있으니 포인터를 남기지 않는다
     if (releasedNow) m_pressedId = 0;
     if (clicked) Emit(world, *clicked);
 }
 
 bool UISystem::BlocksPointerAt(float x, float y) const
 {
-    for (size_t i = m_nodes.size(); i-- > 0;) {
-        const UINode& n = m_nodes[i];
-        if (!n.Contains(x, y)) continue;
-        if (const UIButton* b = n.obj->GetComponent<UIButton>(); b && b->enabled) return true;
-        if (const UIImage* img = Enabled<UIImage>(*n.obj); img && img->raycastTarget) return true;
-    }
+    for (const BlockRect& r : m_blockers)
+        if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) return true;
     return false;
 }
 
@@ -317,15 +319,26 @@ bool UISystem::Click(GameObject& buttonObject)
 
 void UISystem::Emit(World& world, UIButton& button)
 {
+    // 핸들러가 버튼·오브젝트를 지울 수 있다 (Tick 밖의 Click 이면 Destroy 가 즉시 실행됨).
+    // 필요한 값은 먼저 복사하고, 핸들러를 부른 뒤에는 ID 로 다시 찾아 살아 있을 때만 쓴다
     GameObject& src = *button.Owner();
-    m_recent.push_back({ world.TimeSeconds(), button.eventName, src.Id(), src.name });
+    const uint64_t srcId = src.Id();
+    const std::string eventName = button.eventName;
+    m_recent.push_back({ world.TimeSeconds(), eventName, srcId, src.name });
     if (m_recent.size() > 50) m_recent.erase(m_recent.begin());
-    CE_LOG_INFO("UI 이벤트 '%s' (%s)", button.eventName.c_str(), src.name.c_str());
-    if (button.onClick) button.onClick(button);
+    CE_LOG_INFO("UI 이벤트 '%s' (%s)", eventName.c_str(), src.name.c_str());
+    if (button.onClick) {
+        const auto onClick = button.onClick; // 실행 중 버튼이 지워져도 함수 객체는 살아 있게 복사
+        onClick(button);
+    }
     // 핸들러가 구독을 바꿀 수 있으니 복사본으로
     const std::vector<Sub> subs = m_subs;
-    for (const Sub& s : subs)
-        if (s.name.empty() || s.name == button.eventName) s.fn(button.eventName, src);
+    for (const Sub& s : subs) {
+        if (!s.name.empty() && s.name != eventName) continue;
+        GameObject* live = world.Find(srcId);
+        if (!live) break; // 이벤트를 낸 오브젝트가 사라짐
+        s.fn(eventName, *live);
+    }
 }
 
 } // namespace ce

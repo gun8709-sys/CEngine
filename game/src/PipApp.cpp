@@ -18,6 +18,9 @@
 namespace ce::game {
 
 namespace {
+
+// 논리 기본 버튼(좌우 바꾼 왼손잡이 설정 반영)이 눌려 있는가. GetAsyncKeyState(VK_LBUTTON) 는 물리 왼쪽 버튼이라 쓰지 않는다
+bool PrimaryButtonHeld() { return (SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0; }
 // 2x2 슈퍼샘플링으로 가장자리 계단 완화. 창이 이 픽셀 수보다 크면 1배로 낮춰
 // CPU 다운샘플·읽기 비용을 제한한다 (큰 창은 픽셀이 커서 계단이 덜 보임)
 constexpr uint64_t kSuperSampleMaxPixels = 1600ull * 1000ull;
@@ -172,7 +175,7 @@ void PipApp::UpdateUIPointer()
     POINT pt{};
     RECT wr{};
     const HWND hwnd = static_cast<HWND>(m_hwnd);
-    if (m_uiDown && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) m_uiDown = false; // 놓침 이벤트 대비
+    if (m_uiDown && !PrimaryButtonHeld()) m_uiDown = false; // 놓침 이벤트 대비
     // 보이는 PIP 창 위에 커서가 있고(다른 창에 가려지지 않음), 가장자리·창 버튼이 아닐 때만 UI 포인터
     const bool valid = IsShown() && !m_resizeEdge && !m_pressedButton && GetCursorPos(&pt) && GetWindowRect(hwnd, &wr) &&
                        PtInRect(&wr, pt) && !EdgeAt(pt.x, pt.y) && !ButtonAt(pt.x, pt.y) && GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd;
@@ -331,8 +334,22 @@ void PipApp::Minimize()
 void PipApp::Show()
 {
     if (!m_window) return;
+    if (m_activateOnShow) {
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "1");
+        SDL_ShowWindow(m_window);
+        SDL_RestoreWindow(m_window);
+        return;
+    }
+    // 포커스를 뺏지 않고 보인다 (다른 앱에서 치던 키가 PIP 로 넘어오지 않게)
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     SDL_ShowWindow(m_window);
+#ifdef _WIN32
+    // SDL_RestoreWindow 는 SW_RESTORE 라 창을 활성화하므로, 최소화 상태일 때만 활성화 없이 복원
+    const HWND hwnd = static_cast<HWND>(m_hwnd);
+    if (hwnd && IsIconic(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+#else
     SDL_RestoreWindow(m_window);
+#endif
 }
 
 void PipApp::SetSpawnCenter(int screenX, int screenY)
@@ -398,12 +415,18 @@ bool PipApp::Init(int argc, char** argv)
         return false;
     }
 
-    const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    // SDL 창 크기·좌표는 Windows 에서 물리 px (논리 단위가 아님, SDL docs/README-highdpi.md).
+    // 그래서 기본 크기도 띄울 모니터의 콘텐츠 배율만큼 키운다 (GameApp 과 같은 방식)
+    SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    if (m_hasSpawnCenter) {
+        const SDL_Point at{ m_spawnCenter[0], m_spawnCenter[1] };
+        if (const SDL_DisplayID d = SDL_GetDisplayForPoint(&at)) display = d;
+    }
     const float dpi = SDL_GetDisplayContentScale(display);
     const float scale = dpi > 0.0f ? dpi : 1.0f;
     m_dpiScale = scale;
-    const int logical = static_cast<int>(kDefaultSize);
-    m_window = SDL_CreateWindow("CustomEngine PIP", logical, logical,
+    const int initialSize = static_cast<int>(std::lround(kDefaultSize * scale));
+    m_window = SDL_CreateWindow("CustomEngine PIP", initialSize, initialSize,
                                 SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!m_window) {
         CE_LOG_ERROR("SDL_CreateWindow 실패: %s", SDL_GetError());
@@ -426,18 +449,18 @@ bool PipApp::Init(int argc, char** argv)
     // 일반 PIP 처럼 작업 영역 오른쪽 아래에 둔다
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(m_window, &pw, &ph);
-    if (pw <= 0 || ph <= 0) pw = ph = static_cast<int>(kDefaultSize * scale);
+    if (pw <= 0 || ph <= 0) pw = ph = initialSize;
     SDL_Rect usable{};
     SDL_GetDisplayUsableBounds(display, &usable);
     const int margin = static_cast<int>(24 * scale);
-    // SDL 창 좌표는 논리 단위
+    // SDL 창 좌표는 Windows 에서 물리 px 라 Win32 화면 좌표와 같다
     if (m_hasSpawnCenter) {
         // 지정 지점 중심 (Win32 물리 px 로 직접 배치)
         const POINT p = PlaceCentered(m_spawnCenter[0], m_spawnCenter[1], pw, ph);
         SetWindowPos(hwnd, nullptr, p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         CE_LOG_INFO("PIP 생성: 중심 (%d,%d) → 창 (%ld,%ld) %dx%d", m_spawnCenter[0], m_spawnCenter[1], p.x, p.y, pw, ph);
     } else {
-        SDL_SetWindowPosition(m_window, usable.x + usable.w - logical - margin, usable.y + usable.h - logical - margin);
+        SDL_SetWindowPosition(m_window, usable.x + usable.w - pw - margin, usable.y + usable.h - ph - margin);
     }
     {
         RECT wr{};
@@ -445,6 +468,8 @@ bool PipApp::Init(int argc, char** argv)
         m_posX = wr.left;
         m_posY = wr.top;
     }
+    // 실제로 놓인 모니터 배율 (테두리·창 버튼·가장자리 띠 크기). 이후 바뀌면 DISPLAY_SCALE_CHANGED 에서 다시 맞춘다
+    if (const float ws = SDL_GetWindowDisplayScale(m_window); ws > 0.0f) m_dpiScale = ws;
 
     // 스왑체인 없이 오프스크린 전용 GPU 디바이스
 #ifdef NDEBUG
@@ -465,6 +490,8 @@ bool PipApp::Init(int argc, char** argv)
     m_world.BeginPlay();
     if (!CreateTargets(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph))) return false;
 
+    // 트레이에서 띄울 땐 포커스를 뺏지 않는다 (SetActivateOnShow). 클릭하면 평소대로 활성화된다
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, m_activateOnShow ? "1" : "0");
     SDL_ShowWindow(m_window);
     if (m_ownHotkeys && !Project::IsPackaged()) {
         m_hotkeys.Bind("Ctrl+Alt+F9", [this] { ToggleRecording(); }, "동영상 녹화 시작/정지");
@@ -568,6 +595,28 @@ SDL_AppResult PipApp::HandleEvent(const SDL_Event& e)
         return SDL_APP_SUCCESS;
     case SDL_EVENT_KEY_DOWN:
         if (e.key.key == SDLK_ESCAPE) return SDL_APP_SUCCESS;
+        break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        // Alt+F4 등 창 관리자의 닫기 요청 → 닫기(X) 버튼과 같은 경로 (트레이 모드면 PIP 만 닫고 트레이 상주)
+        if (m_window && e.window.windowID == SDL_GetWindowID(m_window)) {
+            CE_LOG_INFO("PIP 닫기 요청 (Alt+F4 등)");
+            return SDL_APP_SUCCESS;
+        }
+        break;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        // 배율이 다른 모니터로 옮겼거나 배율 설정이 바뀜 → 테두리·창 버튼·가장자리 띠를 새 배율로.
+        // 창 픽셀 크기는 그대로 (테두리 없는 고정 크기 창이라 SDL 이 WM_DPICHANGED 에서도 크기를 유지)
+        if (m_window && e.window.windowID == SDL_GetWindowID(m_window)) {
+            const float s = SDL_GetWindowDisplayScale(m_window);
+            if (s > 0.0f && s != m_dpiScale) {
+                m_dpiScale = s;
+                if (m_width) {
+                    BuildFrame();
+                    LayoutButtons();
+                }
+                CE_LOG_INFO("PIP 배율 변경: %.2f", s);
+            }
+        }
         break;
     case SDL_EVENT_MOUSE_WHEEL: {
         if (m_resizeEdge || m_resizeLocked) break;
@@ -692,7 +741,7 @@ void PipApp::UpdateHover(float dt)
     // 버튼 위 강조 (누르고 있는 동안 버튼 밖으로 나가면 강조를 끈다)
     uint32_t hot = over ? ButtonAt(pt.x, pt.y) : 0;
     if (m_pressedButton && hot != m_pressedButton) hot = 0;
-    if (m_pressedButton && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { // 놓침 이벤트 대비
+    if (m_pressedButton && !PrimaryButtonHeld()) { // 놓침 이벤트 대비
         m_pressedButton = 0;
         SDL_CaptureMouse(false);
         m_buttonsDirty = true;
@@ -712,7 +761,7 @@ void PipApp::UpdateResize()
 #ifdef _WIN32
     POINT pt{};
     if (!GetCursorPos(&pt)) return;
-    if (m_resizeEdge && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { // 놓침 이벤트 대비
+    if (m_resizeEdge && !PrimaryButtonHeld()) { // 놓침 이벤트 대비
         m_resizeEdge = 0;
         SDL_CaptureMouse(false);
     }
@@ -839,13 +888,16 @@ SDL_AppResult PipApp::Tick()
 {
     const Uint64 frameStart = SDL_GetTicksNS();
     m_hotkeys.Poll();
-    if (!IsShown()) { // 최소화·숨김 중엔 그리지 않는다 (위치 계산도 -32000 좌표가 되므로 건너뜀)
+    // 최소화·숨김 중엔 그리지 않는다 (위치 계산도 -32000 좌표가 되므로 건너뜀).
+    // 단 녹화 중이면 영상이 멈추거나 --record-seconds 가 끝나지 않으므로 화면 표시만 빼고 계속 그린다
+    const bool shown = IsShown();
+    if (!shown && !m_recorder.IsRecording()) {
         m_lastTicks = frameStart;
         SDL_Delay(15);
         return SDL_APP_CONTINUE;
     }
-    UpdateResize();
-    if (m_hasPendingPos) {
+    if (shown) UpdateResize();
+    if (shown && m_hasPendingPos) {
         m_posX = m_pendingX;
         m_posY = m_pendingY;
         if (m_pendingW != m_width || m_pendingH != m_height) {
@@ -853,13 +905,13 @@ SDL_AppResult PipApp::Tick()
             if (!CreateTargets(m_pendingW, m_pendingH)) return SDL_APP_FAILURE;
         }
     }
-    UpdateHover(static_cast<float>(frameStart - m_lastTicks) * 1e-9f);
+    if (shown) UpdateHover(static_cast<float>(frameStart - m_lastTicks) * 1e-9f);
     if (m_buttonsDirty) BuildButtons();
     const float dt = std::min(static_cast<float>(frameStart - m_lastTicks) * 1e-9f, 0.05f);
     m_lastTicks = frameStart;
 
     // 게임 로직 진행 (PIP 창은 마우스를 창 이동·크기 조절에 쓰므로 게임 입력은 꺼 둔다)
-    UpdateUIPointer();
+    if (shown) UpdateUIPointer();
     m_world.Tick(dt);
     Audio::Update();
 
@@ -883,6 +935,14 @@ SDL_AppResult PipApp::Tick()
     m_renderer.Render(cmd, m_color, m_depth, m_width * m_superSample, m_height * m_superSample, m_world, m_camera, ro);
 
     const uint32_t rw = m_width * m_superSample, rh = m_height * m_superSample;
+    if (!shown) { // 숨김 + 녹화: 화면 표시(읽어 오기·UpdateLayeredWindow)는 건너뛰고 녹화만
+        SDL_SubmitGPUCommandBuffer(cmd);
+        m_recorder.Capture(m_color, rw, rh, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+        constexpr Uint64 kHiddenFrameNs = 16'666'667;
+        const Uint64 spent = SDL_GetTicksNS() - frameStart;
+        if (spent < kHiddenFrameNs) SDL_DelayPrecise(kHiddenFrameNs - spent);
+        return SDL_APP_CONTINUE;
+    }
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTextureRegion region{};
     region.texture = m_color;

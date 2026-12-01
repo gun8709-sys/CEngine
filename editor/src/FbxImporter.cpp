@@ -10,12 +10,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <unordered_map>
 
 namespace ce::editor {
 
 namespace {
+
+constexpr int kMaxSkinBones = 128; // skinned.vert.hlsl 의 uBones 크기
 
 Mat4 ToMat4(const ufbx_matrix& m)
 {
@@ -100,6 +104,9 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         CE_LOG_ERROR("%s", res.error.c_str());
         return res;
     }
+    // 예외(bad_alloc 등)로 빠져나가도 씬이 새지 않게 RAII 로 해제
+    struct SceneDeleter { void operator()(ufbx_scene* s) const { ufbx_free_scene(s); } };
+    const std::unique_ptr<ufbx_scene, SceneDeleter> sceneGuard(scene);
     const std::string stem = SafeName(FileStem(fbxPath));
     const std::string relDir = opt.targetDir;
 
@@ -142,6 +149,7 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         };
         if (!opt.useSkeletonGuid.empty()) {
             skeleton = AssetManager::Get<SkeletonAsset>(AssetRef{ opt.useSkeletonGuid });
+            if (skeleton && skeleton->bones.empty()) skeleton.reset(); // 뼈 0개 스켈레톤은 쓸 수 없다
             if (!skeleton) res.messages.push_back("지정한 스켈레톤을 찾지 못해 새로 만듭니다");
         } else if (opt.autoShareSkeleton) {
             for (const AssetManager::Entry& e : AssetManager::Entries()) {
@@ -160,9 +168,8 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                 toSkel[i] = skeleton->FindBone(boneNodes[i]->name.data);
                 if (toSkel[i] < 0) ++missing;
             }
-            res.messages.push_back("기존 스켈레톤 공유: " + skeleton->name + (missing ? " (이름이 없는 뼈 " + std::to_string(missing) + "개는 루트에 연결)" : ""));
-            for (int& t : toSkel)
-                if (t < 0) t = 0;
+            res.messages.push_back("기존 스켈레톤 공유: " + skeleton->name + (missing ? " (이름이 없는 뼈 " + std::to_string(missing) + "개는 가중치에서 빠짐)" : ""));
+            // 이름이 없는 뼈는 -1 로 둔다: 가중치 단계에서 건너뛰고(남은 가중치 재정규화) 역바인드도 덮어쓰지 않는다
         } else {
             skeleton = std::make_shared<SkeletonAsset>();
             for (size_t i = 0; i < boneNodes.size(); ++i) {
@@ -176,13 +183,13 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             }
             if (!SaveAsset(skeleton, relDir, stem + "_Skeleton")) {
                 res.error = "스켈레톤 저장 실패";
-                ufbx_free_scene(scene);
                 return res;
             }
             res.messages.push_back("스켈레톤 생성: " + skeleton->name + " (뼈 " + std::to_string(skeleton->bones.size()) + "개)");
         }
         res.skeletonGuid = skeleton->guid;
-        if (skeleton->bones.size() > 128) res.messages.push_back("경고: 뼈가 128개를 넘어 일부는 스키닝되지 않습니다");
+        if (skeleton->bones.size() > static_cast<size_t>(kMaxSkinBones))
+            res.messages.push_back("경고: 뼈가 128개를 넘습니다 — 128번 이후 뼈의 가중치는 버리고 나머지로 재정규화합니다");
     }
 
     // ─── 3) 메시: 모든 메시 노드를 하나의 메시 애셋으로 (재질별 서브메시) ───
@@ -205,14 +212,34 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         std::map<std::string, std::string> materialGuid; // 재질 이름 → 머티리얼 GUID
         {
             const std::string fbxDir = fbxPath.substr(0, fbxPath.find_last_of("/\\") == std::string::npos ? 0 : fbxPath.find_last_of("/\\"));
+            // 텍스처는 FBX 폴더(하위 포함) 안에서만 찾는다: 악성 FBX 의 절대경로·'..' 로 디스크 임의 파일을 content 로 끌어오지 않게
+            namespace fs = std::filesystem;
+            auto P = [](const std::string& s) { return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size())); };
+            std::error_code fec;
+            const fs::path baseDir = fs::weakly_canonical(P(fbxDir.empty() ? std::string(".") : fbxDir), fec);
+            auto insideFbxDir = [&](const fs::path& p) {
+                std::error_code ec;
+                const fs::path c = fs::weakly_canonical(p, ec);
+                if (ec) return false;
+                const fs::path rel = c.lexically_relative(baseDir);
+                return !rel.empty() && *rel.begin() != "..";
+            };
             auto textureFor = [&](const ufbx_texture* t, int srgb) -> std::string {
                 if (!t) return "";
-                std::string file = t->filename.length ? t->filename.data : "";
-                if (file.empty() || !SDL_GetPathInfo(file.c_str(), nullptr)) {
-                    const std::string rel = t->relative_filename.length ? t->relative_filename.data : "";
-                    if (!rel.empty()) file = fbxDir + "/" + rel;
+                std::string file;
+                std::vector<fs::path> candidates;
+                if (t->filename.length) candidates.push_back(P(t->filename.data));
+                if (t->relative_filename.length) candidates.push_back(P(fbxDir) / P(t->relative_filename.data));
+                if (t->filename.length) candidates.push_back(P(fbxDir) / P(t->filename.data).filename()); // 작업자 PC 절대경로 → FBX 옆 같은 이름
+                for (const fs::path& c : candidates) {
+                    const std::u8string u = c.u8string();
+                    const std::string s(reinterpret_cast<const char*>(u.data()), u.size());
+                    if (insideFbxDir(c) && SDL_GetPathInfo(s.c_str(), nullptr)) {
+                        file = s;
+                        break;
+                    }
                 }
-                if (file.empty() || !SDL_GetPathInfo(file.c_str(), nullptr)) {
+                if (file.empty()) {
                     res.messages.push_back(std::string("텍스처 파일을 찾지 못함: ") + (t->relative_filename.length ? t->relative_filename.data : "?"));
                     return "";
                 }
@@ -255,6 +282,7 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                     const ufbx_skin_cluster* cl = skin->clusters.data[c];
                     if (!cl->bone_node || !boneIndex.count(cl->bone_node)) continue;
                     const int sb = toSkel[boneIndex[cl->bone_node]];
+                    if (sb < 0 || static_cast<size_t>(sb) >= mesh->inverseBind.size()) continue; // 공유 스켈레톤에 없는 뼈
                     // 정점은 "바인드 월드 공간"으로 저장 → 역바인드 = bind_to_world 의 역
                     mesh->inverseBind[sb] = ToMat4(cl->bind_to_world).Inverse();
                 }
@@ -310,7 +338,9 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                                 const ufbx_skin_cluster* cl = skin->clusters.data[sw.cluster_index];
                                 if (!cl->bone_node || !boneIndex.count(cl->bone_node)) continue;
                                 const int sb = toSkel[boneIndex[cl->bone_node]];
-                                v.bones[count] = static_cast<uint8_t>(std::min(sb, 255));
+                                // 셰이더 뼈 배열(128) 밖 인덱스는 버린다 — 남은 가중치는 아래에서 재정규화
+                                if (sb < 0 || sb >= kMaxSkinBones) continue;
+                                v.bones[count] = static_cast<uint8_t>(sb);
                                 v.weights[count] = static_cast<float>(sw.weight);
                                 wsum += v.weights[count];
                                 if (!haveBind) {
@@ -336,8 +366,10 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
                             if (skeleton && node->parent && boneIndex.count(node->parent)) {
                                 // 뼈에 붙은 강체 메시: 부모 뼈를 100% 따른다
                                 const int sb = toSkel[boneIndex[node->parent]];
-                                v.bones[0] = static_cast<uint8_t>(std::min(sb, 255));
-                                anySkinned = true;
+                                if (sb >= 0 && sb < kMaxSkinBones) { // 셰이더 뼈 배열 밖이면 강체로 두지 않고 정적으로 남긴다
+                                    v.bones[0] = static_cast<uint8_t>(sb);
+                                    anySkinned = true;
+                                }
                             }
                         }
                         std::memcpy(v.pos, &pos, sizeof(v.pos));
@@ -420,7 +452,6 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             else mesh->inverseBind.clear();
             if (!SaveAsset(mesh, relDir, stem)) {
                 res.error = "메시 저장 실패";
-                ufbx_free_scene(scene);
                 return res;
             }
             res.meshGuid = mesh->guid;
@@ -436,11 +467,29 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
             const ufbx_anim_stack* stack = scene->anim_stacks.data[si];
             const double t0 = stack->time_begin, t1 = stack->time_end;
             const double len = t1 - t0;
-            if (len <= 1e-6) continue;
+            if (!std::isfinite(len) || len <= 1e-6) continue;
+            // 길이·샘플링 검사: 잘못된 파일이 수십억 프레임을 요구해 uint 넘침·메모리 폭주가 나지 않게
+            constexpr double kMaxAnimSeconds = 3600.0;      // 1시간
+            constexpr double kMaxAnimKeys = 4.0 * 1024 * 1024; // 프레임 × 뼈 상한 (키 약 420만 개 ≈ 170MB, 그 이상은 가져오기만으로 수 분 멈춤)
+            const double rate = static_cast<double>(opt.sampleRate);
+            if (!std::isfinite(rate) || rate <= 0.0 || rate > 1000.0) {
+                res.messages.push_back("경고: 샘플링 비율이 잘못되어 애니메이션을 건너뜁니다");
+                break;
+            }
+            const char* stackName = stack->name.data ? stack->name.data : "";
+            if (len > kMaxAnimSeconds) {
+                res.messages.push_back(std::string("경고: 애니메이션이 너무 깁니다 (1시간 초과) — 건너뜀: ") + stackName);
+                continue;
+            }
+            const double frames = std::ceil(len * rate) + 1.0;
+            if (frames * static_cast<double>(boneNodes.size()) > kMaxAnimKeys) {
+                res.messages.push_back(std::string("경고: 애니메이션 키가 너무 많습니다 (프레임×뼈) — 건너뜀: ") + stackName);
+                continue;
+            }
             auto clip = std::make_shared<AnimClipAsset>();
             clip->skeleton.guid = skeleton->guid;
             clip->frameRate = opt.sampleRate;
-            clip->frameCount = static_cast<uint32_t>(std::ceil(len * opt.sampleRate)) + 1;
+            clip->frameCount = static_cast<uint32_t>(frames);
             clip->duration = static_cast<float>(len);
             for (const ufbx_node* n : boneNodes) clip->trackBones.push_back(n->name.data);
             clip->keys.resize(boneNodes.size() * clip->frameCount);
@@ -460,7 +509,6 @@ FbxImportResult ImportFbx(const std::string& fbxPath, const FbxImportOptions& op
         }
     }
 
-    ufbx_free_scene(scene);
     AssetManager::Rescan();
     res.ok = true;
     for (const std::string& m : res.messages) CE_LOG_INFO("[FBX] %s", m.c_str());

@@ -60,6 +60,7 @@ public:
     GameObject* CreateGameObject(const std::string& objName = "GameObject", GameObject* parent = nullptr);
     // 플레이 중이면 프레임 끝에 제거, 아니면 즉시 제거 (자식 포함)
     void        Destroy(GameObject* obj);
+    // 모든 오브젝트·이펙트 인스턴스를 지우고 UI 상태를 초기화 (씬 다시 읽기·되돌리기)
     void        Clear();
 
     // parent = nullptr 이면 루트로. index < 0 이면 맨 뒤. keepWorldTransform 이면 월드 위치 유지 (Unity 기본 동작)
@@ -92,21 +93,39 @@ public:
     // 활성 카메라(주 카메라 컴포넌트) 시점. 없으면 false
     bool GetActiveCamera(Camera& out) const;
 
-    // 직렬화용: 지정 ID 로 생성 (0 이면 새 ID)
-    GameObject* CreateWithId(uint64_t id, const std::string& objName, GameObject* parent);
+    // 직렬화용: 지정 ID 로 생성 (0 이면 새 ID). beginPlay=false 면 플레이 중이어도 BeginPlay 를 미룬다
+    // (속성·자식을 다 채운 뒤 BeginPlaySpawned 로 한 번에 시작)
+    GameObject* CreateWithId(uint64_t id, const std::string& objName, GameObject* parent, bool beginPlay = true);
+    // 플레이 중이면 미뤄 둔 서브트리의 BeginPlay 를 실행
+    void BeginPlaySpawned(GameObject& root);
     static uint64_t NewId();
 
 private:
+    friend class GameObject; // RemoveComponent 의 지연 제거 예약
     std::vector<std::unique_ptr<GameObject>>& SiblingsOf(GameObject* parent);
     std::unique_ptr<GameObject> Detach(GameObject* obj);
     void BeginPlayObject(GameObject& obj);
+    bool SetParentNow(GameObject* obj, GameObject* parent, int index, bool keepWorldTransform);
+    void ApplyPendingReparents();
+    // 프레임 끝 정리: 지연된 컴포넌트 제거 + 오브젝트 제거를 대기열이 빌 때까지 반복 (재진입하지 않음)
     void FlushDestroyed();
+    void RemovePendingComponents();
+    void DestroyPendingObjects();
 
     std::vector<std::unique_ptr<GameObject>> m_roots;
     bool   m_playing = false;
     bool   m_ticking = false;
+    bool   m_flushing = false;          // FlushDestroyed 중: Destroy·RemoveComponent 는 대기열에만 넣는다
+    bool   m_componentRemovals = false; // 제거 예약된 컴포넌트가 있음
     double m_time = 0.0;
     std::vector<GameObject*> m_pendingDestroy;
+    struct PendingReparent {
+        GameObject* obj;
+        GameObject* parent;
+        int         index;
+        bool        keepWorldTransform;
+    };
+    std::vector<PendingReparent> m_pendingReparent; // Tick·정리 중 SetParent 는 순회 뒤에 적용
     EffectSystem m_effects;
     UISystem     m_ui;
 };

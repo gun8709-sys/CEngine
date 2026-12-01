@@ -5,7 +5,10 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <exception>
 #include <random>
 #include <unordered_map>
 
@@ -103,7 +106,7 @@ void Asset::WriteData(std::string& jsonData, std::vector<uint8_t>&) const
 bool Asset::ReadData(const std::string& jsonData, const uint8_t*, size_t)
 {
     json j = json::parse(jsonData, nullptr, false);
-    if (j.is_discarded()) return false;
+    if (j.is_discarded() || !j.is_object()) return false;
     detail::ReadProperties(*this, j);
     return true;
 }
@@ -116,9 +119,9 @@ json TransformToJson(const Transform& t)
 Transform TransformFromJson(const json& j)
 {
     Transform t;
-    if (j.contains("t")) detail::JsonToFloats(j["t"], t.t.Data(), 3);
-    if (j.contains("r")) detail::JsonToFloats(j["r"], &t.r.x, 4);
-    if (j.contains("s")) detail::JsonToFloats(j["s"], t.s.Data(), 3);
+    if (j.contains("t")) detail::JsonToVec(j["t"], t.t);
+    if (j.contains("r")) detail::JsonToVec(j["r"], t.r);
+    if (j.contains("s")) detail::JsonToVec(j["s"], t.s);
     return t;
 }
 template <class T> void AppendBlob(std::vector<uint8_t>& blob, const std::vector<T>& v)
@@ -129,13 +132,16 @@ template <class T> void AppendBlob(std::vector<uint8_t>& blob, const std::vector
 }
 template <class T> bool ReadBlob(const uint8_t*& p, const uint8_t* end, std::vector<T>& v, size_t count)
 {
+    // count * sizeof(T) 가 넘쳐 크기 검사를 통과하지 않도록 나눗셈으로 비교
+    if (count > static_cast<size_t>(end - p) / sizeof(T)) return false;
     const size_t bytes = count * sizeof(T);
-    if (static_cast<size_t>(end - p) < bytes) return false;
     v.resize(count);
     if (bytes) std::memcpy(v.data(), p, bytes);
     p += bytes;
     return true;
 }
+// 인덱스 범위 [start, start+count) 가 n 개 안에 들어가는가 (32비트 덧셈 넘침 방지)
+bool RangeInside(uint32_t start, uint32_t count, size_t n) { return static_cast<uint64_t>(start) + count <= n; }
 } // namespace
 
 // ─── 메시 ───────────────────────────────────────────────────────────────────
@@ -169,39 +175,73 @@ void MeshAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) con
 bool MeshAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize)
 {
     json j = json::parse(jsonData, nullptr, false);
-    if (j.is_discarded()) return false;
-    skeleton.guid = j.value("skeleton", std::string());
-    detail::JsonToFloats(j["boundsMin"], boundsMin.Data(), 3);
-    detail::JsonToFloats(j["boundsMax"], boundsMax.Data(), 3);
+    if (j.is_discarded() || !j.is_object()) return false;
+    skeleton.guid = detail::JsonValue(j, "skeleton", "");
+    detail::JsonToVec(detail::JsonMember(j, "boundsMin"), boundsMin);
+    detail::JsonToVec(detail::JsonMember(j, "boundsMax"), boundsMax);
     submeshes.clear();
-    for (const json& s : j["submeshes"]) {
+    for (const json& s : detail::JsonArray(j, "submeshes")) {
+        if (!s.is_object()) return false;
         SubMesh sm;
-        sm.name = s.value("name", std::string());
-        sm.indexStart = s.value("start", 0u);
-        sm.indexCount = s.value("count", 0u);
-        sm.material = s.value("material", std::string());
-        detail::JsonToFloats(s["color"], sm.color.Data(), 4);
+        sm.name = detail::JsonValue(s, "name", "");
+        sm.indexStart = detail::JsonValue(s, "start", 0u);
+        sm.indexCount = detail::JsonValue(s, "count", 0u);
+        sm.material = detail::JsonValue(s, "material", "");
+        detail::JsonToVec(detail::JsonMember(s, "color"), sm.color);
         submeshes.push_back(sm);
     }
     lods.clear();
-    if (j.contains("lods"))
-        for (const json& lj : j["lods"]) {
-            Lod l;
-            l.screenSize = lj.value("screen", 0.0f);
-            size_t si = 0;
-            for (const json& r : lj["ranges"]) {
-                SubMesh s = si < submeshes.size() ? submeshes[si] : SubMesh{};
-                s.indexStart = r[0].get<uint32_t>();
-                s.indexCount = r[1].get<uint32_t>();
-                l.submeshes.push_back(s);
-                ++si;
-            }
-            lods.push_back(std::move(l));
+    for (const json& lj : detail::JsonArray(j, "lods")) {
+        if (!lj.is_object()) return false;
+        Lod l;
+        l.screenSize = detail::JsonValue(lj, "screen", 0.0f);
+        size_t si = 0;
+        for (const json& r : detail::JsonArray(lj, "ranges")) {
+            if (!r.is_array() || r.size() < 2 || !r[0].is_number_unsigned() || !r[1].is_number_unsigned()) return false;
+            SubMesh s = si < submeshes.size() ? submeshes[si] : SubMesh{};
+            s.indexStart = r[0].get<uint32_t>();
+            s.indexCount = r[1].get<uint32_t>();
+            l.submeshes.push_back(s);
+            ++si;
         }
+        lods.push_back(std::move(l));
+    }
     const uint8_t* p = blob;
     const uint8_t* end = blob + blobSize;
-    return ReadBlob(p, end, vertices, j.value("vertexCount", size_t(0))) && ReadBlob(p, end, indices, j.value("indexCount", size_t(0))) &&
-           ReadBlob(p, end, inverseBind, j.value("inverseBindCount", size_t(0)));
+    if (!ReadBlob(p, end, vertices, detail::JsonValue(j, "vertexCount", size_t(0))) ||
+        !ReadBlob(p, end, indices, detail::JsonValue(j, "indexCount", size_t(0))) ||
+        !ReadBlob(p, end, inverseBind, detail::JsonValue(j, "inverseBindCount", size_t(0))))
+        return false;
+
+    // 범위 검증: 렌더러·스키닝이 그대로 인덱싱하므로 하나라도 벗어나면 애셋을 거부한다
+    for (const uint32_t idx : indices)
+        if (idx >= vertices.size()) {
+            CE_LOG_WARN("메시 '%s': 인덱스 %u 가 정점 수 %zu 를 넘음", name.c_str(), idx, vertices.size());
+            return false;
+        }
+    auto rangesOk = [&](const std::vector<SubMesh>& subs) {
+        for (const SubMesh& s : subs)
+            if (!RangeInside(s.indexStart, s.indexCount, indices.size())) return false;
+        return true;
+    };
+    if (!rangesOk(submeshes)) {
+        CE_LOG_WARN("메시 '%s': 서브메시 인덱스 범위가 인덱스 수 %zu 를 넘음", name.c_str(), indices.size());
+        return false;
+    }
+    for (const Lod& l : lods)
+        if (!rangesOk(l.submeshes)) {
+            CE_LOG_WARN("메시 '%s': LOD 인덱스 범위가 인덱스 수 %zu 를 넘음", name.c_str(), indices.size());
+            return false;
+        }
+    if (!inverseBind.empty())
+        for (const SkinnedVertex& v : vertices)
+            for (int k = 0; k < 4; ++k)
+                if (v.weights[k] > 0.0f && v.bones[k] >= inverseBind.size()) {
+                    CE_LOG_WARN("메시 '%s': 정점 뼈 인덱스 %u 가 역바인드 행렬 수 %zu 를 넘음", name.c_str(), static_cast<unsigned>(v.bones[k]),
+                                inverseBind.size());
+                    return false;
+                }
+    return true;
 }
 
 // ─── 스켈레톤 ───────────────────────────────────────────────────────────────
@@ -243,14 +283,24 @@ void SkeletonAsset::WriteData(std::string& jsonData, std::vector<uint8_t>&) cons
 bool SkeletonAsset::ReadData(const std::string& jsonData, const uint8_t*, size_t)
 {
     json j = json::parse(jsonData, nullptr, false);
-    if (j.is_discarded()) return false;
+    if (j.is_discarded() || !j.is_object()) return false;
     bones.clear();
-    for (const json& bj : j["bones"]) {
+    for (const json& bj : detail::JsonArray(j, "bones")) {
+        if (!bj.is_object()) return false;
         Bone b;
-        b.name = bj.value("name", std::string());
-        b.parent = bj.value("parent", -1);
+        b.name = detail::JsonValue(bj, "name", "");
+        b.parent = detail::JsonValue(bj, "parent", -1);
         b.bindLocal = TransformFromJson(bj);
         bones.push_back(b);
+    }
+    // 부모 인덱스 검증 (LocalToModel·뼈 보조선이 그대로 인덱싱한다). LocalToModel 은 부모가 먼저 계산돼 있다고
+    // 가정하므로 부모는 자식보다 앞 인덱스여야 한다 — 앞쪽 참조·순환을 함께 막는다 (임포터는 깊이 순으로 저장)
+    for (size_t i = 0; i < bones.size(); ++i) {
+        const int p = bones[i].parent;
+        if (p < -1 || p >= static_cast<int>(i)) {
+            CE_LOG_WARN("스켈레톤 '%s': 뼈 %zu 의 부모 인덱스 %d 가 잘못됨", name.c_str(), i, p);
+            return false;
+        }
     }
     return true;
 }
@@ -272,12 +322,13 @@ void AnimClipAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob)
 bool AnimClipAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize)
 {
     json j = json::parse(jsonData, nullptr, false);
-    if (j.is_discarded()) return false;
-    skeleton.guid = j.value("skeleton", std::string());
-    duration = j.value("duration", 0.0f);
-    frameRate = j.value("frameRate", 30.0f);
-    frameCount = j.value("frameCount", 0u);
-    trackBones = j.value("tracks", std::vector<std::string>());
+    if (j.is_discarded() || !j.is_object()) return false;
+    skeleton.guid = detail::JsonValue(j, "skeleton", "");
+    duration = detail::JsonValue(j, "duration", 0.0f);
+    frameRate = detail::JsonValue(j, "frameRate", 30.0f);
+    if (!(frameRate > 0.0f) || !std::isfinite(frameRate)) frameRate = 30.0f; // Sample 의 프레임 인덱스 계산 보호
+    frameCount = detail::JsonValue(j, "frameCount", 0u);
+    trackBones = detail::JsonValue(j, "tracks", std::vector<std::string>());
     const uint8_t* p = blob;
     return ReadBlob(p, blob + blobSize, keys, trackBones.size() * frameCount);
 }
@@ -315,7 +366,16 @@ constexpr char kMagic[8] = { 'C', 'E', 'A', 'S', 'S', 'E', 'T', '1' };
 std::string g_contentDir;
 std::vector<AssetManager::Entry> g_entries;
 std::unordered_map<std::string, std::shared_ptr<Asset>> g_cache;
+// 읽기에 실패한 애셋 (GUID → 실패 당시 파일 수정 시각). 매 프레임 디스크를 다시 읽고 오류를 찍지 않도록
+// Rescan·Unload·ClearCache·저장 때 또는 파일이 바뀌면 다시 시도한다
+std::unordered_map<std::string, SDL_Time> g_failed;
 bool (*g_soundDecoder)(SoundAsset&) = nullptr;
+
+SDL_Time FileModifyTime(const std::string& path)
+{
+    SDL_PathInfo info{};
+    return SDL_GetPathInfo(path.c_str(), &info) ? info.modify_time : 0;
+}
 
 std::string Normalize(std::string p)
 {
@@ -400,12 +460,12 @@ void ScanDir(const std::string& dir, const std::string& rel)
             continue;
         }
         AssetManager::Entry e;
-        e.guid = h.value("guid", std::string());
+        e.guid = detail::JsonValue(h, "guid", "");
         e.path = full;
         e.name = f.substr(0, dot);
         e.relDir = rel;
         e.type = t;
-        if (h.contains("data") && h["data"].is_object()) e.skeleton = h["data"].value("skeleton", std::string());
+        e.skeleton = detail::JsonValue(detail::JsonMember(h, "data"), "skeleton", "");
         if (e.guid.empty()) continue;
         g_entries.push_back(std::move(e));
     }
@@ -425,6 +485,7 @@ void AssetManager::Initialize(const std::string& contentDir)
 void AssetManager::Rescan()
 {
     g_entries.clear();
+    g_failed.clear();
     if (!g_contentDir.empty()) ScanDir(g_contentDir, "");
     std::sort(g_entries.begin(), g_entries.end(), [](const Entry& a, const Entry& b) {
         return a.relDir != b.relDir ? a.relDir < b.relDir : (a.type != b.type ? a.type < b.type : a.name < b.name);
@@ -467,25 +528,36 @@ std::shared_ptr<Asset> AssetManager::Load(const std::string& guid)
     if (auto it = g_cache.find(guid); it != g_cache.end()) return it->second;
     const Entry* e = Find(guid);
     if (!e) return nullptr;
+    // 이전에 실패한 애셋은 파일이 바뀌지 않았으면 다시 읽지 않는다
+    const SDL_Time mtime = FileModifyTime(e->path);
+    if (auto it = g_failed.find(guid); it != g_failed.end()) {
+        if (it->second == mtime) return nullptr;
+        g_failed.erase(it);
+    }
+    auto fail = [&](const char* what) -> std::shared_ptr<Asset> {
+        CE_LOG_ERROR("%s: %s", what, e->path.c_str());
+        g_failed[guid] = mtime;
+        return nullptr;
+    };
     json header;
     std::vector<uint8_t> blob;
-    if (!ReadAssetFile(e->path, header, blob)) {
-        CE_LOG_ERROR("애셋 읽기 실패: %s", e->path.c_str());
-        return nullptr;
-    }
-    const TypeInfo* type = TypeRegistry::Find(header.value("class", std::string()));
-    if (!type || !type->factory || !type->IsA(Asset::StaticType())) {
-        CE_LOG_ERROR("애셋 클래스를 알 수 없음: %s", e->path.c_str());
-        return nullptr;
-    }
+    if (!ReadAssetFile(e->path, header, blob)) return fail("애셋 읽기 실패");
+    const TypeInfo* type = TypeRegistry::Find(detail::JsonValue(header, "class", ""));
+    if (!type || !type->factory || !type->IsA(Asset::StaticType())) return fail("애셋 클래스를 알 수 없음");
     std::shared_ptr<Asset> a(static_cast<Asset*>(type->factory()));
+    // 확장자(목록의 type)와 헤더 class 가 다르면 거부: 호출부가 목록 type 을 믿고 캐스팅하므로 타입 혼동이 된다
+    if (e->type != AssetType::Unknown && a->Type() != e->type) return fail("애셋 확장자와 클래스가 다름");
     a->guid = guid;
     a->name = e->name;
     a->path = e->path;
-    const std::string data = header.contains("data") ? header["data"].dump() : "{}";
-    if (!a->ReadData(data, blob.data(), blob.size())) {
-        CE_LOG_ERROR("애셋 데이터 해석 실패: %s", e->path.c_str());
-        return nullptr;
+    // 손상된 파일의 형식 오류(예외)로 에디터·게임이 죽지 않게 한다
+    try {
+        const json& dataJson = detail::JsonMember(header, "data");
+        const std::string data = dataJson.is_null() ? "{}" : dataJson.dump();
+        if (!a->ReadData(data, blob.data(), blob.size())) return fail("애셋 데이터 해석 실패");
+    } catch (const std::exception& ex) {
+        CE_LOG_ERROR("애셋 데이터 예외 (%s)", ex.what());
+        return fail("애셋 데이터 해석 실패");
     }
     if (auto* s = a->Cast<SoundAsset>(); s && g_soundDecoder) g_soundDecoder(*s);
     g_cache[guid] = a;
@@ -507,21 +579,16 @@ bool AssetManager::Save(Asset& a)
     if (blob.empty()) {
         ok = detail::WriteTextFile(a.path, header.dump(2));
     } else {
+        // 바이너리 컨테이너: 매직 + JSON 길이 + JSON + 블롭. 임시 파일에 다 쓴 뒤 교체 (쓰다 실패해도 기존 파일 보존)
         const std::string h = header.dump();
-        detail::EnsureWritable(a.path);
-        SDL_IOStream* io = SDL_IOFromFile(a.path.c_str(), "wb");
-        ok = io != nullptr;
-        if (io) {
-            const uint32_t len = static_cast<uint32_t>(h.size());
-            ok = SDL_WriteIO(io, kMagic, 8) == 8 && SDL_WriteIO(io, &len, 4) == 4 && SDL_WriteIO(io, h.data(), h.size()) == h.size() &&
-                 SDL_WriteIO(io, blob.data(), blob.size()) == blob.size();
-            SDL_CloseIO(io);
-        }
+        const uint32_t len = static_cast<uint32_t>(h.size());
+        ok = detail::WriteFileAtomic(a.path, { { kMagic, 8 }, { &len, 4 }, { h.data(), h.size() }, { blob.data(), blob.size() } });
     }
     if (!ok) {
         CE_LOG_ERROR("애셋 저장 실패: %s", a.path.c_str());
         return false;
     }
+    g_failed.erase(a.guid);
     if (!FindByPath(a.path) || !Find(a.guid)) Rescan();
     return true;
 }
@@ -541,14 +608,23 @@ bool AssetManager::CreateImpl(Asset& a, const std::string& relDir, const std::st
     return true;
 }
 
-void AssetManager::Unload(const std::string& guid) { g_cache.erase(guid); }
-void AssetManager::ClearCache() { g_cache.clear(); }
+void AssetManager::Unload(const std::string& guid)
+{
+    g_failed.erase(guid); // guid 가 캐시된 애셋의 멤버일 수 있으니 캐시 제거보다 먼저
+    g_cache.erase(guid);
+}
+void AssetManager::ClearCache()
+{
+    g_cache.clear();
+    g_failed.clear();
+}
 
 bool AssetManager::Delete(const std::string& guid)
 {
     const Entry* e = Find(guid);
     if (!e) return false;
     const std::string path = e->path;
+    g_failed.erase(guid);
     g_cache.erase(guid);
     const bool ok = SDL_RemovePath(path.c_str());
     Rescan();
@@ -616,10 +692,11 @@ void TextureAsset::WriteData(std::string& jsonData, std::vector<uint8_t>& blob) 
 bool TextureAsset::ReadData(const std::string& jsonData, const uint8_t* blob, size_t blobSize)
 {
     json j = json::parse(jsonData, nullptr, false);
-    if (j.is_discarded()) return false;
+    if (j.is_discarded() || !j.is_object()) return false;
     detail::ReadProperties(*this, j);
-    width = j.value("width", 0u);
-    height = j.value("height", 0u);
+    width = detail::JsonValue(j, "width", 0u);
+    height = detail::JsonValue(j, "height", 0u);
+    if (width && height > SIZE_MAX / 4 / width) return false; // 크기 곱 넘침
     const size_t need = static_cast<size_t>(width) * height * 4;
     if (blobSize < need) return false;
     pixels.assign(blob, blob + need);
@@ -649,17 +726,26 @@ bool AssetManager::LoadManifest(const std::string& path)
     std::string text;
     if (!detail::ReadTextFile(path, text)) return false;
     json j = json::parse(text, nullptr, false);
-    if (j.is_discarded() || j.value("format", std::string()) != "CustomEngine.Manifest") return false;
+    if (j.is_discarded() || detail::JsonValue(j, "format", "") != "CustomEngine.Manifest") return false;
     g_entries.clear();
-    for (const json& a : j["assets"]) {
-        Entry e;
-        e.guid = a.value("guid", std::string());
-        e.path = g_contentDir + "/" + a.value("path", std::string());
-        e.name = a.value("name", std::string());
-        e.relDir = a.value("dir", std::string());
-        e.type = static_cast<AssetType>(a.value("type", 0));
-        e.skeleton = a.value("skeleton", std::string());
-        g_entries.push_back(std::move(e));
+    g_failed.clear();
+    try {
+        for (const json& a : detail::JsonArray(j, "assets")) {
+            if (!a.is_object()) continue;
+            Entry e;
+            e.guid = detail::JsonValue(a, "guid", "");
+            e.path = g_contentDir + "/" + detail::JsonValue(a, "path", "");
+            e.name = detail::JsonValue(a, "name", "");
+            e.relDir = detail::JsonValue(a, "dir", "");
+            e.type = static_cast<AssetType>(detail::JsonValue(a, "type", 0));
+            e.skeleton = detail::JsonValue(a, "skeleton", "");
+            if (e.guid.empty()) continue;
+            g_entries.push_back(std::move(e));
+        }
+    } catch (const nlohmann::json::exception& ex) {
+        CE_LOG_ERROR("애셋 매니페스트 형식 오류 %s: %s", path.c_str(), ex.what());
+        g_entries.clear();
+        return false;
     }
     CE_LOG_INFO("애셋 매니페스트: %zu개", g_entries.size());
     return true;

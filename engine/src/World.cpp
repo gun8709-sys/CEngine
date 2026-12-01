@@ -29,7 +29,7 @@ GameObject* World::CreateGameObject(const std::string& objName, GameObject* pare
     return CreateWithId(0, objName, parent);
 }
 
-GameObject* World::CreateWithId(uint64_t id, const std::string& objName, GameObject* parent)
+GameObject* World::CreateWithId(uint64_t id, const std::string& objName, GameObject* parent, bool beginPlay)
 {
     auto obj = std::make_unique<GameObject>();
     obj->m_id = id ? id : NewId();
@@ -38,8 +38,13 @@ GameObject* World::CreateWithId(uint64_t id, const std::string& objName, GameObj
     obj->m_parent = parent;
     GameObject* raw = obj.get();
     SiblingsOf(parent).push_back(std::move(obj));
-    if (m_playing) BeginPlayObject(*raw); // 플레이 중 생성(스폰)
+    if (m_playing && beginPlay) BeginPlayObject(*raw); // 플레이 중 생성(스폰)
     return raw;
+}
+
+void World::BeginPlaySpawned(GameObject& root)
+{
+    if (m_playing && root.m_world == this) BeginPlayObject(root);
 }
 
 std::vector<std::unique_ptr<GameObject>>& World::SiblingsOf(GameObject* parent)
@@ -67,8 +72,20 @@ std::unique_ptr<GameObject> World::Detach(GameObject* obj)
 
 bool World::SetParent(GameObject* obj, GameObject* parent, int index, bool keepWorldTransform)
 {
-    if (!obj || obj == parent) return false;
+    if (!obj || obj == parent || obj->m_world != this) return false;
     if (parent && parent->IsDescendantOf(obj)) return false;
+    // Tick·정리 순회 중에 형제 벡터를 바꾸면 다음 형제를 건너뛰거나 같은 오브젝트를 두 번 돌므로 순회 뒤로 미룬다
+    if (m_ticking || m_flushing) {
+        m_pendingReparent.push_back({ obj, parent, index, keepWorldTransform });
+        return true;
+    }
+    return SetParentNow(obj, parent, index, keepWorldTransform);
+}
+
+bool World::SetParentNow(GameObject* obj, GameObject* parent, int index, bool keepWorldTransform)
+{
+    if (!obj || obj == parent) return false;
+    if (parent && parent->IsDescendantOf(obj)) return false; // 미룬 사이 관계가 바뀌었을 수 있어 다시 검사
     const Mat4 world = obj->WorldMatrix();
     // 같은 부모 안에서 뒤로 옮길 때는 자기 자리가 빠지므로 인덱스 보정
     if (obj->m_parent == parent && index >= 0 && SiblingIndex(obj) < index) --index;
@@ -83,10 +100,11 @@ bool World::SetParent(GameObject* obj, GameObject* parent, int index, bool keepW
 }
 
 namespace {
+// 순회 중 EndPlay 가 컴포넌트·자식을 추가해도 안전하도록 인덱스로 돈다
 void EndPlayRecursive(GameObject& obj)
 {
-    for (const auto& c : obj.Components()) c->EndPlay();
-    for (const auto& ch : obj.Children()) EndPlayRecursive(*ch);
+    for (size_t i = 0; i < obj.Components().size(); ++i) obj.Components()[i]->EndPlay();
+    for (size_t i = 0; i < obj.Children().size(); ++i) EndPlayRecursive(*obj.Children()[i]);
 }
 } // namespace
 
@@ -97,7 +115,7 @@ void World::Destroy(GameObject* obj)
         if (obj->m_pendingDestroy) return;
         obj->m_pendingDestroy = true;
         m_pendingDestroy.push_back(obj);
-        if (!m_ticking) FlushDestroyed();
+        if (!m_ticking) FlushDestroyed(); // 정리 중(m_flushing)이면 FlushDestroyed 가 바로 돌아오고 바깥 반복이 처리
         return;
     }
     Detach(obj); // unique_ptr 소멸로 자식까지 제거
@@ -105,15 +123,67 @@ void World::Destroy(GameObject* obj)
 
 void World::FlushDestroyed()
 {
-    // 부모가 먼저 지워지면 자식 포인터는 무효가 되므로, 조상이 대기열에 없는 것만 처리
+    // 재진입 금지: EndPlay 안의 Destroy·RemoveComponent 는 대기열에만 넣고, 대기열이 빌 때까지 여기서 반복한다
+    if (m_flushing) return;
+    m_flushing = true;
+    while (m_componentRemovals || !m_pendingDestroy.empty() || !m_pendingReparent.empty()) {
+        ApplyPendingReparents();
+        RemovePendingComponents();
+        DestroyPendingObjects();
+    }
+    m_flushing = false;
+}
+
+void World::ApplyPendingReparents()
+{
+    std::vector<PendingReparent> list;
+    list.swap(m_pendingReparent);
+    for (const PendingReparent& r : list) {
+        if (r.obj->m_pendingDestroy || (r.parent && r.parent->m_pendingDestroy)) continue; // 곧 사라질 대상
+        SetParentNow(r.obj, r.parent, r.index, r.keepWorldTransform);
+    }
+}
+
+void World::RemovePendingComponents()
+{
+    if (!m_componentRemovals) return;
+    m_componentRemovals = false;
+    ForEach([&](GameObject& o) {
+        if (!o.m_hasPendingRemovals) return true;
+        o.m_hasPendingRemovals = false;
+        for (size_t i = 0; i < o.m_components.size();) {
+            if (!o.m_components[i]->m_pendingRemove) {
+                ++i;
+                continue;
+            }
+            std::unique_ptr<Component> c = std::move(o.m_components[i]);
+            o.m_components.erase(o.m_components.begin() + static_cast<std::ptrdiff_t>(i));
+            if (m_playing && o.m_begunPlay) c->EndPlay(); // 여기서의 Destroy 는 대기열로 (오브젝트는 아직 살아 있음)
+        }
+        return true;
+    });
+}
+
+void World::DestroyPendingObjects()
+{
+    if (m_pendingDestroy.empty()) return;
     std::vector<GameObject*> list;
     list.swap(m_pendingDestroy);
+    // 아직 아무것도 지우지 않았으니 모두 살아 있다: 조상이 대기열에 있는 것은 조상과 함께 지워지므로 미리 뺀다
+    std::vector<GameObject*> roots;
     for (GameObject* obj : list) {
         bool ancestorQueued = false;
         for (GameObject* other : list)
             if (other != obj && obj->IsDescendantOf(other)) ancestorQueued = true;
-        if (ancestorQueued) continue;
-        if (obj->m_begunPlay) EndPlayRecursive(*obj);
+        if (!ancestorQueued) roots.push_back(obj);
+    }
+    for (GameObject* obj : roots) {
+        if (m_playing && obj->m_begunPlay) EndPlayRecursive(*obj);
+        // EndPlay 중 새로 예약된 것 중 이 오브젝트(또는 자손)는 함께 지워지므로 대기열에서 뺀다 (지운 뒤 접근 방지)
+        std::erase_if(m_pendingDestroy, [&](GameObject* p) { return p == obj || p->IsDescendantOf(obj); });
+        // EndPlay 중 예약된 SetParent 도 지워질 오브젝트를 가리키면 뺀다 (해제 뒤 ApplyPendingReparents 접근 방지)
+        const auto dying = [&](GameObject* p) { return p && (p == obj || p->IsDescendantOf(obj)); };
+        std::erase_if(m_pendingReparent, [&](const PendingReparent& r) { return dying(r.obj) || dying(r.parent); });
         Detach(obj);
     }
 }
@@ -121,7 +191,11 @@ void World::FlushDestroyed()
 void World::Clear()
 {
     m_pendingDestroy.clear();
+    m_pendingReparent.clear();
+    m_componentRemovals = false;
     m_roots.clear();
+    m_effects.Clear(); // 되돌리기(WorldFromString→Clear) 뒤 같은 ID 오브젝트를 따라가는 고아 인스턴스가 남지 않게
+    m_ui.Reset();      // 지운 오브젝트를 가리키던 UI 상태도 비운다
 }
 
 GameObject* World::Find(uint64_t id) const
@@ -170,7 +244,9 @@ void World::BeginPlayObject(GameObject& obj)
 {
     if (obj.m_begunPlay) return;
     obj.m_begunPlay = true;
-    for (size_t i = 0; i < obj.m_components.size(); ++i)
+    // BeginPlay 중 AddComponent 로 붙은 것은 AddComponent 가 이미 BeginPlay 하므로 시작 시점 개수만 돈다
+    const size_t n = obj.m_components.size();
+    for (size_t i = 0; i < n; ++i)
         if (obj.m_components[i]->enabled) obj.m_components[i]->BeginPlay();
     for (size_t i = 0; i < obj.m_children.size(); ++i) BeginPlayObject(*obj.m_children[i]);
 }
@@ -181,7 +257,10 @@ void World::BeginPlay()
     m_playing = true;
     m_time = 0.0;
     m_ui.Reset();
+    m_ticking = true; // BeginPlay 안의 Destroy·RemoveComponent 는 순회가 끝난 뒤 정리
     for (size_t i = 0; i < m_roots.size(); ++i) BeginPlayObject(*m_roots[i]);
+    m_ticking = false;
+    FlushDestroyed();
     CE_LOG_INFO("[%s] BeginPlay (오브젝트 %zu개)", name.c_str(), ObjectCount());
 }
 
@@ -195,12 +274,12 @@ void World::Tick(float dt)
         if (!o.active || o.m_pendingDestroy) return false; // 비활성 오브젝트는 하위까지 쉰다
         for (size_t i = 0; i < o.m_components.size(); ++i) {
             Component* c = o.m_components[i].get();
-            if (c->enabled) c->Tick(dt);
+            if (c->enabled && !c->m_pendingRemove) c->Tick(dt); // 제거 예약된 것은 건너뜀
         }
         return true;
     });
     m_ticking = false;
-    FlushDestroyed();
+    FlushDestroyed(); // 예약된 컴포넌트 제거 + 오브젝트 제거
     m_effects.Update(*this, dt);
 }
 
@@ -219,8 +298,12 @@ void World::TickEditor(float dt)
 void World::EndPlay()
 {
     if (!m_playing) return;
-    for (const auto& r : m_roots) EndPlayRecursive(*r);
+    // 순회 중 EndPlay 안의 Destroy·RemoveComponent 가 m_roots 를 바꾸지 않도록 대기열에만 넣게 한다
+    m_flushing = true;
+    for (size_t i = 0; i < m_roots.size(); ++i) EndPlayRecursive(*m_roots[i]);
+    m_flushing = false;
     m_playing = false;
+    FlushDestroyed(); // 예약분 정리 (플레이가 끝났으니 EndPlay 를 다시 부르지 않고 제거만)
     m_effects.Clear();
     m_ui.Reset();
     Audio::StopOwner(this); // 이 월드가 낸 소리만 끈다

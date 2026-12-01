@@ -56,6 +56,8 @@ public:
     World&       ActiveWorld() { return m_playWorld ? *m_playWorld : *m_editorWorld; }
     bool         IsPlayingInEditor() const { return m_playWorld != nullptr; }
     bool         IsPaused() const { return m_paused; }
+    // 에디터 월드가 통째로 바뀔 때(새 씬·씬 열기)마다 1씩 증가 — 월드 포인터를 들고 있는 쪽(앙상블 미리보기 등)이 무효화를 알아챈다
+    uint64_t     WorldGeneration() const { return m_worldGeneration; }
 
     // ─── 선택 (ID 로 기억 → PIE 복제 월드에서도 같은 오브젝트가 선택된다) ───
     GameObject*  Selected();
@@ -75,6 +77,8 @@ public:
     // 속성 위젯 하나를 드래그하는 동안 스냅샷을 한 번만 찍기 위한 활성 위젯 ID
     unsigned int ActiveEditId() const { return m_activeEditId; }
     void         SetActiveEditId(unsigned int id) { m_activeEditId = id; }
+    // Undo/Redo 할 때마다 증가 (진행 중인 기즈모 끌기 등이 새 실행 취소 단위를 시작하도록)
+    uint64_t     HistoryGeneration() const { return m_historyGen; }
 
     // ─── 씬 파일 ───
     const std::string& ScenePath() const { return m_scenePath; }
@@ -85,10 +89,11 @@ public:
     std::string DefaultSceneDir() const;
 
     // 파일 대화상자(SDL, 다른 스레드에서 콜백)의 결과를 다음 프레임에 처리
-    enum class DialogAction { None, Open, SaveAs };
+    enum class DialogAction { None, Open, SaveAs, Cancelled };
     void ShowOpenDialog(SDL_Window* parent);
     void ShowSaveAsDialog(SDL_Window* parent);
-    void PollDialogResult();
+    struct DialogOutcome { DialogAction action = DialogAction::None; bool ok = false; };
+    DialogOutcome PollDialogResult(); // 이번 프레임에 끝난 대화상자 결과 (취소는 Cancelled)
 
     // ─── 플레이 ───
     PlaySettings play;
@@ -112,7 +117,7 @@ public:
     // ─── 편집 동작 ───
     GameObject* CreateObject(CreateKind kind, GameObject* parent);
     void DeleteSelected();
-    void DuplicateSelected();
+    bool DuplicateSelected(); // 실패하면 false (실행 취소 항목도 남기지 않음)
     void CopySelected();
     void Paste();
     bool HasClipboard() const { return !m_clipboard.empty(); }
@@ -165,6 +170,7 @@ private:
 
     std::unique_ptr<World> m_editorWorld;
     std::unique_ptr<World> m_playWorld;
+    uint64_t               m_worldGeneration = 0;
     bool                   m_paused = false;
     bool                   m_stepOnce = false;
     uint64_t               m_selectedId = 0;
@@ -175,6 +181,7 @@ private:
     std::vector<Snapshot>  m_redo;
     bool                   m_dirty = false;
     unsigned int           m_activeEditId = 0;
+    uint64_t               m_historyGen = 0;
 
     std::string            m_scenePath;
     std::string            m_clipboard;

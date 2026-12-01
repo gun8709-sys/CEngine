@@ -80,6 +80,7 @@ private:
                                             bool depthBias = false, bool hasDepthTarget = true, uint32_t vsStorageBuffers = 0);
     void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
     GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
+    void PruneExpiredCaches();
     void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
     bool EnsureHdrTarget(uint32_t width, uint32_t height);
     void RenderBloom(SDL_GPUCommandBuffer* cmd, float threshold);
@@ -107,9 +108,7 @@ private:
     SDL_GPUTextureFormat     m_shadowFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
 
     // 파이프라인
-    SDL_GPUGraphicsPipeline* m_meshPipeline = nullptr;     // 기본 도형 PBR (HDR)
     SDL_GPUGraphicsPipeline* m_skinnedPipeline = nullptr;  // FBX 모델 PBR (HDR)
-    SDL_GPUGraphicsPipeline* m_shadowMesh = nullptr;       // 그림자 깊이
     SDL_GPUGraphicsPipeline* m_shadowSkinned = nullptr;
     SDL_GPUGraphicsPipeline* m_skyPipeline = nullptr;      // 하늘 (HDR)
     SDL_GPUGraphicsPipeline* m_tonemapPipeline = nullptr;  // HDR → 출력
@@ -124,6 +123,9 @@ private:
     SDL_GPUBuffer*           m_instanceBuffer = nullptr; // 인스턴스 데이터 (정점 스토리지 버퍼)
     SDL_GPUTransferBuffer*   m_instanceTransfer = nullptr;
     uint32_t                 m_instanceCapacity = 0;
+    SDL_GPUBuffer*           m_boneBuffer = nullptr;     // 스키닝 뼈 행렬 (정점 스토리지 버퍼, 0번 = 단위 행렬)
+    SDL_GPUTransferBuffer*   m_boneTransfer = nullptr;
+    uint32_t                 m_boneCapacity = 0;
 
     // 정적 버퍼
     SDL_GPUBuffer*           m_meshBuffer = nullptr;
@@ -165,6 +167,7 @@ private:
     RenderStats              m_stats;
     size_t                   m_lastPrimCount = 0;
     UIResources*             m_ui = nullptr;
+    uint32_t                 m_pruneCounter = 0;   // 해제된 애셋 캐시 정리 주기
 };
 
 } // namespace ce

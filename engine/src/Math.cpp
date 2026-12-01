@@ -113,6 +113,14 @@ void Mat4::Decompose(Vec3& t, Vec3& eulerDeg, Vec3& s) const
     if (s.y != 0.0f) ay *= 1.0f / s.y;
     if (s.z != 0.0f) az *= 1.0f / s.z;
     // ax = (cy*cz, cy*sz, -sy), ay.z = sx*cy, az.z = cx*cy
+    if (std::fabs(ax.z) > 0.99999f) {
+        // 짐벌 락 (Y = ±90°, cy ≈ 0): 위 식의 atan2 가 (≈0, ≈0) 이 되어 불안정하다.
+        // 이때 X·Z 회전은 같은 축이 되므로 Z = 0 으로 두고 X 에 몰아준다: ay.y = cx, az.y = -sx
+        eulerDeg.y = ax.z < 0.0f ? 90.0f : -90.0f;
+        eulerDeg.x = std::atan2(-az.y, ay.y) * kRadToDeg;
+        eulerDeg.z = 0.0f;
+        return;
+    }
     eulerDeg.x = std::atan2(ay.z, az.z) * kRadToDeg;
     eulerDeg.y = std::atan2(-ax.z, std::sqrt(ay.z * ay.z + az.z * az.z)) * kRadToDeg;
     eulerDeg.z = std::atan2(ax.y, ax.x) * kRadToDeg;

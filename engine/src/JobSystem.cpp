@@ -140,7 +140,21 @@ void ParallelFor(uint32_t count, uint32_t grain, const std::function<void(uint32
     }
     p.wakeCv.notify_all();
     t_inJob = true;
-    p.Work(gen);
+    try {
+        p.Work(gen);
+    } catch (...) {
+        // 호출 스레드 조각이 예외: 남은 조각은 취소(완료로 계산)하고, 워커가 잡고 있는 조각이 끝난 뒤에 되던진다
+        // (fn·캡처가 스택에서 풀리기 전에 워커가 손을 떼야 한다)
+        {
+            std::lock_guard<std::mutex> lk(p.jobMutex);
+            const uint32_t skipped = p.chunks - p.nextChunk;
+            p.nextChunk = p.chunks;
+            p.doneChunks.fetch_add(skipped + 1, std::memory_order_release); // +1: 예외 난 조각
+        }
+        t_inJob = false;
+        while (p.doneChunks.load(std::memory_order_acquire) < chunks) std::this_thread::yield();
+        throw;
+    }
     t_inJob = false;
     while (p.doneChunks.load(std::memory_order_acquire) < chunks) std::this_thread::yield();
 }

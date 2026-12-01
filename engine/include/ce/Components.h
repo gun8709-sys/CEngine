@@ -110,7 +110,7 @@ private:
     float m_pitch = 0.0f; // 도
     float m_velY = 0.0f;
     bool  m_onGround = false;
-    GameObject* m_cameraObj = nullptr;
+    uint64_t m_cameraId = 0; // 시점 카메라 오브젝트 ID (포인터는 카메라가 Destroy 되면 무효 → 매 Tick 다시 찾는다)
     std::vector<const BoxCollider*> m_colliders; // 프레임마다 갱신
 };
 

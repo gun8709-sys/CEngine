@@ -127,6 +127,12 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     auto* app = static_cast<AppState*>(appstate);
     SDL_GPUDevice* device = app->gpu.Device();
 
+    // 최소화 중엔 스왑체인이 없어 바로 돌아오므로 그대로 두면 빈 루프가 CPU 를 다 쓴다
+    if (SDL_GetWindowFlags(app->window) & SDL_WINDOW_MINIMIZED) {
+        SDL_Delay(50);
+        return SDL_APP_CONTINUE;
+    }
+
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
     if (!cmd) return SDL_APP_FAILURE;
 
@@ -134,6 +140,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     Uint32 w = 0, h = 0;
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, app->window, &swapchain, &w, &h)) {
         CE_LOG_ERROR("스왑체인 획득 실패: %s", SDL_GetError());
+        SDL_CancelGPUCommandBuffer(cmd); // 받은 커맨드 버퍼는 제출하거나 취소해야 한다
         return SDL_APP_FAILURE;
     }
 

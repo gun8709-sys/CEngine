@@ -111,6 +111,7 @@ struct VideoRecorder::Impl
     std::atomic<uint64_t>   encoded{ 0 };
     std::atomic<uint64_t>   dropped{ 0 };
     std::atomic<bool>       failed{ false };
+    std::atomic<bool>       writerReady{ false }; // 인코더 준비 끝 (그 전엔 대기열을 넉넉히 받아 시작 직후 프레임을 버리지 않는다)
     double                  lastSeconds = 0;
 
     void Collect(bool wait);
@@ -168,6 +169,7 @@ bool VideoRecorder::Start(SDL_GPUDevice* device, const Options& options)
     m->encoded = 0;
     m->dropped = 0;
     m->failed = false;
+    m->writerReady = false;
     m->finishing = false;
     m->queue.clear();
     m->recording = true;
@@ -262,10 +264,13 @@ void VideoRecorder::Impl::Collect(bool wait)
         SDL_ReleaseGPUFence(device, oldest->fence);
         oldest->fence = nullptr;
 
+        // 인코더 준비(하드웨어 인코더 탐색, 수백 ms) 중에는 1초 분량까지 받아 둔다. 멈출 때(wait)는
+        // 남은 슬롯 몇 장뿐이므로 버리지 않는다 — 짧은 녹화의 마지막 프레임이 빠지지 않게
+        const size_t limit = writerReady ? kMaxQueued : std::max<size_t>(kMaxQueued, opts.fps);
         bool full;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            full = queue.size() >= kMaxQueued;
+            full = !wait && queue.size() >= limit;
         }
         if (full) {
             ++dropped;
@@ -328,7 +333,10 @@ void VideoRecorder::Impl::EncoderMain()
 
     auto create = [&](bool hardware) -> bool {
         IMFAttributes* attrs = nullptr;
-        MFCreateAttributes(&attrs, 2);
+        if (FAILED(MFCreateAttributes(&attrs, 2)) || !attrs) {
+            CE_LOG_WARN("녹화 인코더 속성 생성 실패");
+            return false;
+        }
         attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware ? TRUE : FALSE);
         attrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
         HRESULT hr = MFCreateSinkWriterFromURL(wpath.c_str(), nullptr, attrs, &writer);
@@ -372,6 +380,7 @@ void VideoRecorder::Impl::EncoderMain()
         return true;
     };
     if (!create(true) && !create(false)) failed = true;
+    writerReady = true;
 
     const DWORD nvSize = W * H * 3 / 2;
     const int64_t duration = 10'000'000 / fps;

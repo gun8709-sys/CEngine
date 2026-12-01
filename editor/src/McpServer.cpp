@@ -34,12 +34,17 @@ using SockLen = int;
 #include <unistd.h>
 #define closesocket close
 using SockLen = socklen_t;
+using SOCKET = int;
+#define INVALID_SOCKET (-1)
+#define SD_BOTH SHUT_RDWR
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cinttypes>
+#include <filesystem>
 #include <functional>
 #include <map>
 
@@ -50,6 +55,21 @@ using nlohmann::json;
 namespace {
 
 constexpr const char* kProtocolVersion = "2025-06-18";
+
+// 요청 JSON 파싱 (중첩 깊이 제한). 파싱은 반복식이지만 json 복사·dump 는 재귀라 깊은 입력이면 스택이 넘친다
+nlohmann::json ParseRequest(const std::string& body)
+{
+    constexpr int kMaxDepth = 64;
+    bool tooDeep = false;
+    nlohmann::json j = nlohmann::json::parse(
+        body,
+        [&](int depth, nlohmann::json::parse_event_t, nlohmann::json&) {
+            if (depth > kMaxDepth) tooDeep = true;
+            return !tooDeep;
+        },
+        false);
+    return tooDeep ? nlohmann::json(nlohmann::json::value_t::discarded) : j;
+}
 
 // ─── 작은 도우미 ─────────────────────────────────────────────────────────────
 
@@ -147,6 +167,84 @@ AssetType AssetTypeFromName(const std::string& s)
     return AssetTypeFromExtension(e.c_str());
 }
 
+// ─── 경로 검사 (MCP 는 외부 프로그램이 부르므로 프로젝트 밖으로 쓰지 못하게) ───
+
+std::filesystem::path ToFsPath(const std::string& utf8)
+{
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+
+std::string FromFsPath(const std::filesystem::path& p)
+{
+    const std::u8string s = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+
+bool HasDotDot(const std::filesystem::path& p)
+{
+    for (const auto& part : p)
+        if (part == "..") return true;
+    return false;
+}
+
+// full 이 root 폴더 안(또는 root 자신)인지 — 둘 다 weakly_canonical 로 정규화한 뒤 비교
+bool IsInside(const std::filesystem::path& full, const std::filesystem::path& root)
+{
+    std::error_code ec;
+    std::filesystem::path r = std::filesystem::weakly_canonical(root, ec);
+    if (ec || r.empty()) return false;
+    if (!r.has_filename() && r.has_relative_path()) r = r.parent_path(); // "C:/x/bin/" 처럼 끝 구분자가 있으면 떼어 비교
+    const std::filesystem::path rel = full.lexically_relative(r);
+    return !rel.empty() && !HasDotDot(rel) && !rel.is_absolute();
+}
+
+// 쓰기용 파일 경로 검사: '..' 금지, 상대 경로는 프로젝트 루트 기준, 결과는 프로젝트 폴더 또는 실행 파일 폴더 안이어야 한다
+// ext 가 있으면 확장자를 강제한다 (MCP 로 소스·DLL 을 이미지·영상 데이터로 덮어쓰지 못하게)
+std::string CheckWritePath(const std::string& path, const char* ext)
+{
+    if (path.empty()) Fail("path 가 비어 있습니다");
+    std::filesystem::path in = ToFsPath(path);
+    {
+        if (!in.has_extension()) in += ext; // 확장자를 빼먹으면 붙여 준다
+        std::string e = FromFsPath(in.extension());
+        for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (e != ext) Fail(std::string("확장자가 ") + ext + " 여야 합니다: " + path);
+    }
+    if (HasDotDot(in)) Fail("경로에 '..' 를 쓸 수 없습니다: " + path);
+    const std::filesystem::path projectRoot = ToFsPath(CE_SOURCE_DIR);
+    if (!in.is_absolute()) {
+        if (in.has_root_name() || in.has_root_directory()) Fail("드라이브 상대 경로는 쓸 수 없습니다: " + path);
+        in = projectRoot / in;
+    }
+    std::error_code ec;
+    const std::filesystem::path full = std::filesystem::weakly_canonical(in, ec);
+    if (ec) Fail("경로를 해석할 수 없습니다: " + path);
+    const char* base = SDL_GetBasePath();
+    if (!IsInside(full, projectRoot) && !(base && IsInside(full, ToFsPath(base))))
+        Fail("프로젝트 폴더 밖에는 쓸 수 없습니다: " + path);
+    return FromFsPath(full);
+}
+
+// 콘텐츠 폴더 기준 상대 폴더 검사 (asset_create folder)
+void CheckContentFolder(const std::string& folder)
+{
+    if (folder.empty()) return;
+    const std::filesystem::path in = ToFsPath(folder);
+    if (in.is_absolute() || in.has_root_name() || in.has_root_directory() || HasDotDot(in))
+        Fail("folder 는 콘텐츠 폴더 기준 상대 경로여야 합니다 ('..'·절대 경로 금지): " + folder);
+    std::error_code ec;
+    const std::filesystem::path content = ToFsPath(AssetManager::ContentDir());
+    const std::filesystem::path full = std::filesystem::weakly_canonical(content / in, ec);
+    if (ec || !IsInside(full, content)) Fail("콘텐츠 폴더 밖입니다: " + folder);
+}
+
+// 애셋 이름 검사: 경로 구분자·'.'/'..' 금지
+void CheckAssetName(const std::string& name)
+{
+    if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos)
+        Fail("잘못된 애셋 이름: " + name);
+}
+
 std::string B64(const uint8_t* d, size_t n)
 {
     static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -242,7 +340,7 @@ const std::vector<Tool>& Tools()
               GameObject* parent = a.contains("parent") ? FindObject(t.ctx, a, "parent") : nullptr;
               GameObject* o = t.ctx.CreateObject(it->second, parent);
               if (a.contains("name")) o->name = a["name"].get<std::string>();
-              if (a.contains("position")) detail::JsonToFloats(a["position"], o->position.Data(), 3);
+              if (a.contains("position")) detail::JsonToVec(a["position"], o->position);
               return ObjectSummary(*o);
           } },
         { "object_delete", "오브젝트 삭제 (자식 포함)", R"({"id":{"type":"string"}})",
@@ -254,7 +352,7 @@ const std::vector<Tool>& Tools()
         { "object_duplicate", "오브젝트 복제 (새 ID)", R"({"id":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
               t.ctx.Select(FindObject(t.ctx, a));
-              t.ctx.DuplicateSelected();
+              if (!t.ctx.DuplicateSelected()) Fail("복제 실패");
               return ObjectSummary(*t.ctx.Selected());
           } },
         { "object_set_properties", "오브젝트 속성 설정 (name, active, position[3], rotation[3] 도, scale[3])",
@@ -315,15 +413,18 @@ const std::vector<Tool>& Tools()
         { "scene_save", "씬 저장 (path 가 있으면 다른 이름으로)", R"({"path":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
               if (t.ctx.IsPlayingInEditor()) Fail("플레이 중에는 저장할 수 없습니다");
-              const bool ok = a.contains("path") ? t.ctx.SaveSceneAs(a["path"].get<std::string>()) : t.ctx.SaveScene();
+              const bool ok = a.contains("path") ? t.ctx.SaveSceneAs(CheckWritePath(a["path"].get<std::string>(), ".scene")) : t.ctx.SaveScene();
               if (!ok) Fail("저장 실패 (경로가 없으면 path 지정)");
               return json{ { "path", t.ctx.ScenePath() } };
           } },
-        { "scene_open", "씬 열기", R"({"path":{"type":"string"}})", [](ToolCtx& t, const json& a) {
-              if (!t.ctx.OpenScene(a.value("path", ""))) Fail("열기 실패");
+        { "scene_open", "씬 열기 (저장 안 한 변경이 있으면 실패 — force=true 면 버리고 연다)", R"({"path":{"type":"string"},"force":{"type":"boolean"}})", [](ToolCtx& t, const json& a) {
+              if (t.ctx.IsDirty() && !a.value("force", false)) Fail("저장하지 않은 변경이 있습니다 (scene_save 후 다시 하거나 force=true)");
+              // 연 경로가 이후 인자 없는 scene_save 의 저장 위치가 되므로 쓰기 경로 규칙을 그대로 적용한다
+              if (!t.ctx.OpenScene(CheckWritePath(a.value("path", ""), ".scene"))) Fail("열기 실패");
               return json{ { "scene", t.ctx.EditorWorld().name }, { "objects", t.ctx.EditorWorld().ObjectCount() } };
           } },
-        { "scene_new", "새 씬 (demo=true 면 데모 내용)", R"({"demo":{"type":"boolean"}})", [](ToolCtx& t, const json& a) {
+        { "scene_new", "새 씬 (demo=true 면 데모 내용). 저장 안 한 변경이 있으면 실패 — force=true 면 버린다", R"({"demo":{"type":"boolean"},"force":{"type":"boolean"}})", [](ToolCtx& t, const json& a) {
+              if (t.ctx.IsDirty() && !a.value("force", false)) Fail("저장하지 않은 변경이 있습니다 (scene_save 후 다시 하거나 force=true)");
               t.ctx.NewScene(a.value("demo", false));
               return json{ { "objects", t.ctx.EditorWorld().ObjectCount() } };
           } },
@@ -372,6 +473,8 @@ const std::vector<Tool>& Tools()
           [](ToolCtx&, const json& a) {
               const AssetType type = AssetTypeFromName(a.value("type", ""));
               const std::string folder = a.value("folder", ""), name = a.value("name", "New");
+              CheckContentFolder(folder);
+              CheckAssetName(name);
               std::shared_ptr<Asset> asset;
               if (type == AssetType::Effect) asset = AssetManager::Create<EffectAsset>(folder, name);
               else if (type == AssetType::Ensemble) asset = AssetManager::Create<EnsembleAsset>(folder, name);
@@ -421,7 +524,7 @@ const std::vector<Tool>& Tools()
           R"({"guid":{"type":"string"},"position":{"type":"array","items":{"type":"number"}}})",
           [](ToolCtx& t, const json& a) {
               Vec3 p = t.ctx.spawnPoint;
-              if (a.contains("position")) detail::JsonToFloats(a["position"], p.Data(), 3);
+              if (a.contains("position")) detail::JsonToVec(a["position"], p);
               GameObject* o = t.ctx.PlaceAsset(a.value("guid", ""), p);
               if (!o) Fail("배치할 수 없는 애셋");
               return ObjectSummary(*o);
@@ -486,7 +589,9 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               const std::string target = a.value("target", "viewport");
               const auto rt = target == "editor" ? EditorContext::RecordTarget::Editor : EditorContext::RecordTarget::Viewport;
-              if (!t.app.StartRecording(rt, a.value("path", ""), a.value("fps", 30), a.value("seconds", 0.0f))) Fail("녹화 시작 실패");
+              std::string path = a.value("path", "");
+              if (!path.empty()) path = CheckWritePath(path, ".mp4");
+              if (!t.app.StartRecording(rt, path, a.value("fps", 30), a.value("seconds", 0.0f))) Fail("녹화 시작 실패");
               return json{ { "recording", true }, { "target", target }, { "path", t.app.Recorder().Path() } };
           } },
         { "record_stop", "동영상 녹화 정지 (파일 마무리까지 기다린다)", "{}", [](ToolCtx& t, const json&) {
@@ -505,6 +610,7 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               std::string path = a.value("path", "");
               if (path.empty()) path = std::string(SDL_GetBasePath()) + "Saved/mcp_capture.png";
+              else path = CheckWritePath(path, ".png");
               if (!t.app.CaptureViewport(path)) Fail("캡처 실패");
               size_t size = 0;
               void* data = SDL_LoadFile(path.c_str(), &size);
@@ -518,6 +624,7 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               std::string path = a.value("path", "");
               if (path.empty()) path = std::string(SDL_GetBasePath()) + "Saved/mcp_editor.png";
+              else path = CheckWritePath(path, ".png");
               SDL_RaiseWindow(t.app.Window());
               if (!t.app.CaptureEditorWindow(path)) Fail("캡처 실패");
               size_t size = 0;
@@ -536,7 +643,10 @@ const std::vector<Tool>& Tools()
           } },
         { "project_set", "프로젝트 설정 변경 후 project.json 저장", R"({"properties":{"type":"object"}})",
           [](ToolCtx&, const json& a) {
-              detail::ReadProperties(Project::Settings(), a.value("properties", json::object()));
+              // steamworksSdkDir 는 시작 시 DLL 을 불러오는 경로라 MCP 로는 바꾸지 못한다 (에디터 UI 에서만)
+              json props = a.value("properties", json::object());
+              if (props.is_object() && props.contains("steamworksSdkDir")) Fail("steamworksSdkDir 은 MCP 로 바꿀 수 없습니다 (에디터 프로젝트 설정에서 변경)");
+              detail::ReadProperties(Project::Settings(), props);
               if (!Project::Save()) Fail("저장 실패");
               json j;
               detail::WriteProperties(Project::Settings(), j);
@@ -546,7 +656,7 @@ const std::vector<Tool>& Tools()
           R"({"platform":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
               const std::string pf = a.value("platform", "windows");
-              if (!t.app.GetPackager().Start(pf)) Fail("이미 진행 중이거나 지원하지 않는 플랫폼");
+              if (!t.app.StartPackage(pf.c_str())) Fail("이미 진행 중이거나 지원하지 않는 플랫폼"); // UI 와 같은 경로: 저장 안 된 씬을 먼저 저장
               return json{ { "started", pf } };
           } },
         { "project_package_status", "패키징 진행 상태", "{}",
@@ -642,8 +752,11 @@ const std::vector<Tool>& Tools()
           [](ToolCtx& t, const json& a) {
               GameObject* o = FindObject(t.ctx, a);
               if (!t.ctx.ActiveWorld().IsPlaying()) Fail("플레이 중이 아닙니다 (play_start 먼저)");
+              // 핸들러가 버튼·부모를 지우면 Tick 밖이라 즉시 해제되므로 클릭 전에 복사해 둔다
+              const UIButton* btn = o->GetComponent<UIButton>();
+              const std::string eventName = btn ? btn->eventName : std::string();
               if (!t.ctx.ActiveWorld().UI().Click(*o)) Fail("누를 수 없는 버튼입니다 (UIButton 없음·비활성·interactable=false)");
-              return json{ { "clicked", true }, { "event", o->GetComponent<UIButton>()->eventName } };
+              return json{ { "clicked", true }, { "event", eventName } };
           } },
         { "ui_events", "최근 UI 이벤트 (플레이 중 버튼 클릭 기록, 최대 50개) 와 포인터 상태", "{}",
           [](ToolCtx& t, const json&) {
@@ -669,15 +782,20 @@ const std::vector<Tool>& Tools()
     return tools;
 }
 
-json HandleRpc(EditorApp& app, EditorContext& ctx, const json& req)
+json HandleRpcImpl(EditorApp& app, EditorContext& ctx, const json& req, const json& id)
 {
-    const std::string method = req.value("method", "");
-    const json id = req.contains("id") ? req["id"] : json();
     auto result = [&](json r) { return json{ { "jsonrpc", "2.0" }, { "id", id }, { "result", std::move(r) } }; };
     auto error = [&](int code, const std::string& m) { return json{ { "jsonrpc", "2.0" }, { "id", id }, { "error", { { "code", code }, { "message", m } } } }; };
 
+    // 형식 검사: method 는 문자열, params 는 (있으면) 객체
+    if (!req.contains("method") || !req["method"].is_string()) return error(-32600, "잘못된 요청: method 가 문자열이어야 합니다");
+    const std::string method = req["method"].get<std::string>();
+    static const json kEmpty = json::object();
+    const json& params = req.contains("params") ? req["params"] : kEmpty;
+    if (!params.is_object()) return error(-32602, "잘못된 요청: params 가 객체여야 합니다");
+
     if (method == "initialize") {
-        return result({ { "protocolVersion", req["params"].value("protocolVersion", std::string(kProtocolVersion)) },
+        return result({ { "protocolVersion", params.value("protocolVersion", std::string(kProtocolVersion)) },
                         { "capabilities", { { "tools", { { "listChanged", false } } } } },
                         { "serverInfo", { { "name", "CustomEngine Editor" }, { "version", "0.2" } } },
                         { "instructions", "CustomEngine 에디터 조작 도구. 먼저 editor_get_state / list_types / scene_list_objects 로 상태를 보고, "
@@ -690,8 +808,9 @@ json HandleRpc(EditorApp& app, EditorContext& ctx, const json& req)
         return result({ { "tools", list } });
     }
     if (method == "tools/call") {
-        const std::string name = req["params"].value("name", "");
-        const json args = req["params"].value("arguments", json::object());
+        const std::string name = params.value("name", "");
+        const json args = params.value("arguments", json::object());
+        if (!args.is_object()) return error(-32602, "arguments 가 객체여야 합니다");
         for (const Tool& t : Tools()) {
             if (name != t.name) continue;
             ToolCtx tc{ app, ctx };
@@ -713,9 +832,34 @@ json HandleRpc(EditorApp& app, EditorContext& ctx, const json& req)
     return error(-32601, "지원하지 않는 메서드: " + method);
 }
 
+// 잘못된 JSON-RPC(타입이 다른 필드 등)로 예외가 나도 에디터가 죽지 않게 전부 JSON-RPC 오류로 바꾼다
+json HandleRpc(EditorApp& app, EditorContext& ctx, const json& req)
+{
+    json id;
+    if (req.is_object() && req.contains("id") && (req["id"].is_string() || req["id"].is_number())) id = req["id"];
+    auto error = [&](int code, const std::string& m) { return json{ { "jsonrpc", "2.0" }, { "id", id }, { "error", { { "code", code }, { "message", m } } } }; };
+    if (!req.is_object()) return error(-32600, "잘못된 요청: JSON-RPC 객체가 아닙니다");
+    try {
+        return HandleRpcImpl(app, ctx, req, id);
+    } catch (const std::exception& e) {
+        return error(-32603, std::string("내부 오류: ") + e.what());
+    } catch (...) {
+        return error(-32603, "내부 오류");
+    }
+}
+
 } // namespace
 
 // ─── 네트워크 ───────────────────────────────────────────────────────────────
+
+namespace {
+constexpr size_t kMaxHeaderBytes = 64 * 1024;        // 헤더 상한 (넘으면 431)
+constexpr size_t kMaxBodyBytes = 64ull * 1024 * 1024; // 본문 상한 (넘으면 413)
+constexpr size_t kMaxConnections = 16;               // 동시 연결 상한 (넘으면 503)
+constexpr int    kSocketTimeoutMs = 120 * 1000;      // recv/send 시간 제한 (유휴 keep-alive 연결도 이 시간 뒤 끊는다)
+} // namespace
+
+McpServer::~McpServer() { Stop(); }
 
 bool McpServer::Start(int port)
 {
@@ -744,28 +888,32 @@ bool McpServer::Start(int port)
 
 void McpServer::Stop()
 {
-    if (!m_running) return;
-    m_running = false;
-    closesocket(static_cast<SOCKET>(m_listen));
+    if (!m_running.exchange(false)) return;
+    closesocket(static_cast<SOCKET>(m_listen)); // accept 를 깨운다
+    if (m_thread.joinable()) m_thread.join();   // 이후로는 새 연결이 생기지 않는다
+    {
+        // 열린 클라이언트 연결을 끊어 recv/send 에서 바로 빠져나오게 (소켓 닫기는 각 연결 스레드가 한다)
+        std::lock_guard<std::mutex> lock(m_connMutex);
+        for (const auto& c : m_conns)
+            if (!c->finished && c->sock != ~uintptr_t(0)) shutdown(static_cast<SOCKET>(c->sock), SD_BOTH);
+    }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        for (Job* j : m_jobs) j->done = true;
+        for (const auto& j : m_jobs) j->done = true;
         m_jobs.clear();
     }
     m_cv.notify_all();
-    if (m_thread.joinable()) m_thread.join();
+    // 연결 스레드를 모두 기다린다 — 이 함수가 끝난 뒤에는 어떤 스레드도 this 를 건드리지 않는다
+    std::list<std::unique_ptr<Connection>> conns;
+    {
+        std::lock_guard<std::mutex> lock(m_connMutex);
+        conns.swap(m_conns);
+    }
+    for (auto& c : conns)
+        if (c->thread.joinable()) c->thread.join();
 #ifdef _WIN32
     WSACleanup();
 #endif
-}
-
-void McpServer::ServeLoop()
-{
-    while (m_running) {
-        SOCKET c = accept(static_cast<SOCKET>(m_listen), nullptr, nullptr);
-        if (c == INVALID_SOCKET) continue;
-        std::thread([this, c] { HandleConnection(static_cast<uintptr_t>(c)); }).detach();
-    }
 }
 
 namespace {
@@ -779,53 +927,204 @@ bool SendAll(SOCKET s, const std::string& data)
     }
     return true;
 }
-void SendHttp(SOCKET s, int code, const char* status, const std::string& body, const std::string& extraHeaders = "")
+// CORS 헤더는 보내지 않는다 (브라우저 페이지가 응답을 읽지 못하게)
+void SendHttp(SOCKET s, int code, const char* status, const std::string& body, const std::string& extraHeaders = "", bool close = false)
 {
     std::string h = "HTTP/1.1 " + std::to_string(code) + " " + status + "\r\n";
     h += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
-    h += "Access-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n" + extraHeaders + "\r\n";
+    h += std::string(close ? "Connection: close\r\n" : "Connection: keep-alive\r\n") + extraHeaders + "\r\n";
     SendAll(s, h + body);
+}
+
+void SetSocketTimeouts(SOCKET s)
+{
+#ifdef _WIN32
+    const DWORD ms = kSocketTimeoutMs;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+#else
+    timeval tv{};
+    tv.tv_sec = kSocketTimeoutMs / 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+}
+
+std::string ToLower(std::string s)
+{
+    for (char& ch : s) ch = static_cast<char>(SDL_tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+std::string Trim(const std::string& s)
+{
+    const size_t b = s.find_first_not_of(" \t");
+    if (b == std::string::npos) return {};
+    const size_t e = s.find_last_not_of(" \t");
+    return s.substr(b, e - b + 1);
+}
+
+// 요청 줄의 메서드와 헤더(이름은 소문자)를 나눈다. 같은 헤더가 두 번 오면 실패 (요청 밀반입 방지)
+bool ParseHeaders(const std::string& header, std::string& method, std::map<std::string, std::string>& out)
+{
+    size_t lineEnd = header.find("\r\n");
+    const std::string requestLine = header.substr(0, lineEnd);
+    method = requestLine.substr(0, requestLine.find(' '));
+    while (lineEnd != std::string::npos) {
+        const size_t start = lineEnd + 2;
+        lineEnd = header.find("\r\n", start);
+        const std::string line = header.substr(start, lineEnd == std::string::npos ? std::string::npos : lineEnd - start);
+        if (line.empty()) continue;
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) return false;
+        const std::string name = ToLower(Trim(line.substr(0, colon)));
+        if (!out.emplace(name, Trim(line.substr(colon + 1))).second) return false;
+    }
+    return true;
+}
+
+// DNS 리바인딩 방지: Host 는 127.0.0.1 / localhost (포트는 생략하거나 이 서버 포트)
+bool HostAllowed(const std::string& host, int port)
+{
+    const std::string h = ToLower(host);
+    const std::string portSuffix = ":" + std::to_string(port);
+    for (const char* name : { "127.0.0.1", "localhost" })
+        if (h == name || h == std::string(name) + portSuffix) return true;
+    return false;
 }
 } // namespace
 
-void McpServer::HandleConnection(uintptr_t sockValue)
+void McpServer::ServeLoop()
+{
+    while (m_running) {
+        SOCKET c = accept(static_cast<SOCKET>(m_listen), nullptr, nullptr);
+        if (c == INVALID_SOCKET) {
+            if (m_running) SDL_Delay(50); // 소켓 부족(WSAEMFILE) 등으로 계속 실패할 때 CPU 를 태우지 않게
+            continue;
+        }
+        if (!m_running) {
+            closesocket(c);
+            break;
+        }
+        // 끝난 연결 스레드 정리
+        std::list<std::unique_ptr<Connection>> finished;
+        size_t active = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_connMutex);
+            for (auto it = m_conns.begin(); it != m_conns.end();) {
+                auto next = std::next(it);
+                if ((*it)->finished) finished.splice(finished.end(), m_conns, it);
+                it = next;
+            }
+            active = m_conns.size();
+        }
+        for (auto& f : finished)
+            if (f->thread.joinable()) f->thread.join();
+        if (active >= kMaxConnections) {
+            SendHttp(c, 503, "Service Unavailable", R"({"error":"연결이 너무 많습니다"})", "", true);
+            closesocket(c);
+            continue;
+        }
+        SetSocketTimeouts(c);
+        auto conn = std::make_unique<Connection>();
+        conn->sock = static_cast<uintptr_t>(c);
+        Connection* raw = conn.get();
+        std::lock_guard<std::mutex> lock(m_connMutex);
+        m_conns.push_back(std::move(conn));
+        raw->thread = std::thread([this, raw] { HandleConnection(raw); });
+    }
+}
+
+void McpServer::HandleConnection(Connection* conn)
+{
+    ServeRequests(conn->sock);
+    // 송신만 먼저 닫고 남은 수신 데이터를 잠깐 비운다 — 읽지 않은 본문이 남은 채 닫으면 Windows 가 RST 를 보내
+    // 클라이언트가 413/431 같은 오류 응답을 받기 전에 연결 리셋만 보게 된다 (Stop 은 소켓을 shutdown 만 하므로 안전)
+    {
+        const SOCKET s = static_cast<SOCKET>(conn->sock);
+#ifdef _WIN32
+        shutdown(s, SD_SEND);
+        const DWORD ms = 200;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+#else
+        shutdown(s, SHUT_WR);
+        timeval tv{};
+        tv.tv_usec = 200 * 1000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+        char drain[4096];
+        for (size_t total = 0; total < (1u << 20);) { // 최대 1MB 까지만
+            const int n = static_cast<int>(recv(s, drain, sizeof(drain), 0));
+            if (n <= 0) break;
+            total += static_cast<size_t>(n);
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_connMutex);
+    closesocket(static_cast<SOCKET>(conn->sock));
+    conn->sock = ~uintptr_t(0);
+    conn->finished = true;
+}
+
+void McpServer::ServeRequests(uintptr_t sockValue)
 {
     SOCKET s = static_cast<SOCKET>(sockValue);
     std::string buf;
     char tmp[8192];
     while (m_running) {
-        // 헤더 끝까지 읽기
+        // 헤더 끝까지 읽기 (상한 64KB)
         size_t headerEnd;
         while ((headerEnd = buf.find("\r\n\r\n")) == std::string::npos) {
-            const int n = recv(s, tmp, sizeof(tmp), 0);
-            if (n <= 0) {
-                closesocket(s);
+            if (buf.size() > kMaxHeaderBytes) {
+                SendHttp(s, 431, "Request Header Fields Too Large", "", "", true);
                 return;
             }
+            const int n = recv(s, tmp, sizeof(tmp), 0);
+            if (n <= 0) return; // 끊김·시간 초과
             buf.append(tmp, static_cast<size_t>(n));
         }
-        const std::string header = buf.substr(0, headerEnd);
+        if (headerEnd > kMaxHeaderBytes) {
+            SendHttp(s, 431, "Request Header Fields Too Large", "", "", true);
+            return;
+        }
+        std::string method;
+        std::map<std::string, std::string> headers;
+        if (!ParseHeaders(buf.substr(0, headerEnd), method, headers)) {
+            SendHttp(s, 400, "Bad Request", "", "", true);
+            return;
+        }
+        // 브라우저에서 온 요청 차단: Origin 이 있으면 거부, Host 는 루프백 이름만
+        auto hostIt = headers.find("host");
+        if (headers.count("origin") || hostIt == headers.end() || !HostAllowed(hostIt->second, m_port)) {
+            SendHttp(s, 403, "Forbidden", R"({"error":"허용되지 않은 Origin/Host"})", "", true);
+            return;
+        }
+        if (headers.count("transfer-encoding")) { // chunked 본문은 지원하지 않는다
+            SendHttp(s, 501, "Not Implemented", "", "", true);
+            return;
+        }
         size_t contentLength = 0;
-        {
-            std::string lower = header;
-            for (char& ch : lower) ch = static_cast<char>(SDL_tolower(static_cast<unsigned char>(ch)));
-            const size_t p = lower.find("content-length:");
-            if (p != std::string::npos) contentLength = static_cast<size_t>(SDL_strtoull(lower.c_str() + p + 15, nullptr, 10));
+        if (auto it = headers.find("content-length"); it != headers.end()) {
+            const std::string& v = it->second;
+            if (v.empty() || v.size() > 12 || v.find_first_not_of("0123456789") != std::string::npos) {
+                SendHttp(s, 400, "Bad Request", "", "", true);
+                return;
+            }
+            contentLength = static_cast<size_t>(SDL_strtoull(v.c_str(), nullptr, 10));
+        }
+        if (contentLength > kMaxBodyBytes) {
+            SendHttp(s, 413, "Payload Too Large", "", "", true);
+            return;
         }
         while (buf.size() < headerEnd + 4 + contentLength) {
             const int n = recv(s, tmp, sizeof(tmp), 0);
-            if (n <= 0) {
-                closesocket(s);
-                return;
-            }
+            if (n <= 0) return;
             buf.append(tmp, static_cast<size_t>(n));
         }
         const std::string body = buf.substr(headerEnd + 4, contentLength);
         buf.erase(0, headerEnd + 4 + contentLength);
 
-        const std::string method = header.substr(0, header.find(' '));
         if (method == "OPTIONS") {
-            SendHttp(s, 204, "No Content", "", "Access-Control-Allow-Methods: POST, GET, DELETE\r\nAccess-Control-Allow-Headers: *\r\n");
+            SendHttp(s, 204, "No Content", "", "Allow: POST, GET, DELETE\r\n");
             continue;
         }
         if (method == "GET") { // 서버→클라이언트 SSE 스트림은 제공하지 않음
@@ -836,46 +1135,65 @@ void McpServer::HandleConnection(uintptr_t sockValue)
             SendHttp(s, 200, "OK", "");
             continue;
         }
+        if (method != "POST") {
+            SendHttp(s, 405, "Method Not Allowed", "");
+            continue;
+        }
+        // 본문은 JSON 만 (text/plain 같은 '단순 요청'을 브라우저가 보내는 것을 막는다)
+        auto ctIt = headers.find("content-type");
+        if (ctIt == headers.end() || ToLower(ctIt->second).rfind("application/json", 0) != 0) {
+            SendHttp(s, 415, "Unsupported Media Type", R"({"error":"Content-Type: application/json 이 필요합니다"})");
+            continue;
+        }
         ++m_requests;
-        Job job;
-        job.request = body;
+        auto job = std::make_shared<Job>(); // 시간 초과 뒤에 Poll 이 써도 안전하도록 공유 소유
+        job->request = body;
+        std::string response;
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_jobs.push_back(&job);
+            if (!m_running) return;
+            m_jobs.push_back(job);
             // 메인 스레드가 처리할 때까지 대기 (에디터가 멈춰 있으면 60초 후 타임아웃)
-            if (!m_cv.wait_for(lock, std::chrono::seconds(60), [&] { return job.done; })) {
-                m_jobs.erase(std::remove(m_jobs.begin(), m_jobs.end(), &job), m_jobs.end());
-                job.response = R"({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"에디터 응답 시간 초과"}})";
+            if (!m_cv.wait_for(lock, std::chrono::seconds(60), [&] { return job->done || !m_running; })) {
+                m_jobs.erase(std::remove(m_jobs.begin(), m_jobs.end(), job), m_jobs.end());
+                // 요청 id 를 그대로 넣어야 클라이언트가 응답 짝을 맞춘다 (id:null 이면 계속 기다린다)
+                const json req = ParseRequest(body);
+                json err{ { "jsonrpc", "2.0" }, { "id", nullptr },
+                          { "error", { { "code", -32000 }, { "message", "에디터 응답 시간 초과 (작업은 늦게라도 실행될 수 있으니 결과를 확인한 뒤 재시도)" } } } };
+                if (req.is_object() && req.contains("id")) err["id"] = req["id"];
+                response = err.dump();
+            } else {
+                response = job->response;
             }
         }
-        if (job.response.empty()) SendHttp(s, 202, "Accepted", "");
+        if (!m_running) return;
+        if (response.empty()) SendHttp(s, 202, "Accepted", "");
         else {
-            const bool isInit = job.request.find("\"initialize\"") != std::string::npos;
-            SendHttp(s, 200, "OK", job.response, isInit ? "Mcp-Session-Id: customengine-" + std::to_string(m_port) + "\r\n" : "");
+            const bool isInit = body.find("\"initialize\"") != std::string::npos;
+            SendHttp(s, 200, "OK", response, isInit ? "Mcp-Session-Id: customengine-" + std::to_string(m_port) + "\r\n" : "");
         }
     }
-    closesocket(s);
 }
 
 void McpServer::Poll(EditorApp& app, EditorContext& ctx)
 {
-    std::deque<Job*> jobs;
+    std::deque<std::shared_ptr<Job>> jobs;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         jobs.swap(m_jobs);
     }
-    for (Job* job : jobs) {
-        json req = json::parse(job->request, nullptr, false);
+    for (const auto& job : jobs) {
+        json req = ParseRequest(job->request);
         std::string response;
         if (req.is_discarded()) {
             response = R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"JSON 파싱 실패"}})";
         } else if (req.is_array()) { // 일괄 요청
             json arr = json::array();
             for (const json& r : req)
-                if (r.contains("id")) arr.push_back(HandleRpc(app, ctx, r));
-            if (!arr.empty()) response = arr.dump();
-        } else if (req.contains("id")) {
-            response = HandleRpc(app, ctx, req).dump();
+                if (!r.is_object() || r.contains("id")) arr.push_back(HandleRpc(app, ctx, r));
+            if (!arr.empty()) response = arr.dump(-1, ' ', false, json::error_handler_t::replace);
+        } else if (!req.is_object() || req.contains("id")) {
+            response = HandleRpc(app, ctx, req).dump(-1, ' ', false, json::error_handler_t::replace); // 객체가 아니면 HandleRpc 가 오류 응답을 만든다
         } // 알림(notifications/*)은 응답 없음
         {
             std::lock_guard<std::mutex> lock(m_mutex);

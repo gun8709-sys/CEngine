@@ -26,6 +26,7 @@ struct EnsembleEditorState
     float           lastAppliedTime = -1.0f;
     uint64_t        targetId = 0;
     EnsembleContext pctx;
+    uint64_t        worldGeneration = 0; // pctx 가 가리키는 에디터 월드의 세대 (EditorContext::WorldGeneration)
     // 편집
     float  pixelsPerSecond = 160.0f;
     int    selTrack = -1, selTask = -1;
@@ -57,8 +58,14 @@ GameObject* PreviewTarget(EditorContext& ctx) { return ctx.EditorWorld().Find(g_
 
 void StopPreview(EditorContext& ctx)
 {
+    // 씬 열기·새 씬으로 월드가 바뀌었으면 pctx 의 월드·대상 포인터는 이미 해제된 것.
+    // 그때는 월드·대상 없이 끝낸다 (이펙트 ID 는 월드마다 1 부터라 새 월드의 엉뚱한 이펙트를 멈출 수 있다. 사운드는 전역이라 그대로 정지)
+    const bool sameWorld = g_e.worldGeneration == ctx.WorldGeneration();
+    g_e.pctx.world = sameWorld ? &ctx.EditorWorld() : nullptr;
+    g_e.pctx.target = sameWorld ? PreviewTarget(ctx) : nullptr;
     if (g_e.asset) EnsembleEndAll(g_e.asset.get(), g_e.pctx);
     g_e.pctx = EnsembleContext{};
+    g_e.worldGeneration = ctx.WorldGeneration();
     if (GameObject* t = PreviewTarget(ctx)) {
         if (auto* anim = t->GetComponent<Animator>()) anim->Stop();
         if (auto* mr = t->GetComponent<ModelRenderer>()) mr->SetPose({}); // 바인드 포즈로
@@ -87,6 +94,7 @@ void Open(EditorContext& ctx, const std::string& guid)
     if (g_e.guid == guid && g_e.asset) return;
     StopPreview(ctx);
     g_e = EnsembleEditorState{};
+    g_e.worldGeneration = ctx.WorldGeneration();
     g_e.guid = guid;
     g_e.asset = AssetManager::Get<EnsembleAsset>(AssetRef{ guid });
 }
@@ -176,7 +184,10 @@ void DrawTimeline(EditorContext& ctx)
     // 눈금자
     dl->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + rulerH), IM_COL32(30, 30, 30, 255));
     const float step = pps >= 300 ? 0.1f : pps >= 120 ? 0.25f : pps >= 60 ? 0.5f : 1.0f;
-    for (float t = 0.0f; t <= a.duration + 1e-4f; t += step) {
+    // 정수 눈금으로 센다 — float 누적은 오차가 쌓이고, 길이가 아주 길면 t += step 이 멈춰 무한 루프가 된다
+    const int ticks = static_cast<int>(a.duration > 0.0f ? std::min((a.duration + 1e-4f) / step, 100000.0f) : 0.0f);
+    for (int ti = 0; ti <= ticks; ++ti) {
+        const float t = static_cast<float>(ti) * step;
         const float x = timeToX(t);
         const bool major = std::fabs(t - std::round(t)) < 1e-3f;
         dl->AddLine(ImVec2(x, origin.y + (major ? 4 : 14) * scale), ImVec2(x, origin.y + rulerH), IM_COL32(120, 120, 120, 255));
@@ -392,6 +403,12 @@ void DrawTimeline(EditorContext& ctx)
 void DrawEnsembleEditor(bool* open, EditorContext& ctx)
 {
     if (!ctx.openEnsemble.empty()) Open(ctx, ctx.openEnsemble);
+    // 에디터 월드가 바뀌었으면(씬 열기·새 씬) 미리보기를 멈춘다
+    // (대상 ID 는 이전 씬 것이므로 버린다 — 새 씬의 다른 오브젝트 포즈를 건드리지 않게)
+    if (g_e.worldGeneration != ctx.WorldGeneration()) {
+        g_e.targetId = 0;
+        StopPreview(ctx);
+    }
     // 미리보기 진행 (창이 가려져도 진행)
     if (g_e.asset) {
         if (g_e.playing) {
@@ -473,7 +490,7 @@ bool EnsembleEditorSave()
 void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bool play)
 {
     if (!g_e.asset) return;
-    if (g_e.targetId != targetId) {
+    if (g_e.targetId != targetId || g_e.worldGeneration != ctx.WorldGeneration()) {
         StopPreview(ctx);
         g_e.targetId = targetId;
     }

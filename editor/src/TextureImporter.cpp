@@ -60,7 +60,7 @@ std::shared_ptr<TextureAsset> ImportTexture(const std::string& imagePath, const 
     stbi_image_free(px);
     if (srgb < 0) {
         const std::string n = Lower(Stem(imagePath));
-        const bool data = n.find("normal") != std::string::npos || n.find("_nrm") != std::string::npos || n.find("_n") == n.size() - 2 ||
+        const bool data = n.find("normal") != std::string::npos || n.find("_nrm") != std::string::npos || (n.size() >= 2 && n.compare(n.size() - 2, 2, "_n") == 0) ||
                           n.find("orm") != std::string::npos || n.find("rough") != std::string::npos || n.find("metal") != std::string::npos ||
                           n.find("_ao") != std::string::npos || n.find("occlusion") != std::string::npos;
         tex->srgb = !data;

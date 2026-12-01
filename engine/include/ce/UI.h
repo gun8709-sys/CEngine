@@ -168,7 +168,7 @@ public:
     struct EventRecord { double time; std::string name; uint64_t source; std::string sourceName; };
     const std::vector<EventRecord>& RecentEvents() const { return m_recent; } // 최근 50개 (MCP·테스트용)
 
-    void Reset(); // 플레이 시작·정지 때 상태 초기화
+    void Reset(); // 플레이 시작·정지, 월드 Clear 때 상태 초기화
 
 private:
     void Emit(World& world, UIButton& button);
@@ -181,7 +181,10 @@ private:
     std::vector<Sub> m_subs;
     int m_nextSub = 1;
     std::vector<EventRecord> m_recent;
-    std::vector<UINode> m_nodes;
+    std::vector<UINode> m_nodes; // Update 안에서만 쓰는 작업 버퍼 (끝나면 비운다 — 프레임 사이에 오브젝트 포인터를 들고 있지 않는다)
+    // 직전 Update 의 마우스 가로막기 영역 (화면 픽셀). 포인터 없이 값만 저장해 Tick 밖(PIP 히트 테스트)에서도 안전
+    struct BlockRect { float x0, y0, x1, y1; };
+    std::vector<BlockRect> m_blockers;
 };
 
 } // namespace ce

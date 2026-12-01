@@ -34,6 +34,8 @@ public:
     bool CaptureEditorWindow(const std::string& pngPath); // 에디터 창 전체 (UI 포함)
     SDL_Window* Window() const { return m_window; }
     Packager& GetPackager() { return m_packager; }
+    // 저장 안 된 씬·프로젝트 설정을 저장한 뒤 패키징 시작 (UI·MCP 공용). 시작했으면 true
+    bool StartPackage(const char* platform);
     const RenderStats& ViewportStats() const { return m_viewport.Stats(); }
     uint32_t ViewportWidth() const { return m_viewport.Width(); }
     uint32_t ViewportHeight() const { return m_viewport.Height(); }
@@ -60,7 +62,6 @@ private:
     void UpdateTitle();
     void DrawProjectSettings();
     void DrawPackageWindow();
-    void StartPackage(const char* platform);
     void UpdateRecording(); // 녹화 요청·전역 단축키·상태를 EditorContext 와 맞춘다
     bool EnsureEditorCapture(uint32_t w, uint32_t h);
 
@@ -85,6 +86,7 @@ private:
     std::string          m_iniPath;
     std::string          m_lastTitle;
     PendingAction        m_pending = PendingAction::None;
+    PendingAction        m_afterSaveAs = PendingAction::None; // "저장" 후 다른 이름으로 저장 대화상자가 끝나면 이어 할 동작
     bool                 m_openUnsavedModal = false;
     bool                 m_resetLayout = false;
     bool                 m_showDemo = false;

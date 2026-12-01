@@ -9,6 +9,8 @@
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 
+#include <algorithm>
+#include <exception>
 #include <mutex>
 #include <set>
 #include <string>
@@ -62,11 +64,25 @@ void ImportWav(const std::string& src)
 {
     const std::string dir = AssetManager::ContentDir() + (g_b.folder.empty() ? "" : "/" + g_b.folder);
     SDL_CreateDirectory(dir.c_str());
-    const std::string dst = dir + "/" + FileName(src);
-    if (SDL_GetPathInfo(dst.c_str(), nullptr) == false || SDL_strcasecmp(dst.c_str(), src.c_str()) != 0) SDL_CopyFile(src.c_str(), dst.c_str());
-    auto snd = AssetManager::Create<SoundAsset>(g_b.folder, Stem(src));
+    std::string fileName = FileName(src);
+    std::string dst = dir + "/" + fileName;
+    std::string a = dst, b = src; // 경로 구분자를 맞춰 같은 파일인지 비교
+    std::replace(a.begin(), a.end(), '\\', '/');
+    std::replace(b.begin(), b.end(), '\\', '/');
+    if (SDL_strcasecmp(a.c_str(), b.c_str()) != 0) {
+        // 같은 이름의 원본 파일이 이미 있으면 번호를 붙인다 (기존 사운드의 원본을 덮어쓰지 않게)
+        for (int n = 1; SDL_GetPathInfo(dst.c_str(), nullptr); ++n) {
+            fileName = Stem(src) + "_" + std::to_string(n) + Ext(src);
+            dst = dir + "/" + fileName;
+        }
+        if (!SDL_CopyFile(src.c_str(), dst.c_str())) {
+            CE_LOG_ERROR("사운드 복사 실패: %s (%s)", src.c_str(), SDL_GetError());
+            return;
+        }
+    }
+    auto snd = AssetManager::Create<SoundAsset>(g_b.folder, Stem(fileName));
     if (!snd) return;
-    snd->source = FileName(src);
+    snd->source = fileName;
     AssetManager::Save(*snd);
     snd->decoded = false;
     CE_LOG_INFO("사운드 가져옴: %s", snd->name.c_str());
@@ -135,7 +151,14 @@ void DrawFbxImportModal(EditorContext&)
         o.useSkeletonGuid = g_b.skeletonChoice >= 2 && g_b.skeletonChoice - 2 < static_cast<int>(skels.size()) ? skels[g_b.skeletonChoice - 2]->guid : "";
         g_b.lastReport.clear();
         for (const std::string& f : g_b.fbxQueue) {
-            FbxImportResult r = ImportFbx(f, o);
+            FbxImportResult r;
+            try {
+                r = ImportFbx(f, o);
+            } catch (const std::exception& e) { // 메모리 부족 등 — 에디터가 죽지 않게 실패로 보고
+                r.ok = false;
+                r.error = std::string("예외: ") + e.what();
+                CE_LOG_ERROR("FBX 가져오기 예외: %s (%s)", f.c_str(), e.what());
+            }
             g_b.lastReport.push_back("■ " + FileName(f) + (r.ok ? "" : " — 실패: " + r.error));
             for (const std::string& m : r.messages) g_b.lastReport.push_back("   " + m);
         }
@@ -170,18 +193,25 @@ void DrawReport()
 void ImportFiles(EditorContext& ctx, const std::vector<std::string>& files, bool showModal)
 {
     (void)ctx;
+    // MCP(대화상자 없음)는 자기 목록만 처리: 사용자가 열어 둔 FBX 대화상자의 대기열을 건드리지 않는다
+    std::vector<std::string> direct;
+    std::vector<std::string>& fbxTarget = showModal ? g_b.fbxQueue : direct;
     for (const std::string& f : files) {
         const std::string ext = Ext(f);
-        if (ext == ".fbx") g_b.fbxQueue.push_back(f);
+        if (ext == ".fbx") fbxTarget.push_back(f);
         else if (ext == ".wav") ImportWav(f);
         else if (IsImageFile(f)) ImportTexture(f, g_b.folder);
         else CE_LOG_WARN("가져올 수 없는 파일: %s", f.c_str());
     }
-    if (!g_b.fbxQueue.empty()) {
-        if (showModal) g_b.openFbxModal = true;
-        else { // 자동화(MCP)용: 대화상자 없이 기본 옵션으로
-            for (const std::string& f : g_b.fbxQueue) ImportFbx(f, g_b.fbxOptions);
-            g_b.fbxQueue.clear();
+    if (showModal) {
+        if (!g_b.fbxQueue.empty()) g_b.openFbxModal = true;
+    } else { // 자동화(MCP)용: 대화상자 없이 기본 옵션으로
+        for (const std::string& f : direct) {
+            try {
+                ImportFbx(f, g_b.fbxOptions);
+            } catch (const std::exception& e) {
+                CE_LOG_ERROR("FBX 가져오기 예외: %s (%s)", f.c_str(), e.what());
+            }
         }
     }
     AssetManager::Rescan();

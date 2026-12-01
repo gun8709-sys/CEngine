@@ -66,7 +66,9 @@ bool SceneRenderer::InitUI()
     m_ui->atlas = SDL_CreateGPUTexture(d, &ti);
     SDL_GPUTransferBufferCreateInfo tbi{ SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, static_cast<Uint32>(Font::kAtlasSize * Font::kAtlasSize), 0 };
     m_ui->atlasTransfer = SDL_CreateGPUTransferBuffer(d, &tbi);
-    return m_ui->pipeline && m_ui->atlas && m_ui->atlasTransfer;
+    if (m_ui->pipeline && m_ui->atlas && m_ui->atlasTransfer) return true;
+    ShutdownUI(); // 일부만 만들어진 채 남으면 null 아틀라스를 바인딩하게 된다 (D3D12 크래시)
+    return false;
 }
 
 void SceneRenderer::ShutdownUI()
@@ -115,6 +117,13 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
         quad(tex ? tex : m_white, x0, y0, x1, y1, 0, 0, 1, 1, c, radiusUnits * n.scale, mode, x0, y0, x1, y1);
     };
 
+    // 배치 도중 글꼴 아틀라스가 가득 차 비워지면 앞서 넣은 글자 UV 가 무효 — 그 프레임은 한 번 처음부터 다시 만든다
+    for (int attempt = 0; attempt < 2; ++attempt) {
+    const uint32_t fontGen = ui.font.Generation();
+    if (attempt) {
+        ui.verts.clear();
+        ui.draws.clear();
+    }
     for (const UINode& n : ui.nodes) {
         const GameObject& o = *n.obj;
         if (const UIImage* img = o.GetComponent<UIImage>(); img && img->enabled) {
@@ -156,6 +165,8 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
             box(n, n.x0, n.y0, n.x0 + w, n.y1, hl, 0);
             box(n, n.x1 - w, n.y0, n.x1, n.y1, hl, 0);
         }
+    }
+    if (ui.font.Generation() == fontGen) break;
     }
     if (ui.verts.empty()) return;
 

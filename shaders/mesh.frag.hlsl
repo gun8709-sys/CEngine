@@ -161,13 +161,16 @@ float4 main(PSIn i) : SV_Target0
     float dist = length(toEye);
     float3 v = toEye / max(dist, 1e-4);
     if (dot(n, v) < 0.0) n = -n; // 양면 (평면 뒷면 등)
+    const float3 geoN = n; // 그림자 오프셋은 노멀맵 전 기하 법선으로 (노멀맵 디테일로 샘플 위치가 흔들리지 않게)
     if (gUv.w > 0.5) n = PerturbNormal(n, i.worldPos, uv, NormalMap.Sample(NormalSamp, uv).xyz);
     float3 orm = OrmMap.Sample(OrmSamp, uv).rgb;
     float metallic = saturate(gParams.x * orm.b);
     float roughness = clamp(gParams.y * orm.g, 0.03, 1.0);
 
     // 직접광: 방향광 (세기 1 = 예전 램버트 밝기가 되도록 PI 를 곱한다)
-    float3 color = Shade(albedo, metallic, roughness, n, v, -uLightDir.xyz, uLightColor.rgb * PI) * ShadowFactor(i.worldPos, n);
+    // 빛을 등진 면은 0 이므로 12탭 PCF 를 건너뛴다
+    float3 color = Shade(albedo, metallic, roughness, n, v, -uLightDir.xyz, uLightColor.rgb * PI);
+    if (any(color > 0.0)) color *= ShadowFactor(i.worldPos, geoN);
 
     // 점광원
     int count = (int)uPointCount.x;

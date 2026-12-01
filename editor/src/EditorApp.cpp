@@ -233,7 +233,10 @@ void EditorApp::DrawUnsavedChangesModal()
         if (ImGui::Button("저장", ImVec2(120, 0))) {
             m_ctx.StopPIE();
             if (m_ctx.SaveScene()) RunAction(m_pending);
-            else m_ctx.ShowSaveAsDialog(m_window);
+            else { // 경로가 없으면 대화상자 — 저장이 끝난 뒤 원래 동작(종료·열기 등)을 이어서 한다
+                m_afterSaveAs = m_pending;
+                m_ctx.ShowSaveAsDialog(m_window);
+            }
             m_pending = PendingAction::None;
             ImGui::CloseCurrentPopup();
         }
@@ -528,7 +531,9 @@ SDL_AppResult EditorApp::Tick()
     Profiler::BeginFrame();
     m_lastTicks = now;
 
-    m_ctx.PollDialogResult();
+    const EditorContext::DialogOutcome dlg = m_ctx.PollDialogResult();
+    if (dlg.action == EditorContext::DialogAction::SaveAs && dlg.ok && m_afterSaveAs != PendingAction::None) RunAction(m_afterSaveAs);
+    if (dlg.action != EditorContext::DialogAction::None) m_afterSaveAs = PendingAction::None;
     m_mcp.Poll(*this, m_ctx);
     if (!m_ctx.pendingDroppedFiles.empty()) {
         ImportFiles(m_ctx, m_ctx.pendingDroppedFiles, true);
@@ -769,7 +774,16 @@ bool EditorApp::CaptureViewport(const std::string& pngPath)
     SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev, &ti);
     if (!tb) return false;
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
+    if (!cmd) { // 명령 버퍼를 못 얻으면 전송 버퍼를 돌려주고 실패
+        SDL_ReleaseGPUTransferBuffer(dev, tb);
+        return false;
+    }
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    if (!copy) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        SDL_ReleaseGPUTransferBuffer(dev, tb);
+        return false;
+    }
     SDL_GPUTextureRegion region{};
     region.texture = tex;
     region.w = w;
@@ -922,12 +936,20 @@ void EditorApp::DrawProjectSettings()
     ImGui::End();
 }
 
-void EditorApp::StartPackage(const char* platform)
+bool EditorApp::StartPackage(const char* platform)
 {
+    if (m_packager.IsRunning()) {
+        CE_LOG_WARN("이미 패키징 중입니다");
+        return false;
+    }
     if (m_ctx.IsDirty() && !m_ctx.ScenePath().empty()) m_ctx.SaveScene(); // 저장 안 된 씬도 반영
     Project::Save();
-    if (m_packager.Start(platform)) m_showPackageWindow = true;
-    else CE_LOG_WARN("이미 패키징 중입니다");
+    if (!m_packager.Start(platform)) {
+        CE_LOG_WARN("패키징을 시작하지 못했습니다 (%s)", platform);
+        return false;
+    }
+    m_showPackageWindow = true;
+    return true;
 }
 
 void EditorApp::DrawPackageWindow()
@@ -941,7 +963,7 @@ void EditorApp::DrawPackageWindow()
             if (ImGui::Button("출력 폴더 열기")) SDL_OpenURL(("file:///" + m_packager.OutputDir()).c_str());
             ImGui::SameLine();
             if (ImGui::Button("패키지 실행해 보기")) {
-                const std::string exe = m_packager.OutputDir() + "/" + Project::Settings().gameName + ".exe";
+                const std::string exe = m_packager.OutputDir() + "/" + SafePackageName(Project::Settings().gameName) + ".exe"; // 패키저와 같은 이름 규칙
                 const char* args[] = { exe.c_str(), nullptr };
                 if (SDL_Process* p = SDL_CreateProcess(args, false)) SDL_DestroyProcess(p);
             }
