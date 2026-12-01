@@ -62,6 +62,33 @@ Component* GameObject::AddComponent(const TypeInfo& type)
     return raw;
 }
 
+Component* GameObject::AddComponentWithRequirements(const TypeInfo& type)
+{
+    Component* c = AddComponent(type);
+    if (c) AddRequiredComponents(type);
+    return c;
+}
+
+int GameObject::AddRequiredComponents(const TypeInfo& type, int depth)
+{
+    if (depth > 8) return 0; // 서로 요구하는 잘못된 선언 방지
+    int added = 0;
+    for (const TypeInfo* t = &type; t; t = t->super)
+        for (const ComponentRequirement& r : t->requirements) {
+            bool has = false;
+            for (const auto& c : m_components)
+                if (!c->m_pendingRemove && c->GetType().IsA(*r.type)) has = true;
+            if (has) continue;
+            const TypeInfo& make = r.defaultType ? *r.defaultType : *r.type;
+            Component* nc = AddComponent(make);
+            if (!nc) continue;
+            if (r.init) r.init(nc);
+            ++added;
+            added += AddRequiredComponents(make, depth + 1);
+        }
+    return added;
+}
+
 void GameObject::RemoveComponent(Component* component)
 {
     auto it = std::find_if(m_components.begin(), m_components.end(), [&](const auto& c) { return c.get() == component; });

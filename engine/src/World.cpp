@@ -245,6 +245,8 @@ size_t World::ObjectCount() const
 void World::BeginPlayObject(GameObject& obj)
 {
     if (obj.m_begunPlay) return;
+    // 예전 씬·코드로 만든 오브젝트도 필수 컴포넌트를 갖추고 시작 (BeginPlay 전이라 아래 반복에서 함께 시작된다)
+    for (size_t i = 0; i < obj.m_components.size(); ++i) obj.AddRequiredComponents(obj.m_components[i]->GetType());
     obj.m_begunPlay = true;
     // BeginPlay 중 AddComponent 로 붙은 것은 AddComponent 가 이미 BeginPlay 하므로 시작 시점 개수만 돈다
     const size_t n = obj.m_components.size();

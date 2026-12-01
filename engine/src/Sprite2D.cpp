@@ -9,6 +9,7 @@
 #include "ce/World.h"
 #include "ce/Components.h"
 #include "ce/Physics2D.h"
+#include "ce/Tilemap2D.h"
 
 namespace ce {
 
@@ -34,6 +35,7 @@ CE_IMPLEMENT_CLASS(SpriteRenderer, "스프라이트 렌더러")
 
 CE_IMPLEMENT_CLASS(SpriteAnimator, "스프라이트 애니메이터")
 {
+    type.Require(SpriteRenderer::StaticType());
     type.Property(&SpriteAnimator::firstFrame, "firstFrame", "시작 칸").Range(0.0f, 1048575.0f);
     type.Property(&SpriteAnimator::lastFrame, "lastFrame", "끝 칸").Range(0.0f, 1048575.0f);
     type.Property(&SpriteAnimator::fps, "fps", "초당 칸 수").Range(0.0f, 240.0f).Speed(0.1f);
@@ -44,6 +46,15 @@ CE_IMPLEMENT_CLASS(SpriteAnimator, "스프라이트 애니메이터")
 
 CE_IMPLEMENT_CLASS(PlatformerController2D, "2D 플랫포머 이동")
 {
+    // 물체를 밀고 트리거에 닿도록 이동 상자와 같은 크기의 충돌체 + 키네마틱 몸체
+    type.Require(Collider2D::StaticType(), &BoxCollider2D::StaticType(), [](Object* added) {
+        auto* box = static_cast<BoxCollider2D*>(added);
+        if (auto* pc = box->Owner()->GetComponent<PlatformerController2D>()) {
+            box->size = pc->colliderSize;
+            box->offset = { 0.0f, pc->colliderSize.y * 0.5f };
+        }
+    });
+    type.Require(Rigidbody2D::StaticType(), nullptr, [](Object* added) { static_cast<Rigidbody2D*>(added)->bodyType = BodyType2D::Kinematic; });
     type.Property(&PlatformerController2D::moveSpeed, "moveSpeed", "이동 속도(m/s)").Range(0.0f, 100.0f).Speed(0.05f);
     type.Property(&PlatformerController2D::runMultiplier, "runMultiplier", "달리기 배율").Range(1.0f, 5.0f).Speed(0.01f);
     type.Property(&PlatformerController2D::acceleration, "acceleration", "가속(m/s²)").Range(0.1f, 1000.0f).Speed(0.5f);
@@ -264,6 +275,13 @@ void PlatformerController2D::Tick(float dt)
                 Vec3 mn, mx;
                 static_cast<const BoxCollider*>(c.get())->WorldAabb(mn, mx);
                 boxes.push_back({ mn.x, mn.y, mx.x, mx.y, false });
+            } else if (c->enabled && c->IsA<TilemapCollider2D>()) {
+                const auto* tc = static_cast<const TilemapCollider2D*>(c.get());
+                if (tc->isTrigger) continue;
+                static thread_local std::vector<TileRect> rects;
+                rects.clear();
+                tc->WorldRects(rects);
+                for (const TileRect& r : rects) boxes.push_back({ r.x0, r.y0, r.x1, r.y1, false });
             } else if (c->enabled && c->IsA<Collider2D>()) {
                 const auto* col = static_cast<const Collider2D*>(c.get());
                 if (col->isTrigger) continue;

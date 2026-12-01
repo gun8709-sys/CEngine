@@ -34,6 +34,7 @@ const std::initializer_list<EnumEntry> kAlignV = { { 0, "Top", "위" }, { 1, "Mi
 
 CE_IMPLEMENT_CLASS(UIImage, "UI 이미지")
 {
+    type.Require(UIRect::StaticType()); // 영역이 없으면 그릴 자리가 없다
     type.Property(&UIImage::color, "color", "색상");
     type.Property(&UIImage::texture, "texture", "텍스처").Accepts(AssetType::Texture);
     type.Property(&UIImage::cornerRadius, "cornerRadius", "모서리 반경").Range(0.0f, 1000.0f).Speed(0.5f);
@@ -42,6 +43,7 @@ CE_IMPLEMENT_CLASS(UIImage, "UI 이미지")
 
 CE_IMPLEMENT_CLASS(UIText, "UI 텍스트")
 {
+    type.Require(UIRect::StaticType()); // 영역이 없으면 그릴 자리가 없다
     type.Property(&UIText::text, "text", "내용").Multiline();
     type.Property(&UIText::fontSize, "fontSize", "글자 크기").Range(1.0f, 512.0f).Speed(0.5f);
     type.Property(&UIText::color, "color", "색상");
@@ -53,6 +55,7 @@ CE_IMPLEMENT_CLASS(UIText, "UI 텍스트")
 
 CE_IMPLEMENT_CLASS(UIButton, "UI 버튼")
 {
+    type.Require(UIRect::StaticType()); // 영역이 없으면 그릴 자리가 없다
     type.Property(&UIButton::interactable, "interactable", "누를 수 있음");
     type.Property(&UIButton::eventName, "eventName", "이벤트 이름").Tooltip("클릭하면 이 이름으로 UI 이벤트 (world.UI().Subscribe)");
     type.Property(&UIButton::cornerRadius, "cornerRadius", "모서리 반경").Range(0.0f, 1000.0f).Speed(0.5f);
@@ -64,6 +67,7 @@ CE_IMPLEMENT_CLASS(UIButton, "UI 버튼")
 
 CE_IMPLEMENT_CLASS(UIProgressBar, "UI 진행 막대")
 {
+    type.Require(UIRect::StaticType()); // 영역이 없으면 그릴 자리가 없다
     type.Property(&UIProgressBar::value, "value", "값").Range(0.0f, 1.0f).Speed(0.005f);
     type.Property(&UIProgressBar::fillColor, "fillColor", "채움 색");
     type.Property(&UIProgressBar::backColor, "backColor", "배경 색");
@@ -75,6 +79,7 @@ CE_IMPLEMENT_CLASS(UIProgressBar, "UI 진행 막대")
 
 CE_IMPLEMENT_CLASS(UILayout, "UI 자동 배치")
 {
+    type.Require(UIRect::StaticType()); // 영역이 없으면 그릴 자리가 없다
     type.EnumProperty(&UILayout::direction, "direction", "방향", { { 0, "Vertical", "세로" }, { 1, "Horizontal", "가로" } });
     type.Property(&UILayout::spacing, "spacing", "간격").Range(0.0f, 1000.0f).Speed(0.5f);
     type.Property(&UILayout::padding, "padding", "안쪽 여백").Range(0.0f, 1000.0f).Speed(0.5f);

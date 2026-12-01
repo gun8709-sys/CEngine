@@ -6,6 +6,7 @@
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
+#include "ce/Tilemap2D.h"
 #include "ce/Log.h"
 
 #include "imgui.h"
@@ -169,6 +170,116 @@ void DrawToolbar(EditorContext& ctx)
     ImGui::PopStyleVar();
 }
 
+// ─── 타일 칠하기 ─────────────────────────────────────────────────────────────
+// 마우스 아래 칸 = 카메라 광선과 타일맵 평면(오브젝트 로컬 z=0)의 교점. 한 번의 누르기~떼기 = 실행 취소 한 단위
+void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, float aspect, ImVec2 origin, ImVec2 avail, bool hovered,
+                         ImDrawList* dl)
+{
+    static bool s_stroke = false;
+    static bool s_erase = false;
+    static int  s_lastX = 0, s_lastY = 0, s_startX = 0, s_startY = 0;
+    static uint64_t s_historyGen = 0;
+    if (s_historyGen != ctx.HistoryGeneration()) { // 끌기 도중 실행 취소 → 끌기 끝
+        s_historyGen = ctx.HistoryGeneration();
+        s_stroke = false;
+    }
+    const Mat4 world = tm.Owner()->WorldMatrix();
+    const Mat4 viewProj = cam.ViewProjMatrix(aspect);
+    const ImGuiIO& io = ImGui::GetIO();
+
+    // 마우스 → 칸
+    int cx = 0, cy = 0;
+    bool onPlane = false;
+    {
+        const ImVec2 mp = ImGui::GetMousePos();
+        const float x = (mp.x - origin.x) / avail.x * 2.0f - 1.0f, y = 1.0f - (mp.y - origin.y) / avail.y * 2.0f;
+        const Mat4 inv = viewProj.Inverse();
+        const Vec3 n0 = inv.TransformPoint({ x, y, 0.0f }), n1 = inv.TransformPoint({ x, y, 1.0f });
+        const Vec3 d = n1 - n0;
+        const Vec3 p0 = world.GetTranslation();
+        const Vec3 nz = Normalize(world.GetAxis(2));
+        const float denom = Dot(d, nz);
+        if (std::fabs(denom) > 1e-6f) {
+            const float t = Dot(p0 - n0, nz) / denom;
+            const Vec3 hit = n0 + d * t;
+            const Vec3 local = world.Inverse().TransformPoint(hit);
+            tm.CellAt(local.x, local.y, cx, cy);
+            onPlane = t >= 0.0f;
+        }
+    }
+    const auto toScreen = [&](float lx, float ly) {
+        const Vec3 c = viewProj.TransformPoint(world.TransformPoint({ lx, ly, 0.0f }));
+        return ImVec2(origin.x + (c.x * 0.5f + 0.5f) * avail.x, origin.y + (0.5f - c.y * 0.5f) * avail.y);
+    };
+    const auto drawCells = [&](int x0, int y0, int x1, int y1, ImU32 col) {
+        if (x0 > x1) std::swap(x0, x1);
+        if (y0 > y1) std::swap(y0, y1);
+        const float cs = tm.cellSize;
+        const ImVec2 a = toScreen(static_cast<float>(x0) * cs, static_cast<float>(y0) * cs);
+        const ImVec2 b = toScreen(static_cast<float>(x1 + 1) * cs, static_cast<float>(y0) * cs);
+        const ImVec2 c = toScreen(static_cast<float>(x1 + 1) * cs, static_cast<float>(y1 + 1) * cs);
+        const ImVec2 d = toScreen(static_cast<float>(x0) * cs, static_cast<float>(y1 + 1) * cs);
+        dl->AddQuadFilled(a, b, c, d, (col & 0x00ffffffu) | 0x40000000u);
+        dl->AddQuad(a, b, c, d, col, 2.0f);
+    };
+
+    const bool erase = ctx.tileTool == TileTool::Erase || io.KeyShift;
+    const int  brush = erase ? -1 : ctx.tileBrush;
+    if (hovered && onPlane && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt) {
+        if (io.KeyCtrl) { // 스포이트
+            const int t = tm.GetTile(cx, cy);
+            if (t >= 0) {
+                ctx.tileBrush = t;
+                if (ctx.tileTool == TileTool::Erase) ctx.tileTool = TileTool::Brush;
+            }
+        } else {
+            ctx.BeginChange();
+            s_stroke = true;
+            s_erase = erase;
+            s_startX = s_lastX = cx;
+            s_startY = s_lastY = cy;
+            if (ctx.tileTool != TileTool::Rect && tm.SetTile(cx, cy, brush)) ctx.MarkDirty();
+        }
+    }
+    if (s_stroke) {
+        const int strokeBrush = s_erase ? -1 : ctx.tileBrush;
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (ctx.tileTool == TileTool::Rect) {
+                drawCells(s_startX, s_startY, cx, cy, s_erase ? IM_COL32(255, 90, 80, 255) : IM_COL32(255, 200, 40, 255));
+            } else if (cx != s_lastX || cy != s_lastY) {
+                // 빠르게 끌어도 칸이 비지 않게 직선으로 잇는다 (브레젠험)
+                int x = s_lastX, y = s_lastY;
+                const int dx = std::abs(cx - x), dy = -std::abs(cy - y), sx = x < cx ? 1 : -1, sy = y < cy ? 1 : -1;
+                int err = dx + dy;
+                bool changed = false;
+                for (int guard = 0; guard < 4096; ++guard) {
+                    changed |= tm.SetTile(x, y, strokeBrush);
+                    if (x == cx && y == cy) break;
+                    const int e2 = 2 * err;
+                    if (e2 >= dy) { err += dy; x += sx; }
+                    if (e2 <= dx) { err += dx; y += sy; }
+                }
+                if (changed) ctx.MarkDirty();
+                s_lastX = cx;
+                s_lastY = cy;
+            }
+        } else {
+            if (ctx.tileTool == TileTool::Rect && tm.FillRect(s_startX, s_startY, cx, cy, strokeBrush) > 0) ctx.MarkDirty();
+            s_stroke = false;
+        }
+    }
+    if (hovered && onPlane && !s_stroke) drawCells(cx, cy, cx, cy, erase ? IM_COL32(255, 90, 80, 255) : IM_COL32(255, 255, 255, 220));
+
+    // 안내
+    const char* toolName = ctx.tileTool == TileTool::Brush ? "브러시" : ctx.tileTool == TileTool::Erase ? "지우개" : "사각형";
+    char hint[200];
+    SDL_snprintf(hint, sizeof(hint), "타일 칠하기 (%s · 타일 %d) — 왼쪽 칠하기 · Shift 지우기 · Ctrl+클릭 스포이트 · 칸 (%d, %d)", toolName, ctx.tileBrush, cx, cy);
+    const ImVec2 ts = ImGui::CalcTextSize(hint);
+    const ImVec2 p(origin.x + (avail.x - ts.x) * 0.5f, origin.y + 30.0f);
+    dl->AddRectFilled(ImVec2(p.x - 8, p.y - 3), ImVec2(p.x + ts.x + 8, p.y + ts.y + 3), IM_COL32(20, 60, 110, 200), 4.0f);
+    dl->AddText(p, IM_COL32(255, 255, 255, 255), hint);
+}
+
 } // namespace
 
 void DrawPlayControls(EditorContext& ctx)
@@ -324,6 +435,11 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(frame.renderer->Texture())), avail);
     const bool hovered = ImGui::IsItemHovered();
     client.SetViewportRect(origin.x, origin.y, avail.x, avail.y);
+    ctx.viewportRect[0] = origin.x;
+    ctx.viewportRect[1] = origin.y;
+    ctx.viewportRect[2] = avail.x;
+    ctx.viewportRect[3] = avail.y;
+    ctx.viewportCamera = frame.camera;
     // 콘텐츠 브라우저에서 애셋을 끌어다 놓으면 마우스 아래 바닥에 배치
     {
         std::string dropGuid;
@@ -360,6 +476,12 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     static bool s_gizmoWasUsing = false;
     GameObject* sel = ctx.Selected();
     bool gizmoHot = false;
+    // 타일 칠하기 중이면 기즈모 대신 칠하기 (게임 카메라 화면 제외)
+    Tilemap* paintMap = (sel && ctx.tileTool != TileTool::None && !frame.usingGameCamera) ? sel->GetComponent<Tilemap>() : nullptr;
+    if (paintMap) {
+        sel = nullptr; // 아래 기즈모 건너뜀
+        TilePaintInViewport(ctx, *paintMap, frame.camera, aspect, origin, avail, hovered && !client.IsBusy(), dl);
+    }
     // 게임 카메라 화면(PIE)에는 기즈모를 띄우지 않는다 — 편집은 Hierarchy/Details 로
     if (sel && !frame.usingGameCamera && !(pie && ctx.IsPieMouseCaptured()) && !client.IsBusy()) {
         ImGuizmo::SetOrthographic(frame.camera.orthographic);
@@ -422,7 +544,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
         }
     }
     // --- 클릭: 편집 중이면 선택, PIE 중이면 마우스 잡기 (UI 위 클릭·커서 표시 캔버스일 때는 잡지 않음) ---
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !gizmoHot && !client.IsBusy() && !ImGui::GetIO().KeyAlt) {
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !gizmoHot && !paintMap && !client.IsBusy() && !ImGui::GetIO().KeyAlt) {
         if (pie) {
             if (world.UI().IsPointerOverUI() || world.UI().WantsCursor()) {
                 // UI 가 클릭을 받는다

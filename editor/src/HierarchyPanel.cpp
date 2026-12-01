@@ -5,6 +5,7 @@
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
+#include "ce/Tilemap2D.h"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -62,6 +63,7 @@ const char* TypeLabel(const GameObject& o)
 {
     if (o.GetComponent<FirstPersonController>()) return "플레이어";
     if (o.GetComponent<PlatformerController2D>()) return "2D 플레이어";
+    if (o.GetComponent<Tilemap>()) return "타일맵";
     if (o.GetComponent<Collectible2D>()) return "수집 아이템";
     if (auto* rb = o.GetComponent<Rigidbody2D>(); rb && rb->bodyType == BodyType2D::Dynamic) return "2D 물리";
     if (o.GetComponent<SpriteRenderer>())
@@ -231,6 +233,8 @@ void DrawCreateObjectMenuItems(EditorContext& ctx, GameObject* parent)
         if (ImGui::MenuItem("물리 상자")) ctx.CreateObject(CreateKind::Crate2D, parent);
         if (ImGui::MenuItem("물리 공")) ctx.CreateObject(CreateKind::Ball2D, parent);
         if (ImGui::MenuItem("트리거 영역")) ctx.CreateObject(CreateKind::Trigger2D, parent);
+        ImGui::Separator();
+        if (ImGui::MenuItem("타일맵 (칠하기 + 충돌체)")) ctx.CreateObject(CreateKind::Tilemap2D, parent);
         ImGui::EndMenu();
     }
     ImGui::Separator();

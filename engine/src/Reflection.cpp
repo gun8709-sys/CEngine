@@ -5,6 +5,7 @@
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
+#include "ce/Tilemap2D.h"
 #include "ce/GameObject.h"
 #include "ce/Object.h"
 #include "ce/World.h"
@@ -83,6 +84,8 @@ void RegisterEngineTypes()
     CircleCollider2D::StaticType();
     CapsuleCollider2D::StaticType();
     Collectible2D::StaticType();
+    Tilemap::StaticType();
+    TilemapCollider2D::StaticType();
     // 게임 UI
     UICanvas::StaticType();
     UIRect::StaticType();

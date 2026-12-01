@@ -38,8 +38,11 @@ struct PlaySettings
 
 enum class GizmoOp : int { Translate, Rotate, Scale };
 
+// 타일맵 칠하기 도구 (타일 팔레트에서 고르고 Viewport 에서 칠한다)
+enum class TileTool { None, Brush, Erase, Rect };
+
 // 새로 만들 오브젝트 종류 ("게임 오브젝트" 메뉴, Hierarchy + 버튼)
-enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player, Sprite, Player2D, Camera2D, Ground2D, Crate2D, Ball2D, Trigger2D,
+enum class CreateKind { Empty, Cube, Sphere, Plane, Cylinder, Light, Camera, Player, Sprite, Player2D, Camera2D, Ground2D, Crate2D, Ball2D, Trigger2D, Tilemap2D,
                         UICanvas, UIPanel, UIText, UIButton, UIProgressBar }; // UI 는 맨 뒤 (UICanvas 이상 = UI)
 
 // 에디터 상태 한곳 모음 (UE UEditorEngine 의 월드·선택·트랜잭션·PIE 부분 대응).
@@ -135,6 +138,11 @@ public:
     bool    showGrid = true;
     bool    view2D = false;     // 뷰포트 2D 보기 (XY 평면 직교). 직교 주 카메라가 있는 씬을 열면 자동으로 켠다
     bool    showGizmoIcons = true;
+    TileTool tileTool = TileTool::None; // None 이 아니고 타일맵이 선택돼 있으면 Viewport 왼쪽 클릭이 칠하기
+    int      tileBrush = 0;               // 칠할 타일 번호
+    // 지난 프레임 Viewport 이미지 위치(ImGui 화면 좌표)와 카메라 — MCP 가 월드 점을 화면 점으로 바꿀 때 (시연 녹화·자동 시험)
+    float    viewportRect[4] = { 0, 0, 0, 0 };
+    Camera   viewportCamera;
     bool    focusRequested = false; // 선택 오브젝트로 카메라 이동 (F, 더블클릭)
     bool    capturePieOnStart = true; // PIE 시작 즉시 게임이 마우스를 잡는다 (UE 기본 동작)
     bool    pendingPieCapture = false;  // Viewport 패널이 다음 프레임에 처리

@@ -7,7 +7,7 @@
 
 #include "ce/Camera.h"
 
-namespace ce { class GameObject; class EnsembleAsset; }
+namespace ce { class GameObject; class EnsembleAsset; class GpuContext; }
 
 namespace ce::editor {
 
@@ -22,6 +22,7 @@ inline constexpr const char* kDetailsWindow   = "Details";
 inline constexpr const char* kOutputLogWindow = "Output Log";
 inline constexpr const char* kContentBrowserWindow = "Content Browser";
 inline constexpr const char* kEnsembleWindow = "Ensemble";
+inline constexpr const char* kTilePaletteWindow = "Tile Palette";
 
 struct PanelVisibility
 {
@@ -30,6 +31,7 @@ struct PanelVisibility
     bool details   = true;
     bool outputLog = true;
     bool contentBrowser = true;
+    bool tilePalette = true;
 };
 
 // Viewport 패널 입출력
@@ -70,6 +72,10 @@ std::shared_ptr<EnsembleAsset> EnsembleEditorAsset();
 void EnsembleEditorMarkDirty();
 bool EnsembleEditorSave();
 void EnsembleEditorPreview(EditorContext& ctx, uint64_t targetId, float time, bool play);
+
+// 타일 팔레트: 선택한 타일맵의 타일셋에서 타일·도구 고르기 (칠하기는 Viewport 가 한다)
+void DrawTilePalettePanel(bool* open, EditorContext& ctx, GpuContext& gpu);
+void ShutdownTilePalette(GpuContext& gpu);
 
 // 플레이 버튼 묶음 (Viewport 툴바와 메인 메뉴에서 공유)
 void DrawPlayControls(EditorContext& ctx);

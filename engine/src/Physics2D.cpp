@@ -17,9 +17,35 @@ namespace ce {
 
 // ─── 리플렉션 ────────────────────────────────────────────────────────────────
 
+namespace {
+// 스프라이트가 있으면 그 사각형에 맞춘 상자 충돌체 (없으면 1x1)
+void FitBoxToSprite(Object* added)
+{
+    auto* box = static_cast<BoxCollider2D*>(added);
+    if (auto* sr = box->Owner()->GetComponent<SpriteRenderer>()) {
+        float x0, y0, x1, y1;
+        sr->LocalRect(x0, y0, x1, y1);
+        box->size = { x1 - x0, y1 - y0 };
+        box->offset = { (x0 + x1) * 0.5f, (y0 + y1) * 0.5f };
+    }
+}
+// 수집 아이템: 스프라이트 크기에 맞춘 원 트리거
+void FitTriggerCircle(Object* added)
+{
+    auto* c = static_cast<CircleCollider2D*>(added);
+    c->isTrigger = true;
+    if (auto* sr = c->Owner()->GetComponent<SpriteRenderer>()) {
+        float x0, y0, x1, y1;
+        sr->LocalRect(x0, y0, x1, y1);
+        c->radius = std::max(std::min(x1 - x0, y1 - y0) * 0.45f, 0.05f);
+        c->offset = { (x0 + x1) * 0.5f, (y0 + y1) * 0.5f };
+    }
+}
+} // namespace
+
 CE_IMPLEMENT_CLASS(Rigidbody2D, "2D 강체")
 {
-    type.EnumProperty(&Rigidbody2D::bodyType, "bodyType", "몸체 종류",
+    type.Require(Collider2D::StaticType(), &BoxCollider2D::StaticType(), &FitBoxToSprite);    type.EnumProperty(&Rigidbody2D::bodyType, "bodyType", "몸체 종류",
                       { { 0, "Static", "정적 (움직이지 않음)" }, { 1, "Kinematic", "키네마틱 (스크립트로 이동)" }, { 2, "Dynamic", "동적 (물리로 이동)" } });
     type.Property(&Rigidbody2D::gravityScale, "gravityScale", "중력 배율").Range(-100.0f, 100.0f).Speed(0.01f);
     type.Property(&Rigidbody2D::linearDamping, "linearDamping", "이동 감쇠").Range(0.0f, 100.0f).Speed(0.01f);
@@ -56,6 +82,7 @@ CE_IMPLEMENT_CLASS(CapsuleCollider2D, "2D 캡슐 충돌체")
 
 CE_IMPLEMENT_CLASS(Collectible2D, "2D 수집 아이템")
 {
+    type.Require(Collider2D::StaticType(), &CircleCollider2D::StaticType(), &FitTriggerCircle);
     type.Property(&Collectible2D::collector, "collector", "수집자 이름").Tooltip("비우면 2D 플랫포머 이동이 붙은 오브젝트");
     type.Property(&Collectible2D::value, "value", "점수").Range(-1000000.0f, 1000000.0f);
     type.Property(&Collectible2D::counterText, "counterText", "점수 글자 오브젝트").Tooltip("UIText 가 붙은 오브젝트 이름");

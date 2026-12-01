@@ -14,6 +14,7 @@
 #include "ce/Steam.h"
 #include "ce/Profiler.h"
 #include "ce/SceneRenderer.h"
+#include "ce/Tilemap2D.h"
 #include "Packager.h"
 
 #ifdef _WIN32
@@ -327,14 +328,14 @@ const std::vector<Tool>& Tools()
         { "object_get", "오브젝트의 모든 속성(트랜스폼)과 컴포넌트 속성", R"({"id":{"type":"string","description":"오브젝트 ID(16진수) 또는 이름"}})",
           [](ToolCtx& t, const json& a) { return ObjectFull(*FindObject(t.ctx, a)); } },
         // ── 오브젝트 편집 ──
-        { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player|sprite|player2d|camera2d|ground2d|crate2d|ball2d|trigger2d|ui_canvas|ui_panel|ui_text|ui_button|ui_progress (UI 요소는 캔버스가 없으면 자동 생성)",
+        { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player|sprite|player2d|camera2d|ground2d|crate2d|ball2d|trigger2d|tilemap2d|ui_canvas|ui_panel|ui_text|ui_button|ui_progress (UI 요소는 캔버스가 없으면 자동 생성)",
           R"({"kind":{"type":"string"},"name":{"type":"string"},"parent":{"type":"string"},"position":{"type":"array","items":{"type":"number"}}})",
           [](ToolCtx& t, const json& a) {
               static const std::map<std::string, CreateKind> kinds = { { "empty", CreateKind::Empty }, { "cube", CreateKind::Cube },
                   { "sphere", CreateKind::Sphere }, { "plane", CreateKind::Plane }, { "cylinder", CreateKind::Cylinder },
                   { "light", CreateKind::Light }, { "camera", CreateKind::Camera }, { "player", CreateKind::Player },
                   { "sprite", CreateKind::Sprite }, { "player2d", CreateKind::Player2D }, { "camera2d", CreateKind::Camera2D }, { "ground2d", CreateKind::Ground2D },
-                  { "crate2d", CreateKind::Crate2D }, { "ball2d", CreateKind::Ball2D }, { "trigger2d", CreateKind::Trigger2D },
+                  { "crate2d", CreateKind::Crate2D }, { "ball2d", CreateKind::Ball2D }, { "trigger2d", CreateKind::Trigger2D }, { "tilemap2d", CreateKind::Tilemap2D },
                   { "ui_canvas", CreateKind::UICanvas }, { "ui_panel", CreateKind::UIPanel }, { "ui_text", CreateKind::UIText },
                   { "ui_button", CreateKind::UIButton }, { "ui_progress", CreateKind::UIProgressBar } };
               auto it = kinds.find(a.value("kind", "empty"));
@@ -386,7 +387,7 @@ const std::vector<Tool>& Tools()
               const TypeInfo* type = TypeRegistry::Find(a.value("type", ""));
               if (!type || !type->IsA(Component::StaticType())) Fail("컴포넌트 타입이 아닙니다");
               t.ctx.BeginChange();
-              Component* c = o->AddComponent(*type);
+              Component* c = o->AddComponentWithRequirements(*type);
               if (!c) Fail("추가 실패");
               if (a.contains("properties")) detail::ReadProperties(*c, a["properties"]);
               t.ctx.MarkDirty();
@@ -410,6 +411,70 @@ const std::vector<Tool>& Tools()
               detail::ReadProperties(*c, a.value("properties", json::object()));
               t.ctx.MarkDirty();
               return ObjectFull(*o);
+          } },
+        // ── 타일맵 ──
+        { "tilemap_set_tiles", "타일맵 칸 칠하기. cells=[[x,y,타일번호],...] (번호 -1 = 지우기), rect={x0,y0,x1,y1,tile} 사각형 채우기, clear=true 면 먼저 모두 지움",
+          R"({"id":{"type":"string"},"cells":{"type":"array"},"rect":{"type":"object"},"clear":{"type":"boolean"}})",
+          [](ToolCtx& t, const json& a) {
+              GameObject* o = FindObject(t.ctx, a);
+              auto* tm = o->GetComponent<Tilemap>();
+              if (!tm) Fail("타일맵 컴포넌트가 없습니다");
+              t.ctx.BeginChange();
+              int changed = 0;
+              if (a.value("clear", false)) {
+                  changed += tm->TileCount();
+                  tm->ClearAll();
+              }
+              if (a.contains("cells") && a["cells"].is_array())
+                  for (const json& c : a["cells"]) {
+                      if (!c.is_array() || c.size() < 3) Fail("cells 항목은 [x,y,타일번호]");
+                      changed += tm->SetTile(c[0].get<int>(), c[1].get<int>(), c[2].get<int>()) ? 1 : 0;
+                  }
+              if (a.contains("rect") && a["rect"].is_object()) {
+                  const json& r = a["rect"];
+                  const int x0 = r.value("x0", 0), y0 = r.value("y0", 0), x1 = r.value("x1", 0), y1 = r.value("y1", 0);
+                  if (static_cast<long long>(std::abs(x1 - x0) + 1) * (std::abs(y1 - y0) + 1) > 1000000) Fail("사각형이 너무 큽니다 (최대 100만 칸)");
+                  changed += tm->FillRect(x0, y0, x1, y1, r.value("tile", 0));
+              }
+              t.ctx.MarkDirty();
+              return json{ { "changed", changed }, { "count", tm->TileCount() } };
+          } },
+        { "tilemap_get", "타일맵 칸 목록 [[x,y,타일번호],...] 과 타일셋 격자·충돌 사각형 수", R"({"id":{"type":"string"}})",
+          [](ToolCtx& t, const json& a) {
+              GameObject* o = FindObject(t.ctx, a);
+              auto* tm = o->GetComponent<Tilemap>();
+              if (!tm) Fail("타일맵 컴포넌트가 없습니다");
+              json cells = json::array();
+              tm->ForEachTile([&](int x, int y, int tile) { cells.push_back({ x, y, tile }); });
+              int cols = 1, rows = 1;
+              tm->TilesetGrid(cols, rows);
+              return json{ { "count", tm->TileCount() }, { "columns", cols }, { "rows", rows },
+                           { "solidRects", tm->SolidRects().size() }, { "cells", cells } };
+          } },
+        { "viewport_world_to_screen", "월드 점들을 화면 좌표(데스크톱 픽셀)로 바꾼다 — 마우스 자동 조작용. points=[[x,y,z],...]", R"({"points":{"type":"array"}})",
+          [](ToolCtx& t, const json& a) {
+              const float* r = t.ctx.viewportRect;
+              if (r[2] <= 0 || r[3] <= 0) Fail("뷰포트가 아직 그려지지 않았습니다");
+              const Mat4 vp = t.ctx.viewportCamera.ViewProjMatrix(r[2] / r[3]);
+              json out = json::array();
+              for (const json& p : a.value("points", json::array())) {
+                  if (!p.is_array() || p.size() < 2) Fail("points 항목은 [x,y,z]");
+                  const Vec3 w{ p[0].get<float>(), p[1].get<float>(), p.size() > 2 ? p[2].get<float>() : 0.0f };
+                  const Vec3 c = vp.TransformPoint(w);
+                  out.push_back({ r[0] + (c.x * 0.5f + 0.5f) * r[2], r[1] + (0.5f - c.y * 0.5f) * r[3] });
+              }
+              return json{ { "points", out }, { "rect", { r[0], r[1], r[2], r[3] } } };
+          } },
+        { "tile_tool", "에디터 타일 칠하기 도구 선택: tool=none|brush|erase|rect, tile=칠할 타일 번호", R"({"tool":{"type":"string"},"tile":{"type":"integer"}})",
+          [](ToolCtx& t, const json& a) {
+              const std::string tool = a.value("tool", "");
+              if (tool == "none") t.ctx.tileTool = TileTool::None;
+              else if (tool == "brush") t.ctx.tileTool = TileTool::Brush;
+              else if (tool == "erase") t.ctx.tileTool = TileTool::Erase;
+              else if (tool == "rect") t.ctx.tileTool = TileTool::Rect;
+              else if (!tool.empty()) Fail("tool 은 none|brush|erase|rect");
+              if (a.contains("tile")) t.ctx.tileBrush = std::max(0, a["tile"].get<int>());
+              return json{ { "tool", tool }, { "tile", t.ctx.tileBrush } };
           } },
         // ── 씬 파일·실행 취소 ──
         { "scene_save", "씬 저장 (path 가 있으면 다른 이름으로)", R"({"path":{"type":"string"}})",

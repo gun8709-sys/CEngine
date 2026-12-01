@@ -191,6 +191,7 @@ void DrawPropertyTable(EditorContext& ctx, Object& obj, std::initializer_list<co
     ImGui::TableSetupColumn("값", ImGuiTableColumnFlags_WidthStretch, 0.62f);
     const char* currentCategory = nullptr;
     obj.GetType().ForEachProperty([&](const PropertyInfo& p) {
+        if (p.hidden) return;
         for (const char* s : skip)
             if (SDL_strcmp(s, p.name) == 0) return;
         if (p.category && (!currentCategory || SDL_strcmp(currentCategory, p.category) != 0) && MatchFilter(p.displayName)) {
@@ -230,6 +231,7 @@ void ResetToDefaults(Component& c)
     if (!c.GetType().factory) return;
     std::unique_ptr<Object> fresh(c.GetType().factory());
     c.GetType().ForEachProperty([&](const PropertyInfo& p) {
+        if (p.hidden) return; // 칠한 타일 같은 데이터는 초기화하지 않는다
         switch (p.type) {
         case PropertyType::Bool:   p.Get<bool>(&c) = p.Get<bool>(fresh.get()); break;
         case PropertyType::Int:
@@ -318,7 +320,7 @@ void DrawComponents(EditorContext& ctx, GameObject& o)
             SDL_snprintf(label, sizeof(label), "%s  (%s)", t->displayName, t->name);
             if (ImGui::Selectable(label)) {
                 ctx.BeginChange();
-                o.AddComponent(*t);
+                o.AddComponentWithRequirements(*t); // 필수 컴포넌트도 함께 (빈 오브젝트에 하나만 붙여도 동작)
                 ctx.MarkDirty();
             }
         }

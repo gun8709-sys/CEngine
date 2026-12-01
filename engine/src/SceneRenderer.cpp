@@ -3,6 +3,7 @@
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
+#include "ce/Tilemap2D.h"
 #include "ce/GpuContext.h"
 #include "ce/JobSystem.h"
 #include "GpuUpload.h"
@@ -546,10 +547,12 @@ void SceneRenderer::BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World
     m_spriteBatches.clear();
     struct Item
     {
-        const SpriteRenderer* sr;
+        const SpriteRenderer* sr; // 둘 중 하나
+        const Tilemap*        tm;
         Mat4                  m;
         float                 depth; // 카메라 앞쪽 거리 (멀수록 큼)
         SDL_GPUTexture*       tex;
+        int Order() const { return sr ? sr->sortingOrder : tm->sortingOrder; }
     };
     static std::vector<Item> items;
     items.clear();
@@ -558,24 +561,61 @@ void SceneRenderer::BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World
         if (!o.active) return false;
         if (auto* sr = o.GetComponent<SpriteRenderer>(); sr && sr->enabled && sr->color.a > 0.0f) {
             const Mat4 m = o.WorldMatrix();
-            items.push_back({ sr, m, Dot(m.GetTranslation() - eye, fwd), nullptr });
+            items.push_back({ sr, nullptr, m, Dot(m.GetTranslation() - eye, fwd), nullptr });
+        }
+        if (auto* tm = o.GetComponent<Tilemap>(); tm && tm->enabled && tm->color.a > 0.0f && tm->TileCount() > 0) {
+            const Mat4 m = o.WorldMatrix();
+            items.push_back({ nullptr, tm, m, Dot(m.GetTranslation() - eye, fwd), nullptr });
         }
         return true;
     });
     if (items.empty()) return;
     // 순서: sortingOrder 작은 것 → 먼 것 먼저 (뒤에서 앞으로 반투명 합성). 같으면 계층 순서 유지
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-        if (a.sr->sortingOrder != b.sr->sortingOrder) return a.sr->sortingOrder < b.sr->sortingOrder;
+        if (a.Order() != b.Order()) return a.Order() < b.Order();
         return a.depth > b.depth;
     });
-    for (Item& it : items) it.tex = GetTexture(it.sr->texture, m_white); // 업로드는 패스 밖 (여기)
+    size_t quads = 0;
+    for (Item& it : items) { // 업로드는 패스 밖 (여기)
+        it.tex = GetTexture(it.sr ? it.sr->texture : it.tm->tileset, m_white);
+        quads += it.sr ? 1 : static_cast<size_t>(it.tm->TileCount());
+    }
 
-    const uint32_t vcount = static_cast<uint32_t>(items.size() * 6);
+    const uint32_t vcount = static_cast<uint32_t>(quads * 6);
     auto* dst = static_cast<ParticleVertex*>(MapDynamic(m_gpu->Device(), m_spriteBuffer, m_spriteTransfer, m_spriteCapacity, vcount,
                                                         sizeof(ParticleVertex), SDL_GPU_BUFFERUSAGE_VERTEX));
     if (!dst) return;
     uint32_t n = 0;
+    static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+    const auto addBatch = [&](SDL_GPUTexture* tex, SDL_GPUSampler* samp, bool add, uint32_t first, uint32_t count) {
+        if (!m_spriteBatches.empty() && m_spriteBatches.back().texture == tex && m_spriteBatches.back().sampler == samp &&
+            m_spriteBatches.back().additive == add && m_spriteBatches.back().first + m_spriteBatches.back().count == first)
+            m_spriteBatches.back().count += count;
+        else
+            m_spriteBatches.push_back({ tex, samp, add, first, count });
+    };
     for (const Item& it : items) {
+        if (it.tm) { // 타일맵: 칸마다 사각형 하나 (같은 텍스처라 한 번에 그린다)
+            const Tilemap& tm = *it.tm;
+            const float cs = tm.cellSize;
+            const float cr = ToLinear(tm.color.r), cg = ToLinear(tm.color.g), cb = ToLinear(tm.color.b), ca = std::clamp(tm.color.a, 0.0f, 1.0f);
+            const uint32_t first = n;
+            tm.ForEachTile([&](int x, int y, int t) {
+                float u0, v0, u1, v1;
+                tm.TileUV(t, u0, v0, u1, v1);
+                const float x0 = static_cast<float>(x) * cs, y0 = static_cast<float>(y) * cs, x1 = x0 + cs, y1 = y0 + cs;
+                const Vec3 q[4] = { it.m.TransformPoint({ x0, y0, 0 }), it.m.TransformPoint({ x1, y0, 0 }), it.m.TransformPoint({ x1, y1, 0 }),
+                                    it.m.TransformPoint({ x0, y1, 0 }) };
+                const float uv[4][2] = { { u0, v1 }, { u1, v1 }, { u1, v0 }, { u0, v0 } };
+                for (int i = 0; i < 6; ++i) {
+                    const int k = idx[i];
+                    dst[n + i] = { q[k].x, q[k].y, q[k].z, uv[k][0], uv[k][1], cr, cg, cb, ca };
+                }
+                n += 6;
+            });
+            addBatch(it.tex, tm.filter == SpriteFilter::Point ? m_pointClamp : m_linearClamp, false, first, n - first);
+            continue;
+        }
         const SpriteRenderer& sr = *it.sr;
         float x0, y0, x1, y1, u0, v0, u1, v1;
         sr.LocalRect(x0, y0, x1, y1);
@@ -585,22 +625,17 @@ void SceneRenderer::BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World
         const float uv[4][2] = { { u0, v1 }, { u1, v1 }, { u1, v0 }, { u0, v0 } };
         const bool add = sr.blend == SpriteBlend::Additive;
         const float cr = ToLinear(sr.color.r), cg = ToLinear(sr.color.g), cb = ToLinear(sr.color.b), ca = std::clamp(sr.color.a, 0.0f, 1.0f);
-        static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
         for (int i = 0; i < 6; ++i) {
             const int k = idx[i];
             dst[n + i] = { q[k].x, q[k].y, q[k].z, uv[k][0], uv[k][1], cr, cg, cb, ca };
         }
         SDL_GPUSampler* samp = sr.IsTiling() ? (sr.filter == SpriteFilter::Point ? m_pointRepeat : m_linearRepeat)
                                              : (sr.filter == SpriteFilter::Point ? m_pointClamp : m_linearClamp);
-        if (!m_spriteBatches.empty() && m_spriteBatches.back().texture == it.tex && m_spriteBatches.back().sampler == samp &&
-            m_spriteBatches.back().additive == add)
-            m_spriteBatches.back().count += 6;
-        else
-            m_spriteBatches.push_back({ it.tex, samp, add, n, 6 });
+        addBatch(it.tex, samp, add, n, 6);
         n += 6;
     }
     UnmapAndUpload(m_gpu->Device(), cmd, m_spriteBuffer, m_spriteTransfer, n * static_cast<uint32_t>(sizeof(ParticleVertex)));
-    m_stats.sprites = static_cast<uint32_t>(items.size());
+    m_stats.sprites = n / 6;
 }
 
 SceneRenderer::GpuMesh* SceneRenderer::GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh)

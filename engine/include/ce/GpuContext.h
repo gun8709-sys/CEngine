@@ -32,6 +32,8 @@ public:
 
     // 정점/인덱스 등 정적 버퍼를 만들고 데이터 업로드
     SDL_GPUBuffer* CreateBufferWithData(SDL_GPUBufferUsageFlags usage, const void* data, uint32_t size) const;
+    // RGBA8 픽셀로 2D 텍스처 생성 (밉맵 없음, 바로 업로드). srgb=false 면 값 그대로 (에디터 미리보기용)
+    SDL_GPUTexture* CreateTextureWithData(uint32_t width, uint32_t height, const void* rgba8, bool srgb) const;
 
 private:
     SDL_GPUDevice* m_device = nullptr;

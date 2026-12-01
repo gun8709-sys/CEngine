@@ -324,6 +324,7 @@ void EditorApp::DrawMainMenu()
         ImGui::MenuItem(kOutputLogWindow, nullptr, &m_panels.outputLog);
         ImGui::MenuItem(kContentBrowserWindow, nullptr, &m_panels.contentBrowser);
         ImGui::MenuItem(kEnsembleWindow, nullptr, &m_ctx.showEnsembleEditor);
+        ImGui::MenuItem(kTilePaletteWindow, nullptr, &m_panels.tilePalette);
         ImGui::Separator();
         if (ImGui::MenuItem("레이아웃 초기화")) m_resetLayout = true;
         ImGui::EndMenu();
@@ -420,6 +421,7 @@ void EditorApp::BuildDefaultLayout(unsigned int dockspaceId)
     ImGui::DockBuilderDockWindow(kContentBrowserWindow, bottom);
     ImGui::DockBuilderDockWindow(kOutputLogWindow, bottom);
     ImGui::DockBuilderDockWindow(kEnsembleWindow, bottom);
+    ImGui::DockBuilderDockWindow(kTilePaletteWindow, bottom);
     ImGui::DockBuilderFinish(dockspaceId);
 }
 
@@ -597,6 +599,7 @@ SDL_AppResult EditorApp::Tick()
     if (m_panels.details) DrawDetailsPanel(&m_panels.details, m_ctx);
     if (m_panels.outputLog) DrawOutputLogPanel(&m_panels.outputLog);
     if (m_panels.contentBrowser) DrawContentBrowserPanel(&m_panels.contentBrowser, m_ctx, m_window);
+    if (m_panels.tilePalette) DrawTilePalettePanel(&m_panels.tilePalette, m_ctx, m_gpu);
     DrawEnsembleEditor(&m_ctx.showEnsembleEditor, m_ctx);
     DrawControlsHelp();
     DrawProjectSettings();
@@ -763,6 +766,7 @@ void EditorApp::Shutdown()
             ImGui_ImplSDLGPU3_Shutdown();
             ImGui::DestroyContext();
         }
+        ShutdownTilePalette(m_gpu);
         m_viewport.Shutdown();
         if (m_editorCapture) SDL_ReleaseGPUTexture(m_gpu.Device(), m_editorCapture);
         m_editorCapture = nullptr;

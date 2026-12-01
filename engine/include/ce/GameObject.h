@@ -92,6 +92,10 @@ public:
     // --- 컴포넌트 ---
     Component* AddComponent(const TypeInfo& type);
     template <class T> T* AddComponent() { return static_cast<T*>(AddComponent(T::StaticType())); }
+    // 붙이고 필수 컴포넌트까지 채운다 (에디터 "컴포넌트 추가"·MCP 가 쓴다 — 빈 오브젝트에 하나만 붙여도 바로 동작)
+    Component* AddComponentWithRequirements(const TypeInfo& type);
+    // type 이 요구하는 컴포넌트 중 빠진 것을 기본값으로 붙인다 (재귀, 이미 있으면 그대로). 붙인 개수
+    int AddRequiredComponents(const TypeInfo& type, int depth = 0);
     template <class T> T* GetComponent() const
     {
         for (const auto& c : m_components)

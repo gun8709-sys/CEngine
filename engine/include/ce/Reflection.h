@@ -56,6 +56,7 @@ struct PropertyInfo
     std::vector<EnumEntry> enumEntries;
     AssetType    assetType = AssetType::Unknown; // Asset 속성이 받는 애셋 종류
     bool         multiline = false;
+    bool         hidden = false; // Details 에 표시하지 않음 (직렬화·MCP 는 그대로)
     std::function<void*(Object*)> access; // 객체 → 멤버 주소
 
     template <class T> T& Get(Object* o) const { return *static_cast<T*>(access(o)); }
@@ -67,6 +68,7 @@ struct PropertyInfo
     PropertyInfo& Category(const char* c) { category = c; return *this; }
     PropertyInfo& Tooltip(const char* t) { tooltip = t; return *this; }
     PropertyInfo& Accepts(AssetType t) { assetType = t; return *this; }
+    PropertyInfo& Hidden() { hidden = true; return *this; }
     PropertyInfo& Multiline() { multiline = true; return *this; } // 문자열을 여러 줄 입력칸으로
 };
 
@@ -80,6 +82,17 @@ template <> struct PropertyTypeOf<Color>       { static constexpr PropertyType v
 template <> struct PropertyTypeOf<std::string> { static constexpr PropertyType value = PropertyType::String; };
 template <> struct PropertyTypeOf<AssetRef>    { static constexpr PropertyType value = PropertyType::Asset; };
 
+struct TypeInfo;
+
+// 필수 컴포넌트 (Unity RequireComponent 대응): 이 컴포넌트를 붙이거나 플레이를 시작할 때 type(또는 그 파생)이
+// 같은 오브젝트에 없으면 defaultType(없으면 type)을 자동으로 붙이고 init 으로 초기값을 맞춘다
+struct ComponentRequirement
+{
+    const TypeInfo* type = nullptr;
+    const TypeInfo* defaultType = nullptr;
+    void (*init)(Object* added) = nullptr;
+};
+
 struct TypeInfo
 {
     const char*            name = "";        // C++ 클래스 이름 = 직렬화 타입 키
@@ -88,6 +101,13 @@ struct TypeInfo
     std::function<Object*()> factory;        // 추상 타입이면 비어 있음
     std::vector<PropertyInfo> properties;    // 이 클래스가 선언한 것만 (부모 것은 super 로)
     bool                   hiddenInEditor = false; // "컴포넌트 추가" 목록에서 숨김
+    std::vector<ComponentRequirement> requirements; // 이 클래스가 선언한 것만 (부모 것은 super 로)
+
+    TypeInfo& Require(const TypeInfo& base, const TypeInfo* defaultType = nullptr, void (*init)(Object*) = nullptr)
+    {
+        requirements.push_back({ &base, defaultType, init });
+        return *this;
+    }
 
     bool IsA(const TypeInfo& other) const
     {

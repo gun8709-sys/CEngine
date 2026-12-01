@@ -2,6 +2,7 @@
 #include "ce/Components.h"
 #include "ce/Sprite2D.h"
 #include "ce/Physics2D.h"
+#include "ce/Tilemap2D.h"
 #include "ce/DemoScene.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
@@ -421,7 +422,7 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
     World& w = ActiveWorld();
     BeginChange();
     const char* names[] = { "GameObject", "Cube", "Sphere", "Plane", "Cylinder", "Directional Light", "Camera", "Player",
-                            "Sprite", "Player2D", "Camera2D", "Ground2D", "Crate", "Ball", "Trigger",
+                            "Sprite", "Player2D", "Camera2D", "Ground2D", "Crate", "Ball", "Trigger", "Tilemap",
                             "Canvas", "Panel", "Text", "Button", "Progress Bar" };
     const bool isUI = kind >= CreateKind::UICanvas;
     // UI 요소는 캔버스 아래에 둔다: 부모 쪽에 캔버스가 없으면 캔버스를 먼저 만든다 (Unity 와 같은 동작)
@@ -527,6 +528,12 @@ GameObject* EditorContext::CreateObject(CreateKind kind, GameObject* parent)
         o->AddComponent<CircleCollider2D>()->restitution = 0.5f;
         break;
     }
+    case CreateKind::Tilemap2D: // 타일맵 + 충돌체 (타일셋은 Details 에서 지정, 칠하기는 타일 팔레트)
+        o->AddComponent<Tilemap>();
+        o->AddComponent<TilemapCollider2D>();
+        o->position = { std::floor(o->position.x), std::floor(o->position.y), 0.0f };
+        tileTool = TileTool::Brush;
+        break;
     case CreateKind::Trigger2D: // 트리거 영역 (보이지 않음): 들어옴·나감 알림만
         o->AddComponent<BoxCollider2D>()->isTrigger = true;
         break;

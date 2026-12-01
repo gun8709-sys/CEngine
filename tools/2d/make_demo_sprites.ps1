@@ -6,6 +6,7 @@ param([string]$OutDir = "$PSScriptRoot/../../content/source/2d")
 #   Cloud.png  : 32x16 구름
 #   Crate.png  : 16x16 나무 상자 (물리 상자)
 #   Ball.png   : 16x16 공 (원 충돌체)
+#   Tiles.png  : 타일셋 16x16 칸 8x2 (땅·돌·벽돌·발판·얼음·장식)
 Add-Type -AssemblyName System.Drawing
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
@@ -126,4 +127,46 @@ Rect $ball 4 4 2 2 $white
 Rect $ball 2 7 12 2 $white
 $ball.Save("$OutDir/Ball.png", [System.Drawing.Imaging.ImageFormat]::Png)
 
-"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png)"
+# ── 타일셋 (16x16 칸 8x2, 왼쪽 위 0번) ──
+#  0 풀 윗면  1 흙  2 돌 블록  3 벽돌  4 나무 발판  5 얼음  6 풀 왼끝  7 풀 오른끝
+#  8 자갈 흙  9 금 간 돌  10 철판  11 금 블록  12 덤불(장식)  13 꽃(장식)  14 사다리(장식)  15 표지판(장식)
+$ts = New-Sheet 128 32
+function T([int]$i) { return @((($i % 8) * 16), ([math]::Floor($i / 8) * 16)) }
+function TR([int]$i, [int]$x, [int]$y, [int]$w, [int]$h, $col) { $o = T $i; Rect $ts ($o[0] + $x) ($o[1] + $y) $w $h $col }
+$dirt = C "#8A5A3B"; $dirtD = C "#6E4530"; $dirtL = C "#A8754F"; $grass = C "#58B947"; $grassL = C "#8BE070"; $grassD = C "#3F8E33"
+$stone = C "#8E96A3"; $stoneD = C "#646B78"; $stoneL = C "#B7BEC9"; $brick = C "#B5523B"; $brickD = C "#7E3526"; $mortar = C "#D9C3A5"
+$plank = C "#C48A4A"; $plankD = C "#8A5A2B"; $ice = C "#A8E4F5"; $iceL = C "#E6FAFF"; $iceD = C "#6FC0DD"
+$metal = C "#9BA7B4"; $metalD = C "#5F6B78"; $gold = C "#FFC83D"; $goldD = C "#D9921A"; $goldL = C "#FFF3B0"
+$rnd = New-Object System.Random 11
+foreach ($i in @(0, 1, 6, 7, 8)) { TR $i 0 0 16 16 $dirt; for ($k = 0; $k -lt 10; $k++) { TR $i $rnd.Next(0, 15) $rnd.Next(2, 15) 2 1 $dirtD } }
+foreach ($i in @(0, 6, 7)) { TR $i 0 0 16 4 $grass; TR $i 0 0 16 1 $grassL; foreach ($x in @(1, 5, 9, 13)) { TR $i $x 4 1 1 $grass }; foreach ($x in @(3, 11)) { TR $i $x 5 1 1 $grassD } }
+TR 6 0 0 2 16 $grassD; TR 6 0 0 1 16 $grass
+TR 7 14 0 2 16 $grassD; TR 7 15 0 1 16 $grass
+for ($k = 0; $k -lt 7; $k++) { TR 8 $rnd.Next(1, 13) $rnd.Next(1, 13) 3 2 $stoneD; }
+# 돌 블록 · 금 간 돌
+foreach ($i in @(2, 9)) { TR $i 0 0 16 16 $stone; TR $i 0 0 16 1 $stoneL; TR $i 0 0 1 16 $stoneL; TR $i 0 15 16 1 $stoneD; TR $i 15 0 1 16 $stoneD }
+TR 2 4 5 3 2 $stoneD; TR 2 10 10 2 2 $stoneD
+foreach ($pt in @(@(8, 2), @(7, 3), @(7, 4), @(8, 5), @(9, 6), @(9, 7), @(8, 8), @(10, 8), @(11, 9), @(7, 9), @(6, 10))) { TR 9 $pt[0] $pt[1] 1 1 $stoneD }
+# 벽돌
+TR 3 0 0 16 16 $mortar
+foreach ($row in 0..3) { $y = $row * 4; $off = if ($row % 2) { 4 } else { 0 }
+    for ($x = -8 + $off; $x -lt 16; $x += 8) { $x0 = [Math]::Max($x, 0); $w = [Math]::Min($x + 7, 16) - $x0; if ($w -gt 0) { TR 3 $x0 $y $w 3 $brick; TR 3 $x0 ($y + 2) $w 1 $brickD } } }
+# 나무 발판 (위쪽 절반만 — 얇은 발판 느낌)
+TR 4 0 0 16 6 $plank; TR 4 0 5 16 1 $plankD; TR 4 0 0 16 1 (C "#E0A868"); TR 4 3 1 1 1 $plankD; TR 4 12 1 1 1 $plankD; TR 4 7 2 2 1 $plankD
+# 얼음
+TR 5 0 0 16 16 $ice; TR 5 0 0 16 2 $iceL; TR 5 0 14 16 2 $iceD; TR 5 3 4 1 5 $iceL; TR 5 4 4 1 2 $iceL; TR 5 11 8 3 1 $iceL
+# 철판
+TR 10 0 0 16 16 $metal; TR 10 0 0 16 1 $stoneL; TR 10 0 15 16 1 $metalD; TR 10 15 0 1 16 $metalD
+foreach ($pt in @(@(2, 2), @(13, 2), @(2, 13), @(13, 13))) { TR 10 $pt[0] $pt[1] 1 1 $metalD }
+# 금 블록
+TR 11 0 0 16 16 $gold; TR 11 0 0 16 2 $goldL; TR 11 0 14 16 2 $goldD; TR 11 0 0 2 16 $goldL; TR 11 14 0 2 16 $goldD; TR 11 5 5 6 6 $goldD; TR 11 6 6 4 4 $gold
+# 덤불 · 꽃 · 사다리 · 표지판 (장식, 투명 배경)
+$bush = C "#3F9E3A"; $bushL = C "#6BCB52"
+TR 12 2 8 12 8 $bush; TR 12 4 5 8 4 $bush; TR 12 5 6 3 2 $bushL; TR 12 9 9 3 2 $bushL
+TR 13 7 8 1 8 $grassD; TR 13 5 4 5 4 (C "#FF6F91"); TR 13 7 5 1 2 (C "#FFE14D"); TR 13 5 10 2 1 $grass; TR 13 8 12 2 1 $grass
+TR 14 2 0 2 16 $plankD; TR 14 12 0 2 16 $plankD; foreach ($y in @(2, 7, 12)) { TR 14 4 $y 8 2 $plank }
+TR 15 7 8 2 8 $plankD; TR 15 1 2 14 7 $plank; TR 15 1 8 14 1 $plankD; TR 15 3 4 10 1 $plankD; TR 15 3 6 7 1 $plankD
+foreach ($i in @(12, 13, 14, 15)) { $o = T $i; Outline $ts $o[0] 16 16 (C "#1D2A1A") }
+$ts.Save("$OutDir/Tiles.png", [System.Drawing.Imaging.ImageFormat]::Png)
+
+"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png, Tiles.png)"

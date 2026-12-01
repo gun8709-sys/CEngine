@@ -130,4 +130,45 @@ SDL_GPUBuffer* GpuContext::CreateBufferWithData(SDL_GPUBufferUsageFlags usage, c
     return buffer;
 }
 
+SDL_GPUTexture* GpuContext::CreateTextureWithData(uint32_t width, uint32_t height, const void* rgba8, bool srgb) const
+{
+    if (!width || !height || !rgba8) return nullptr;
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ti.width = width;
+    ti.height = height;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    SDL_GPUTexture* tex = SDL_CreateGPUTexture(m_device, &ti);
+    if (!tex) return nullptr;
+    const uint32_t bytes = width * height * 4;
+    SDL_GPUTransferBufferCreateInfo tbi{ SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes, 0 };
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(m_device, &tbi);
+    void* mapped = tb ? SDL_MapGPUTransferBuffer(m_device, tb, false) : nullptr;
+    SDL_GPUCommandBuffer* cmd = mapped ? SDL_AcquireGPUCommandBuffer(m_device) : nullptr;
+    if (!cmd) {
+        if (mapped) SDL_UnmapGPUTransferBuffer(m_device, tb);
+        if (tb) SDL_ReleaseGPUTransferBuffer(m_device, tb);
+        SDL_ReleaseGPUTexture(m_device, tex);
+        return nullptr;
+    }
+    std::memcpy(mapped, rgba8, bytes);
+    SDL_UnmapGPUTransferBuffer(m_device, tb);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src{};
+    src.transfer_buffer = tb;
+    SDL_GPUTextureRegion dst{};
+    dst.texture = tex;
+    dst.w = width;
+    dst.h = height;
+    dst.d = 1;
+    SDL_UploadToGPUTexture(copy, &src, &dst, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_SubmitGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(m_device, tb);
+    return tex;
+}
+
 } // namespace ce
