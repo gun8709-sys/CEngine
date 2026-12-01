@@ -394,7 +394,10 @@ bool NeedsBuild(const std::string& projectFile, const char* config, std::string*
     };
     const fs::path exe = P(ProjectEditorExe(projectFile, config));
     if (!Exists(S(exe))) return why("프로젝트 에디터(" + S(exe.filename()) + ")가 아직 빌드되지 않았습니다");
-    const auto exeTime = MTime(exe);
+    const fs::path dll = P(ModuleDllPath(projectFile, config));
+    if (HasSource(projectFile) && !Exists(S(dll))) return why("프로젝트 모듈(" + S(dll.filename()) + ")이 아직 빌드되지 않았습니다");
+    // 소스는 모듈 DLL(핫 리로드로 에디터 exe 보다 자주 바뀐다)과 견준다
+    const auto exeTime = Exists(S(dll)) ? std::max(MTime(dll), MTime(exe)) : MTime(exe);
     std::error_code ec;
     const fs::path src = P(ProjectDirOf(projectFile)) / "Source";
     for (auto it = fs::recursive_directory_iterator(src, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -405,7 +408,7 @@ bool NeedsBuild(const std::string& projectFile, const char* config, std::string*
     }
     // 엔진이 다시 빌드됐으면 (엔진 에디터가 프로젝트 에디터보다 새것) 프로젝트도 다시 빌드
     const fs::path engineExe = P(Project::EngineDir() + "/build/bin/" + config + "/ce_editor.exe");
-    if (Exists(S(engineExe)) && MTime(engineExe) > exeTime) return why("엔진이 프로젝트 모듈보다 새로 빌드됐습니다");
+    if (Exists(S(engineExe)) && MTime(engineExe) > MTime(exe)) return why("엔진이 프로젝트 모듈보다 새로 빌드됐습니다");
     if (reason) reason->clear();
     return false;
 }
@@ -593,7 +596,35 @@ bool BuildProject(const std::string& projectFile, const char* config, std::strin
         err = "빌드 실패 (코드 " + std::to_string(code) + ") — 출력의 error 줄을 확인하세요";
         return false;
     }
+    // 모듈 DLL 은 에디터 exe 의 가져오기 라이브러리에 링크하므로 에디터 다음에 빌드한다 (빌드 의존은 걸지 않았다)
+    if (HasSource(projectFile) && !BuildModule(projectFile, config, false, err, log)) return false;
     CE_LOGI(Editor, "프로젝트 빌드 완료: %s (%s)", ProjectEditorExe(projectFile, config).c_str(), config);
+    return true;
+}
+
+std::string ModuleDllPath(const std::string& projectFile, const char* config)
+{
+    return ProjectDirOf(projectFile) + "/Binaries/" + config + "/" + ProjectNameOf(projectFile) + "Module.dll";
+}
+
+bool BuildModule(const std::string& projectFile, const char* config, bool regenerate, std::string& err, const LineFn& log)
+{
+    const std::string buildDir = ProjectDirOf(projectFile) + "/Intermediate/Build";
+    if (regenerate || !Exists(buildDir + "/CMakeCache.txt")) {
+        std::string sln;
+        if (!GenerateSolution(projectFile, sln, err, log)) return false;
+    }
+    const std::string target = ProjectNameOf(projectFile) + "Module";
+    if (log) log("빌드: " + target + " (" + config + ")");
+    std::vector<std::string> args = { CE_CMAKE_COMMAND, "--build", buildDir, "--config", config, "--target", target, "--parallel" };
+    // MSBuild: 참조 프로젝트(엔진 라이브러리 등) 최신 검사를 건너뛴다 — 모듈 소스만 컴파일·링크 (핫 리로드가 몇 초)
+    if (std::string(CE_CMAKE_GENERATOR).rfind("Visual Studio", 0) == 0)
+        args.insert(args.end(), { "--", "/nodeReuse:false", "/v:minimal", "/nologo", "/p:BuildProjectReferences=false" });
+    const int code = RunProcess(args, log);
+    if (code != 0) {
+        err = "모듈 빌드 실패 (코드 " + std::to_string(code) + ") — 출력의 error 줄을 확인하세요";
+        return false;
+    }
     return true;
 }
 

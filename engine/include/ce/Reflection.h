@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "ce/AssetRef.h"
@@ -171,6 +172,20 @@ public:
     static void Register(TypeInfo& type);
     static const TypeInfo* Find(const std::string& name);
     static const std::vector<TypeInfo*>& All();
+
+    // ─── 핫 리로드 (프로젝트 C++ 모듈 DLL, docs/HOT_RELOAD.md) ───
+    // BeginModuleLoad~EndModuleLoad 사이(모듈 DLL 의 LoadLibrary 정적 초기화)에 등록되는 타입은 같은 이름의 기존 타입을 대체한다.
+    // 이전 TypeInfo 는 지우지 않는다 (이전 DLL 을 내리지 않으므로 그 타입의 기존 객체·CDO 가 계속 유효). 메인 스레드에서 부른다
+    struct ModuleLoadResult
+    {
+        std::vector<TypeInfo*> registered;                          // 이번에 등록된 타입 (새 이름 + 대체)
+        std::vector<std::pair<const TypeInfo*, TypeInfo*>> replaced; // 이전 → 새 (같은 이름)
+    };
+    static void BeginModuleLoad();
+    // commit = false 면 이 범위의 등록·대체를 되돌린다 (DLL 로드 실패)
+    static ModuleLoadResult EndModuleLoad(bool commit = true);
+    // 목록에서 뺀다 (모듈에서 클래스를 지운 경우). 타입 정보 자체는 그대로 살아 있다
+    static bool Unregister(const TypeInfo& type);
 };
 
 namespace detail {

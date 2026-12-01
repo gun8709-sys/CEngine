@@ -16,8 +16,9 @@ C:/CustomEngine/                    엔진 (engine·editor·game 소스, tools, 
   MyGame.slnx                       프로젝트 솔루션 (생성 파일)
   Intermediate/ProjectFiles/        생성된 CMakeLists.txt (엔진을 add_subdirectory)
   Intermediate/Build/               CMake 빌드 트리
-  Binaries/<구성>/MyGameEditor.exe  프로젝트 전용 에디터 (엔진 + 프로젝트 모듈)
-  Binaries/<구성>/MyGame.exe        프로젝트 게임
+  Binaries/<구성>/MyGameEditor.exe  프로젝트 전용 에디터 (엔진, 모듈 DLL 을 불러 쓴다)
+  Binaries/<구성>/MyGameModule.dll 프로젝트 C++ 모듈 — 에디터가 실행 중에 다시 빌드·교체 (핫 리로드, docs/HOT_RELOAD.md)
+  Binaries/<구성>/MyGame.exe        프로젝트 게임 (모듈을 정적으로 포함)
   Saved/                            Logs/, Crashes/, Config/(에디터 레이아웃), Recordings/, PlayTemp_*.scene
   Packaged/                         패키징 결과
 ```

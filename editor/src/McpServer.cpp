@@ -2,6 +2,7 @@
 #include "EditorApp.h"
 #include "EditorContext.h"
 #include "EditorLog.h"
+#include "HotReload.h"
 #include "Panels.h"
 #include "JsonUtil.h" // 엔진 내부: 리플렉션 ↔ JSON
 #include "ce/Asset.h"
@@ -283,6 +284,18 @@ std::string B64(const uint8_t* d, size_t n)
 // ─── 도구 정의 ──────────────────────────────────────────────────────────────
 
 // GC 상태 → JSON (gc_* 도구)
+json HotReloadJson()
+{
+    const HotReload::Status& s = HotReload::GetStatus();
+    return json{ { "state", HotReload::StateName(s.state) },  { "available", s.state != HotReload::State::Unavailable },
+                 { "liveCoding", s.liveCoding },              { "sourcesChanged", s.sourcesChanged },
+                 { "reloadCount", s.reloadCount },            { "finishedCompiles", s.finishedCompiles },
+                 { "lastOk", s.lastOk },                      { "message", s.message },
+                 { "lastBuildSeconds", s.lastBuildSeconds },  { "lastReplacedTypes", s.lastReplacedTypes },
+                 { "lastReplacedComponents", s.lastReplacedComponents }, { "modulePath", s.modulePath },
+                 { "moduleTypes", s.moduleTypes } };
+}
+
 json GcStatsJson()
 {
     const GC::Stats s = GC::GetStats();
@@ -934,12 +947,13 @@ const std::vector<Tool>& Tools()
                   Fail("솔루션 생성 실패: " + err);
               return json{ { "solution", sln }, { "outputTail", lines.size() > 20 ? std::vector<std::string>(lines.end() - 20, lines.end()) : lines } };
           } },
-        { "project_add_cpp_component", "프로젝트 Source 에 C++ 컴포넌트(.h/.cpp) 추가 후 솔루션 재생성. 빌드는 에디터를 다시 열 때", R"({"properties":{"name":{"type":"string"}},"required":["name"]})",
+        { "project_add_cpp_component", "프로젝트 Source 에 C++ 컴포넌트(.h/.cpp) 추가 후 솔루션 재생성. C++ 프로젝트 에디터면 바로 컴파일·핫 리로드 (hot_reload_status 로 완료 확인)", R"({"properties":{"name":{"type":"string"}},"required":["name"]})",
           [](ToolCtx&, const json& a) {
               std::string header, err, sln;
               if (!ProjectTools::AddCppComponent(Project::ProjectFile(), a.value("name", std::string()), header, err)) Fail(err);
               ProjectTools::GenerateSolution(Project::ProjectFile(), sln, err);
-              return json{ { "header", header }, { "solution", sln } };
+              const bool compiling = HotReload::Compile("MCP 새 C++ 컴포넌트");
+              return json{ { "header", header }, { "solution", sln }, { "hotReload", compiling } };
           } },
         { "project_set", "프로젝트 설정 변경 후 <프로젝트>.ceproject 저장", R"({"properties":{"type":"object"}})",
           [](ToolCtx&, const json& a) {
@@ -979,6 +993,20 @@ const std::vector<Tool>& Tools()
               return json{ { "ok", ok }, { "status", Steam::Status() } };
           } },
         // ─── GC·델타 직렬화 (docs/GC.md) ───
+        { "hot_reload", "C++ 프로젝트 모듈 컴파일 + 핫 리로드 시작 (docs/HOT_RELOAD.md). 바로 돌아온다 — 완료는 hot_reload_status 의 finishedCompiles 증가로 확인",
+          "{}", [](ToolCtx&, const json&) {
+              const bool started = HotReload::Compile("MCP");
+              json j = HotReloadJson();
+              j["started"] = started;
+              return j;
+          } },
+        { "hot_reload_status", "핫 리로드 상태: state·liveCoding·sourcesChanged·reloadCount·finishedCompiles·lastOk·message·교체 수·모듈 클래스", "{}",
+          [](ToolCtx&, const json&) { return HotReloadJson(); } },
+        { "live_coding", "라이브 코딩 켜기/끄기 (Source/ 저장 시 자동 컴파일·적용)", R"({"enabled":{"type":"boolean"}})",
+          [](ToolCtx&, const json& a) {
+              HotReload::SetLiveCoding(a.value("enabled", true));
+              return HotReloadJson();
+          } },
         { "gc_stats", "GC 상태: 단계·오브젝트 수(GC 소유·캐시 애셋·루트)·지난 주기 결과(도달·해제·캐시에서 내린 애셋·단계 수·최대 단계 ms)·설정", "{}",
           [](ToolCtx&, const json&) { return GcStatsJson(); } },
         { "gc_collect", "GC 즉시 실행. full=true(기본) 면 지금 끝까지, false 면 증분 주기 시작", R"({"full":{"type":"boolean"}})",

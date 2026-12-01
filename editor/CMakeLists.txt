@@ -43,6 +43,8 @@ add_executable(ce_editor
     src/PortingPanel.cpp
     src/EditorGc.h
     src/EditorGc.cpp
+    src/HotReload.h
+    src/HotReload.cpp
     src/ProjectTools.h
     src/ProjectTools.cpp
     src/ProjectBrowser.h
@@ -59,3 +61,17 @@ endif()
 target_compile_definitions(ce_editor PRIVATE CE_CMAKE_COMMAND="${CMAKE_COMMAND}" CE_BUILD_DIR="${CMAKE_BINARY_DIR}" CE_RUNTIME_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" CE_CMAKE_GENERATOR="${CMAKE_GENERATOR}")
 add_dependencies(ce_editor ce_game)
 ce_use_shaders(ce_editor)
+
+# 프로젝트 솔루션: 프로젝트 C++ 모듈 DLL(핫 리로드)이 가져다 쓰도록 엔진·SDL 심볼을 이 exe 에서 내보낸다 (cmake/CEProject.cmake, docs/HOT_RELOAD.md)
+if(CE_PROJECT_NAME AND WIN32 AND MSVC)
+    set(_ce_def_dir ${CMAKE_BINARY_DIR}/HotReload)
+    # 미리 컴파일된 헤더(pch) 오브젝트는 뺀다 (__ · __@@_PchSym_ 같은 가짜 기호가 나온다)
+    file(GENERATE OUTPUT ${_ce_def_dir}/exports_objs_$<CONFIG>.txt
+         CONTENT "$<JOIN:$<FILTER:$<TARGET_OBJECTS:ce_engine>,EXCLUDE,pch>,\n>\n$<$<TARGET_EXISTS:SDL3-static>:$<JOIN:$<FILTER:$<TARGET_OBJECTS:SDL3-static>,EXCLUDE,pch>,\n>>\n")
+    add_custom_command(TARGET ce_editor PRE_LINK
+        COMMAND ${CMAKE_COMMAND} -E __create_def ${_ce_def_dir}/exports_raw_$<CONFIG>.def ${_ce_def_dir}/exports_objs_$<CONFIG>.txt
+        COMMAND ${CMAKE_COMMAND} -DIN=${_ce_def_dir}/exports_raw_$<CONFIG>.def -DOUT=${_ce_def_dir}/exports_$<CONFIG>.def -P ${CE_ENGINE_DIR}/cmake/CEFilterDef.cmake
+        COMMENT "엔진 심볼 내보내기 목록 (핫 리로드 모듈용)" VERBATIM)
+    target_link_options(ce_editor PRIVATE /DEF:${_ce_def_dir}/exports_$<CONFIG>.def)
+    set_target_properties(ce_editor PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${_ce_def_dir}/lib/$<CONFIG>)
+endif()

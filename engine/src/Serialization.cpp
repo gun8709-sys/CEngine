@@ -518,4 +518,11 @@ bool VerifyDeltaRoundTrip(const World& world, std::string& report)
     return ok;
 }
 
+void CopyProperties(const Object& from, Object& to)
+{
+    json j = json::object();
+    detail::WriteProperties(from, j);
+    detail::ReadProperties(to, j);
+}
+
 } // namespace ce::Serialization

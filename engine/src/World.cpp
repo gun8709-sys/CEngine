@@ -3,9 +3,11 @@
 #include "ce/Components.h"
 #include "ce/Log.h"
 #include "ce/Physics2D.h"
+#include "ce/Serialization.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <optional>
 #include <random>
 
 namespace ce {
@@ -257,6 +259,51 @@ size_t World::ObjectCount() const
     size_t n = 0;
     ForEach([&](GameObject&) { ++n; return true; });
     return n;
+}
+
+int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeInfo&)>& remap)
+{
+    // 먼저 대상을 모은다 (BeginPlay 가 컴포넌트·오브젝트를 더하거나 지워도 순회가 깨지지 않게)
+    struct Target
+    {
+        GameObject*     owner;
+        Component*      component;
+        const TypeInfo* type;
+    };
+    std::vector<Target> targets;
+    ForEach([&](GameObject& go) {
+        for (const auto& c : go.m_components) {
+            if (c->m_pendingRemove) continue;
+            const TypeInfo* nt = remap(c->GetType());
+            if (nt && nt != &c->GetType() && nt->factory && nt->IsA(Component::StaticType())) targets.push_back({ &go, c.get(), nt });
+        }
+        return true;
+    });
+    if (targets.empty()) return 0;
+    std::optional<DeferScope> defer;
+    if (m_playing) defer.emplace(*this);
+    int replaced = 0;
+    for (const Target& t : targets) {
+        GameObject& go = *t.owner;
+        if (go.m_pendingDestroy) continue;
+        auto it = std::find_if(go.m_components.begin(), go.m_components.end(), [&](const auto& c) { return c.get() == t.component; });
+        if (it == go.m_components.end() || (*it)->m_pendingRemove) continue; // 앞선 BeginPlay 가 지웠다
+        std::unique_ptr<Component> fresh(static_cast<Component*>(t.type->factory()));
+        fresh->m_owner = &go;
+        Serialization::CopyProperties(**it, *fresh);
+        const bool live = m_playing && go.m_begunPlay;
+        if (live && (*it)->enabled) (*it)->EndPlay();
+        // EndPlay 가 벡터를 바꿨을 수 있으니 다시 찾는다
+        it = std::find_if(go.m_components.begin(), go.m_components.end(), [&](const auto& c) { return c.get() == t.component; });
+        if (it == go.m_components.end()) continue;
+        std::unique_ptr<Component> old = std::move(*it);
+        *it = std::move(fresh);
+        Component* now = it->get();
+        old.reset();
+        ++replaced;
+        if (live && now->enabled) now->BeginPlay();
+    }
+    return replaced;
 }
 
 void World::BeginPlayObject(GameObject& obj)

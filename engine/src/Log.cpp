@@ -20,7 +20,8 @@ namespace {
 
 constexpr const char* kCatNames[] = { "General", "Core",  "Asset",  "Render",   "Physics", "Audio",  "Ensemble",
                                       "Event",   "Input", "UI",     "Scene",    "Video",   "Steam",  "Platform",
-                                      "Editor",  "MCP",   "Import", "Package",  "Game",     "GC" };
+                                      "Editor",  "MCP",   "Import", "Package",  "Game",     "GC",
+                                      "HotReload", "Console" };
 static_assert(sizeof(kCatNames) / sizeof(kCatNames[0]) == static_cast<size_t>(LogCat::Count), "카테고리 이름 수");
 
 constexpr size_t kRingSize = 2000;

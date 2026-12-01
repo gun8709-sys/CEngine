@@ -1,0 +1,18 @@
+# 핫 리로드 내보내기 목록(.def) 정리: cmake -E __create_def 가 미리 컴파일된 헤더(pch)를 쓰는 오브젝트에서 뽑는
+# 가짜 기호(__ · __@@_PchSym_...)를 뺀다. 사용: cmake -DIN=<원본.def> -DOUT=<결과.def> -P CEFilterDef.cmake
+file(STRINGS "${IN}" _lines)
+set(_out "")
+foreach(_l IN LISTS _lines)
+    if(_l MATCHES "^[ \t]*__([ \t]|$)" OR _l MATCHES "_PchSym_")
+        continue()
+    endif()
+    string(APPEND _out "${_l}\n")
+endforeach()
+# 내용이 같으면 쓰지 않는다 (가져오기 라이브러리가 불필요하게 바뀌지 않게)
+if(EXISTS "${OUT}")
+    file(READ "${OUT}" _old)
+    if(_old STREQUAL _out)
+        return()
+    endif()
+endif()
+file(WRITE "${OUT}" "${_out}")

@@ -1,0 +1,58 @@
+# 핫 리로드 · 라이브 코딩
+
+C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 닫지 않고 코드를 고쳐 바로 적용한다 (UE Live Coding 대응).
+
+## 사용법
+
+| 동작 | 방법 |
+|---|---|
+| 컴파일 + 적용 | 뷰포트 툴바 **컴파일** 버튼, `Ctrl+Alt+F11`, 파일 > 프로젝트 > C++ 모듈 컴파일, MCP `hot_reload` |
+| 라이브 코딩 | 툴바 컴파일 옆 ▼ > 라이브 코딩, 또는 MCP `live_coding {"enabled":true}` — `Source/` 파일 저장을 감지해 자동 컴파일·적용 (켜져 있으면 버튼에 ● 표시) |
+| 상태 | 버튼 색 (노랑 = 소스 바뀜/컴파일 중, 빨강 = 실패), 툴팁, Output Log `HotReload` 카테고리, MCP `hot_reload_status` |
+
+- PIE 중에도 적용된다. 프로젝트 컴포넌트는 **리플렉션 속성 값을 유지한 채** 새 클래스 객체로 바뀌고 `EndPlay`(이전) → `BeginPlay`(새) 를 받는다.
+  리플렉션에 등록하지 않은 멤버(예: `m_time`)는 기본값에서 다시 시작한다.
+- 새 클래스(새 .h/.cpp)를 더하면 CMake 구성부터 다시 돌려 컴포넌트 추가 메뉴에 바로 나타난다. 파일 > 새 C++ 컴포넌트도 만든 뒤 바로 컴파일한다.
+- 클래스를 지우면 목록에서 빠지고, 이미 붙은 컴포넌트는 이전 코드로 남는다 (경고 로그). 씬을 저장하면 그 컴포넌트는 다음 로드 때 빠진다.
+- 컴파일이 실패하면 이전 코드로 계속 동작한다. 첫 오류 줄이 툴팁·`message` 에 나온다.
+- 엔진 코드(`engine/`, `editor/`)를 바꾼 경우는 핫 리로드 대상이 아니다 — 파일 > 프로젝트 > C++ 모듈 다시 빌드하고 에디터 다시 열기.
+
+## 구조
+
+```
+<프로젝트>/Binaries/<구성>/
+  <이름>Editor.exe     엔진 + 에디터 (엔진·SDL 심볼을 내보낸다, .def)
+  <이름>Module.dll     프로젝트 모듈 (에디터 exe 의 가져오기 라이브러리에 링크)
+  <이름>.exe           게임 (모듈을 정적으로 포함 — 패키지는 실행 파일 하나)
+  HotReload/<pid>-<n>/<이름>Module.dll·.pdb   에디터가 실제로 불러 쓰는 복사본
+```
+
+- **한 벌의 엔진**: 모듈 DLL 은 엔진을 링크하지 않고 에디터 exe 가 내보낸 심볼을 가져다 쓴다. 타입 목록·GC·월드·SDL 상태를 에디터와 공유한다.
+  - `editor/CMakeLists.txt`: 링크 전에 `cmake -E __create_def` 로 `ce_engine`·`SDL3-static` 오브젝트의 기호를 모아 `.def` 를 만들고
+    (`cmake/CEFilterDef.cmake` 가 pch 가짜 기호를 뺀다) `ENABLE_EXPORTS` 로 가져오기 라이브러리를 `Intermediate/Build/HotReload/lib/<구성>/` 에 둔다.
+  - `cmake/CEProject.cmake`: `<이름>Module` SHARED — `$<COMPILE_ONLY:ce_engine>` 로 include·정의만 받고, 에디터 가져오기 라이브러리에 링크한다.
+    에디터 exe 에 빌드 의존을 걸지 않아 실행 중에도 빌드된다. `/PDBALTPATH:%_PDB%` 로 복사본 옆의 PDB 를 디버거가 찾는다.
+- **빌드**: `ProjectTools::BuildModule` — `cmake --build --target <이름>Module -- /p:BuildProjectReferences=false` (엔진 라이브러리 최신 검사 생략, 수정한 .cpp 만 컴파일 + 링크, 보통 1~2초).
+  소스 파일 목록이 바뀌었으면 먼저 CMake 구성. 처음 빌드(`BuildProject`)는 에디터 → 모듈 순서.
+- **교체** (`editor/src/HotReload.cpp`, 메인 스레드 · 게임 Tick 밖):
+  1. 빌드 결과를 `HotReload/<pid>-<n>/` 로 복사해 `LoadLibrary` (원본은 잠기지 않아 다음 빌드가 덮어쓴다)
+  2. `TypeRegistry::BeginModuleLoad/EndModuleLoad` — DLL 정적 초기화(`CE_PROJECT_AUTOREGISTER`)가 등록하는 같은 이름 타입이 이전 것을 대체한다.
+     DLL 이미지 안에 있는 TypeInfo 만 모듈 타입으로 본다. 로드 실패면 등록을 되돌린다
+  3. `World::ReplaceComponentTypes` — 에디터 월드·PIE 월드에서 이전 모듈 타입 컴포넌트를 같은 자리의 새 객체로 (`Serialization::CopyProperties`)
+  4. 이전 DLL 은 내리지 않는다 — 남은 객체·CDO·함수 포인터가 계속 유효하다. 복사본 폴더는 다음 실행 때 지운다
+- 실행 취소 기록은 직렬화 문자열이라 교체 영향을 받지 않는다.
+- 게임 실행 파일(Standalone/PIP/트레이 플레이)은 핫 리로드로 바뀌지 않는다 — 다음 전체 빌드 때 갱신.
+
+## 제약
+
+- Windows · MSVC (Visual Studio 생성기) 에디터에서만. 다른 플랫폼은 모듈을 정적으로 링크한다.
+- 모듈이 엔진 전역 데이터 변수를 직접 참조하면 링크되지 않는다 (함수만 가져온다). 엔진 API 는 함수·정적 지역 변수 방식이라 해당 없음.
+- `GameObject` 파생 클래스·애셋 클래스는 교체하지 않는다 (컴포넌트만). 해당 객체는 이전 코드로 남는다.
+- 모듈의 전역·정적 변수는 새 DLL 에서 초기값으로 시작한다.
+
+## MCP
+
+- `hot_reload` — 컴파일 시작 (바로 돌아옴)
+- `hot_reload_status` — `state`·`finishedCompiles`(완료 확인용)·`lastOk`·`message`·`lastBuildSeconds`·`lastReplacedTypes`·`lastReplacedComponents`·`moduleTypes`
+- `live_coding {"enabled":bool}`
+- 시험 스크립트: `tools/project/test_hot_reload.ps1`

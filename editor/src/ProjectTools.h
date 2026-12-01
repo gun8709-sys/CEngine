@@ -49,6 +49,10 @@ bool        NeedsBuild(const std::string& projectFile, const char* config, std::
 bool        GenerateSolution(const std::string& projectFile, std::string& outSolution, std::string& err, const LineFn& log = {});
 // 필요하면 솔루션 생성 후 <이름>Editor(+게임) 빌드
 bool        BuildProject(const std::string& projectFile, const char* config, std::string& err, const LineFn& log = {});
+// 핫 리로드용 프로젝트 모듈 DLL (<프로젝트>/Binaries/<구성>/<이름>Module.dll, docs/HOT_RELOAD.md)
+std::string ModuleDllPath(const std::string& projectFile, const char* config);
+// 모듈 DLL 만 빌드한다 (에디터 실행 중 가능). regenerate = 소스 파일이 더해지거나 지워졌으면 CMake 구성부터
+bool        BuildModule(const std::string& projectFile, const char* config, bool regenerate, std::string& err, const LineFn& log = {});
 bool        OpenSolution(const std::string& projectFile, std::string& err);
 
 // 다른 실행 파일을 띄우고 기다리지 않는다

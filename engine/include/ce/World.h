@@ -86,6 +86,10 @@ public:
     void        ForEach(const std::function<bool(GameObject&)>& fn) const;
     size_t      ObjectCount() const;
 
+    // 핫 리로드: remap 이 새 타입을 돌려주는 컴포넌트를 그 타입의 새 객체로 바꿔 끼운다 (같은 자리, 리플렉션 속성 복사).
+    // 플레이 중이면 이전 것은 EndPlay, 새 것은 BeginPlay 를 받는다. 바꾼 개수를 돌려준다
+    int         ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeInfo&)>& remap);
+
     // --- 게임 수명 주기 ---
     void BeginPlay();
     void Tick(float dt);

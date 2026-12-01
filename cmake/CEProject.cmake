@@ -19,13 +19,34 @@ if(CE_PROJECT_MODULE_SOURCES)
     set_target_properties(${_ce_module} PROPERTIES FOLDER "Game")
 endif()
 
-foreach(_t ce_editor ce_game)
-    if(TARGET ${_t})
-        if(TARGET ${_ce_module})
-            target_link_libraries(${_t} PRIVATE ${_ce_module})
-        endif()
+# 게임 실행 파일은 모듈을 정적으로 넣는다 (패키지는 실행 파일 하나)
+if(TARGET ce_game AND TARGET ${_ce_module})
+    target_link_libraries(ce_game PRIVATE ${_ce_module})
+endif()
+
+# ─── 핫 리로드 (docs/HOT_RELOAD.md) ───
+# 에디터는 모듈을 DLL(<이름>Module.dll)로 불러 실행 중에 다시 빌드·교체한다.
+#  - 에디터 exe 가 엔진(ce_engine)·SDL 심볼을 내보낸다 (.def). 모듈 DLL 은 에디터 exe 의 가져오기 라이브러리에 링크해
+#    엔진을 한 벌만 쓴다 (타입 목록·GC·월드가 에디터와 같은 것)
+#  - 모듈 DLL 은 에디터 exe 에 빌드 의존을 걸지 않는다 (실행 중인 exe 를 다시 링크하려다 실패하지 않게).
+#    처음 빌드는 ce_editor → 모듈 순서로 (ProjectTools::BuildProject)
+if(WIN32 AND MSVC AND TARGET ce_editor)
+    set(_ce_def_dir ${CMAKE_BINARY_DIR}/HotReload) # 내보내기 목록·가져오기 라이브러리 (editor/CMakeLists.txt)
+    if(CE_PROJECT_MODULE_SOURCES)
+        set(_ce_dll ${CE_PROJECT_NAME}Module)
+        add_library(${_ce_dll} SHARED ${CE_PROJECT_MODULE_SOURCES})
+        # 엔진의 include·정의만 받고 링크는 하지 않는다 (엔진 코드는 에디터 exe 에 있다)
+        target_link_libraries(${_ce_dll} PRIVATE $<COMPILE_ONLY:ce_engine>
+            ${_ce_def_dir}/lib/$<CONFIG>/${CE_PROJECT_NAME}Editor.lib)
+        target_include_directories(${_ce_dll} PRIVATE ${CE_PROJECT_DIR}/Source)
+        target_compile_definitions(${_ce_dll} PRIVATE CE_PROJECT_MODULE=1 CE_PROJECT_MODULE_DLL=1)
+        target_compile_options(${_ce_dll} PRIVATE /W4 /utf-8)
+        # .pdb 경로를 파일 이름만 남긴다: 에디터가 DLL·PDB 를 HotReload/<번호>/ 로 복사해 불러도 디버거가 옆의 PDB 를 찾는다
+        target_link_options(${_ce_dll} PRIVATE /PDBALTPATH:%_PDB%)
+        source_group(TREE ${CE_PROJECT_DIR}/Source PREFIX "Source" FILES ${CE_PROJECT_MODULE_SOURCES})
+        set_target_properties(${_ce_dll} PROPERTIES FOLDER "Game")
     endif()
-endforeach()
+endif()
 # Project.cpp(엔진 라이브러리)도 기본 프로젝트·실행 파일 이름을 안다
 target_compile_definitions(ce_engine PUBLIC
     CE_DEFAULT_PROJECT="${CE_PROJECT_FILE}"

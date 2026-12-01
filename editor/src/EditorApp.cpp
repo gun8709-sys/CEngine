@@ -1,5 +1,6 @@
 #include "EditorApp.h"
 #include "EditorGc.h"
+#include "HotReload.h"
 #include "EditorLog.h"
 #include "EditorStyle.h"
 #include "ProjectTools.h"
@@ -86,6 +87,7 @@ bool EditorApp::Init(int argc, char** argv)
     }
     RegisterEngineTypes();
     Project::Initialize();                     // <프로젝트>.ceproject
+    HotReload::Initialize();                  // C++ 프로젝트: 모듈 DLL 로드 (시작 씬보다 먼저 — 프로젝트 컴포넌트 타입 등록)
     AssetManager::Initialize(Project::ContentDir()); // content/ 애셋 목록 (GUID)
     // Steam: App ID 가 있으면 에디터에서도 연결 (PIE 에서 업적 시험)
     Steam::SetSearchDir(Project::SteamDllDir());
@@ -476,6 +478,7 @@ void EditorApp::HandleShortcuts()
     if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_P) && !m_ctx.IsPlayingInEditor()) m_ctx.Play();
     if (ImGui::IsKeyPressed(ImGuiKey_Pause) && m_ctx.IsPlayingInEditor()) m_ctx.SetPaused(!m_ctx.IsPaused());
     if (ImGui::IsKeyPressed(ImGuiKey_F1, false) && !io.KeyShift) m_showHelp = !m_showHelp;
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F11)) HotReload::Compile("Ctrl+Alt+F11");
     if (io.WantTextInput) return;
 
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) m_ctx.Undo();
@@ -676,6 +679,7 @@ SDL_AppResult EditorApp::Tick()
         m_ctx.pendingDroppedFiles.clear();
     }
     m_ctx.PollExternalProcesses();
+    HotReload::Tick(m_ctx); // 컴파일 완료 → 모듈 교체 (게임 Tick 밖), 라이브 코딩 감시
     UpdateRecording();
     if (m_autoPlay && m_frameCount == 2) m_ctx.StartPIE();
     if (!m_autoLaunch.empty() && m_frameCount == 2)
@@ -913,6 +917,7 @@ void EditorApp::UpdateRecording()
 
 void EditorApp::Shutdown()
 {
+    HotReload::Shutdown();
     m_hotkeys.Stop();
     m_recorder.Stop();
     m_mcp.Stop();
@@ -1204,6 +1209,13 @@ void EditorApp::DrawProjectMenu()
         RememberRect("menu_new_cpp");
         if (newCpp) m_showNewCpp = true;
         if (Project::HasCodeModule()) {
+            const HotReload::Status& hr = HotReload::GetStatus();
+            if (hr.state != HotReload::State::Unavailable) {
+                if (ImGui::MenuItem("C++ 모듈 컴파일 (핫 리로드)", "Ctrl+Alt+F11", false, hr.state != HotReload::State::Compiling))
+                    HotReload::Compile("메뉴");
+                bool live = hr.liveCoding;
+                if (ImGui::MenuItem("라이브 코딩 (소스 저장 시 자동 적용)", nullptr, &live)) HotReload::SetLiveCoding(live);
+            }
             std::string reason;
             const bool needs = PT::NeedsBuild(file, PT::RunningConfig(), &reason);
             if (ImGui::MenuItem("C++ 모듈 다시 빌드하고 에디터 다시 열기", nullptr, false, true))
@@ -1247,7 +1259,10 @@ void EditorApp::DrawNewCppComponent()
             m_projectMessage = err;
         } else {
             PT::GenerateSolution(Project::ProjectFile(), sln, err);
-            m_projectMessage = "만들었습니다: " + header + "\n빌드하면 컴포넌트 추가 메뉴에 나타납니다.";
+            // C++ 프로젝트 에디터면 바로 컴파일해 핫 리로드 (몇 초 뒤 컴포넌트 추가 메뉴에 나타난다)
+            const bool hot = HotReload::Compile("새 C++ 컴포넌트");
+            m_projectMessage = "만들었습니다: " + header +
+                               (hot ? "\n컴파일 중 — 끝나면 컴포넌트 추가 메뉴에 나타납니다 (핫 리로드)." : "\n빌드하면 컴포넌트 추가 메뉴에 나타납니다.");
         }
     }
     ImGui::EndDisabled();

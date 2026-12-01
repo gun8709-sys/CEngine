@@ -14,6 +14,7 @@
 
 #include "ce/GC.h"
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 
@@ -32,12 +33,67 @@ std::unordered_map<std::string, TypeInfo*>& TypeMap()
 }
 } // namespace
 
+namespace {
+bool g_moduleScope = false;
+TypeRegistry::ModuleLoadResult g_moduleLoad;
+} // namespace
+
 void TypeRegistry::Register(TypeInfo& type)
 {
     auto& map = TypeMap();
-    if (map.count(type.name)) return;
+    auto it = map.find(type.name);
+    if (it != map.end()) {
+        if (!g_moduleScope || it->second == &type) return;
+        // 핫 리로드: 같은 이름의 이전 모듈 타입을 새 정의로 바꾼다 (목록 순서 유지)
+        TypeInfo* old = it->second;
+        it->second = &type;
+        for (TypeInfo*& t : AllTypes())
+            if (t == old) t = &type;
+        g_moduleLoad.registered.push_back(&type);
+        g_moduleLoad.replaced.emplace_back(old, &type);
+        return;
+    }
     map[type.name] = &type;
     AllTypes().push_back(&type);
+    if (g_moduleScope) g_moduleLoad.registered.push_back(&type);
+}
+
+void TypeRegistry::BeginModuleLoad()
+{
+    g_moduleScope = true;
+    g_moduleLoad = {};
+}
+
+TypeRegistry::ModuleLoadResult TypeRegistry::EndModuleLoad(bool commit)
+{
+    g_moduleScope = false;
+    ModuleLoadResult r = std::move(g_moduleLoad);
+    g_moduleLoad = {};
+    if (commit) return r;
+    // 되돌리기: 대체는 이전 것으로, 새 이름은 목록에서 뺀다 (뒤에서부터)
+    for (auto it = r.replaced.rbegin(); it != r.replaced.rend(); ++it) {
+        auto* old = const_cast<TypeInfo*>(it->first);
+        TypeMap()[old->name] = old;
+        for (TypeInfo*& t : AllTypes())
+            if (t == it->second) t = old;
+    }
+    for (TypeInfo* t : r.registered) {
+        bool wasReplacement = false;
+        for (const auto& p : r.replaced) wasReplacement = wasReplacement || p.second == t;
+        if (!wasReplacement) Unregister(*t);
+    }
+    return {};
+}
+
+bool TypeRegistry::Unregister(const TypeInfo& type)
+{
+    auto& map = TypeMap();
+    auto it = map.find(type.name);
+    if (it == map.end() || it->second != &type) return false;
+    map.erase(it);
+    auto& all = AllTypes();
+    all.erase(std::remove(all.begin(), all.end(), &type), all.end());
+    return true;
 }
 
 const TypeInfo* TypeRegistry::Find(const std::string& name)

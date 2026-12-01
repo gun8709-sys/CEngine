@@ -3,6 +3,7 @@
 #include "EditorViewportClient.h"
 #include "ViewportRenderer.h"
 #include "AssetWidgets.h"
+#include "HotReload.h"
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
@@ -20,6 +21,7 @@
 namespace ce::editor {
 
 namespace {
+void DrawCompileButton(EditorContext& ctx);
 
 // ─── 피킹: 마우스 광선과 오브젝트 경계 상자 교차 ────────────────────────────
 
@@ -163,10 +165,11 @@ void DrawToolbar(EditorContext& ctx)
     const float toolsEnd = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x; // 왼쪽 도구 끝 (플레이 컨트롤이 겹치지 않게)
 
     // 가운데: 플레이 컨트롤
-    const float playWidth = 330.0f * ImGui::GetStyle().FontScaleDpi;
+    const float playWidth = (HotReload::GetStatus().state != HotReload::State::Unavailable ? 470.0f : 330.0f) * ImGui::GetStyle().FontScaleDpi; // + 컴파일 버튼
     const float center = (ImGui::GetWindowContentRegionMax().x - playWidth) * 0.5f;
     ImGui::SameLine(std::max(center, toolsEnd + 16.0f));
     DrawPlayControls(ctx);
+    DrawCompileButton(ctx);
     ImGui::PopStyleVar();
 }
 
@@ -285,6 +288,42 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
     const ImVec2 p(origin.x + (avail.x - ts.x) * 0.5f, origin.y + 30.0f);
     dl->AddRectFilled(ImVec2(p.x - 8, p.y - 3), ImVec2(p.x + ts.x + 8, p.y + ts.y + 3), IM_COL32(20, 60, 110, 200), 4.0f);
     dl->AddText(p, IM_COL32(255, 255, 255, 255), hint);
+}
+
+// 핫 리로드 컴파일 버튼 (UE 툴바 Compile 대응). C++ 프로젝트 에디터에서만 보인다
+void DrawCompileButton(EditorContext& ctx)
+{
+    const HotReload::Status& hr = HotReload::GetStatus();
+    if (hr.state == HotReload::State::Unavailable) return;
+    ImGui::SameLine();
+    const bool compiling = hr.state == HotReload::State::Compiling;
+    ImVec4 col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+    if (compiling) col = ImVec4(0.55f, 0.45f, 0.10f, 1);
+    else if (hr.state == HotReload::State::Failed) col = ImVec4(0.55f, 0.16f, 0.14f, 1);
+    else if (hr.sourcesChanged) col = ImVec4(0.45f, 0.38f, 0.12f, 1);
+    ImGui::PushStyleColor(ImGuiCol_Button, col);
+    static const char* kSpin[] = { "|", "/", "-", "\\" };
+    char label[64];
+    if (compiling) SDL_snprintf(label, sizeof(label), "%s 컴파일 중###HotReloadCompile", kSpin[(SDL_GetTicks() / 120) % 4]);
+    else SDL_snprintf(label, sizeof(label), "%s컴파일###HotReloadCompile", hr.liveCoding ? "● " : "");
+    ImGui::BeginDisabled(compiling);
+    if (ImGui::Button(label)) HotReload::Compile("툴바");
+    ImGui::EndDisabled();
+    ImGui::PopStyleColor();
+    ctx.uiRects["hot_reload_compile"] = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y };
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("C++ 모듈 컴파일 + 핫 리로드 (Ctrl+Alt+F11)\n라이브 코딩: %s\n%s%s", hr.liveCoding ? "켬 (●, 소스 저장 시 자동)" : "끔",
+                          hr.message.c_str(), hr.sourcesChanged ? "\n소스가 바뀌었습니다" : "");
+    ImGui::SameLine(0, 2);
+    if (ImGui::Button("▼###HotReloadMenu")) ImGui::OpenPopup("##HotReloadPopup");
+    if (ImGui::BeginPopup("##HotReloadPopup")) {
+        bool live = hr.liveCoding;
+        if (ImGui::Checkbox("라이브 코딩 (소스 저장 시 자동 컴파일·적용)", &live)) HotReload::SetLiveCoding(live);
+        ImGui::TextDisabled("적용 %d회 · 마지막 빌드 %.1f초", hr.reloadCount, hr.lastBuildSeconds);
+        ImGui::TextDisabled("모듈 클래스: %d개", static_cast<int>(hr.moduleTypes.size()));
+        for (const std::string& t : hr.moduleTypes) ImGui::BulletText("%s", t.c_str());
+        ImGui::EndPopup();
+    }
 }
 
 } // namespace
