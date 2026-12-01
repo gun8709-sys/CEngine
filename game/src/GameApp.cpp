@@ -2,6 +2,7 @@
 #include "ce/Asset.h"
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
+#include "ce/GC.h"
 #include "ce/Project.h"
 #include "ce/Steam.h"
 #include "ce/Input.h"
@@ -192,6 +193,7 @@ SDL_AppResult GameApp::Tick()
 
     UpdateUIPointer();
     m_world.Tick(dt);
+    GC::Tick(dt); // 증분 GC (기본 1분 주기, 프레임당 예산 안에서)
     Audio::Update();
     Steam::RunCallbacks();
     Input::EndFrame();

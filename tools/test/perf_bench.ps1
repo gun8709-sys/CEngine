@@ -3,7 +3,7 @@ param([string]$Exe = "C:\CustomEngine\build\bin\Release\ce_editor.exe", [int]$Co
 # 씬은 저장하지 않는다 (끝나면 에디터 종료).
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $m = Join-Path $PSScriptRoot "..\mcp\mcp_call.ps1"
-$p = Start-Process $Exe -ArgumentList "--no-vsync" -PassThru
+$p = Start-Process $Exe -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject --no-vsync" -PassThru
 Start-Sleep 6
 function J($tool, $json) { (& $m $tool $json | Out-String) | ConvertFrom-Json }
 J debug_spawn_grid "{`"count`":$Count,`"spacing`":2.0,`"shape`":`"cube`"}" | Out-Null

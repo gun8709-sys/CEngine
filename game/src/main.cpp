@@ -20,6 +20,7 @@
 #endif
 #include "ce/CrashReporter.h"
 #include "ce/Log.h"
+#include "ce/Project.h"
 
 using namespace ce::game;
 
@@ -89,6 +90,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
     const char* appName = tray ? "tray" : pip ? "pip" : "game";
     ce::LogOptions lo;
     lo.appName = appName;
+    ce::Project::Locate(argc, argv); // 패키지 game.json / --project <파일> / 프로젝트 빌드 기본값
+    const std::string saved = ce::Project::SavedDir();
+    lo.savedDir = saved.c_str(); // 개발 실행이면 <프로젝트>/Saved/Logs, 패키지면 실행 파일 옆
     ce::ParseLogArgs(argc, argv, lo);
     ce::InitLog(lo);
     ce::Crash::Install(appName);

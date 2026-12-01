@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <string>
+#include <vector>
 
 #include "ce/CrashReporter.h"
 #include "ce/DebugDraw.h"
@@ -47,7 +48,7 @@ public:
     const VideoRecorder& Recorder() const { return m_recorder; }
 
 private:
-    enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open };
+    enum class PendingAction { None, Quit, NewEmpty, NewDemo, Open, Relaunch };
 
     void DrawMainMenu();
     void DrawDockSpace();
@@ -65,6 +66,10 @@ private:
     void BuildEditorLines();
     void UpdateTitle();
     void DrawProjectSettings();
+    void DrawProjectMenu();                 // 파일 메뉴의 프로젝트 항목 (열기·솔루션·C++ 컴포넌트)
+    void DrawNewCppComponent();
+    void RememberRect(const char* name); // 직전 ImGui 항목 위치를 MCP editor_ui_rect 용으로 기록
+    void RelaunchWith(std::vector<std::string> args); // 저장 확인 후 다른 에디터 프로세스를 띄우고 종료
     void DrawPackageWindow();
     void UpdateRecording(); // 녹화 요청·전역 단축키·상태를 EditorContext 와 맞춘다
     bool EnsureEditorCapture(uint32_t w, uint32_t h);
@@ -85,6 +90,10 @@ private:
     uint32_t             m_editorCaptureW = 0, m_editorCaptureH = 0;
     bool                 m_showProjectSettings = false;
     bool                 m_showPackageWindow = false;
+    bool                 m_showNewCpp = false;
+    std::string          m_newCppName = "MyComponent";
+    std::string          m_projectMessage;
+    std::vector<std::string> m_relaunchArgs;
     int                  m_mcpPort = 8765;
     PanelVisibility      m_panels;
     std::string          m_iniPath;

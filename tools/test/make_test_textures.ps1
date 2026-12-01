@@ -1,4 +1,4 @@
-﻿param([string]$OutDir = "C:\CustomEngine\content\source\textures", [int]$Size = 256)
+﻿param([string]$OutDir = "C:\CustomEngine\Samples\BotShowcase\Content\source\textures", [int]$Size = 256)
 # 테스트용 절차 텍스처 생성 (저작권 없음): 벽돌 베이스컬러(sRGB) / 노멀맵(OpenGL, 초록 위) / ORM(R 차폐, G 거칠기, B 금속)
 Add-Type -AssemblyName System.Drawing
 New-Item -ItemType Directory -Force $OutDir | Out-Null

@@ -1,14 +1,14 @@
 # 패키징 (4단계)
 
 에디터 **파일 > 프로젝트 패키징** 또는 MCP `project_package {platform}` / `project_package_status`.
-설정은 **파일 > 프로젝트 설정** (`project.json` — 게임 이름·회사·버전·번들 ID·시작 씬·창·VSync·Steam App ID).
+설정은 **파일 > 프로젝트 설정** (`<프로젝트>/<이름>.ceproject` — 게임 이름·회사·버전·번들 ID·시작 씬·창·VSync·Steam App ID).
 
 ## Windows — 완료
-`Packaged/Windows/<게임 이름>/`
+`<프로젝트>/Packaged/Windows/<게임 이름>/` (C++ 프로젝트는 프로젝트 솔루션의 `<이름>.exe` 를 Release 로 빌드해 넣는다)
 ```
 <게임 이름>.exe          Release 빌드 (ce_game)
 shaders/                 DXIL + SPIR-V (+ MSL)
-content/                 애셋·씬 (content/source 의 원본 FBX·이미지는 제외) + manifest.json
+content/                 애셋·씬 (프로젝트 Content/, Content/source 의 원본 FBX·이미지는 제외) + manifest.json
 game.json                프로젝트 설정 (실행 시 패키지 모드 판단)
 THIRD_PARTY_LICENSES.md
 ```

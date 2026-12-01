@@ -1,4 +1,4 @@
-param([string]$OutDir = "$PSScriptRoot/../../content/source/2d")
+param([string]$OutDir = "$PSScriptRoot/../../Samples/BotShowcase/Content/source/2d")
 # 2D 데모용 픽셀 아트를 코드로 그려 PNG 로 저장한다 (외부 그림 없이 라이선스 문제 없는 오리지널 그림).
 #   Hero.png   : 16x16 칸 8개 (0-1 대기, 2-5 달리기, 6 점프, 7 = 0 과 같음) — 안테나 달린 작은 로봇
 #   Ground.png : 16x16 풀·흙 타일 (타일 반복용)

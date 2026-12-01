@@ -34,6 +34,7 @@ enum class LogCat : int {
     Import,   // FBX·텍스처 가져오기
     Package,  // 패키징
     Game,     // 게임 실행 파일 고유 로직
+    GC,       // 가비지 컬렉션 (도달 가능성·증분 정리)
     Count
 };
 
@@ -58,6 +59,7 @@ struct LogOptions
     bool        verbose = false; // 모든 카테고리 VERBOSE
     const char* spec = nullptr;  // "Physics=verbose,Render=warn,*=info" (실행 인자 --log=)
     bool        writeFile = true;
+    const char* savedDir = nullptr; // 프로젝트 Saved 폴더 (지정하면 로그는 <Saved>/Logs/<앱>.log). 없으면 실행 파일 옆
 };
 
 void InitLog(const LogOptions& opt);
@@ -74,7 +76,7 @@ bool            ApplyLogSpec(const char* spec); // 잘못된 항목이 있으면
 // 최근 로그 (링 버퍼, 최대 2000줄). 크래시 보고서·MCP 용
 std::vector<LogEntry> RecentLogs(size_t maxCount);
 std::string           LogFilePath(); // 지금 쓰는 로그 파일 (없으면 빈 문자열)
-std::string           SavedDir();    // 실행 파일 옆 Saved/ (Logs, Crashes 상위). 끝에 '/' 포함
+std::string           SavedDir();    // 프로젝트 Saved/ (프로젝트가 없으면 실행 파일 옆 Saved/). Logs·Crashes 상위, 끝에 '/' 포함
 const char*           LogAppName();
 
 // 로그 리스너 (에디터 Output Log 등). 반환값으로 해제. 아무 스레드에서나 불릴 수 있다 (로그 잠금 밖에서 호출)

@@ -1,7 +1,7 @@
 # 다른 엔진 애셋 포팅 (Unity · Unreal)
 
-에디터 **파일 > 다른 엔진에서 가져오기** 또는 MCP `port_import` 로 Unity·Unreal 프로젝트의 애셋과 씬을 `content/` 로 옮긴다.
-결과는 기본적으로 `content/Ported/<프로젝트 이름>/` 아래에 원본 폴더 구조 그대로 생긴다. 같은 폴더를 다시 포팅하면 같은 경로 애셋의 GUID 를 이어받아 덮어쓴다(씬 참조 유지).
+에디터 **파일 > 다른 엔진에서 가져오기** 또는 MCP `port_import` 로 Unity·Unreal 프로젝트의 애셋과 씬을 열린 프로젝트의 `Content/` 로 옮긴다.
+결과는 기본적으로 `Content/Ported/<프로젝트 이름>/` 아래에 원본 폴더 구조 그대로 생긴다. 같은 폴더를 다시 포팅하면 같은 경로 애셋의 GUID 를 이어받아 덮어쓴다(씬 참조 유지).
 
 | | Unity | Unreal |
 |---|---|---|
@@ -63,7 +63,7 @@ port_window {"source":"unity"}
 
 - `tools/porting/unity/make_synthetic_project.ps1` — Unity 설치 없이 Unity 직렬화 형식으로 시험 프로젝트(텍스처·스프라이트 시트·FBX 리맵·머티리얼·중첩 모델 프리팹·씬)를 만든다.
 - `tools/porting/unreal/make_test_level.py` — 빈 UE 프로젝트에서 시험 레벨을 만들고 `ce_export` 로 내보낸다:
-  `UnrealEditor.exe <빈 프로젝트>.uproject -ExecutePythonScript="<make_test_level.py> --src C:/CustomEngine/content/source --out C:/Temp/CEPortTest/UEExport --quit"`
+  `UnrealEditor.exe <빈 프로젝트>.uproject -ExecutePythonScript="<make_test_level.py> --src C:/CustomEngine/Samples/BotShowcase/Content/source --out C:/Temp/CEPortTest/UEExport --quit"`
   (`.uproject` 에 PythonScriptPlugin·EditorScriptingUtilities 사용 설정)
 
 ## 구현 위치

@@ -5,6 +5,7 @@ add_library(ce_engine STATIC
     src/GpuContext.cpp
     src/Camera.cpp
     src/Reflection.cpp
+    src/GC.cpp
     src/GameObject.cpp
     src/World.cpp
     src/Components.cpp
@@ -39,6 +40,7 @@ add_library(ce_engine STATIC
     include/ce/GpuContext.h
     include/ce/Camera.h
     include/ce/Reflection.h
+    include/ce/GC.h
     include/ce/Object.h
     include/ce/GameObject.h
     include/ce/World.h
@@ -68,8 +70,8 @@ add_library(ce_engine STATIC
     include/ce/Ensemble.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d)
-# 콘텐츠 폴더 (에디터 기본 씬 위치)
-target_compile_definitions(ce_engine PUBLIC CE_CONTENT_DIR="${CMAKE_SOURCE_DIR}/content" CE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+# 엔진 루트 (Steam DLL·패키징 스크립트·라이선스 등 엔진 파일 위치). 콘텐츠는 실행 시 프로젝트(.ceproject)에서 정한다
+target_compile_definitions(ce_engine PUBLIC CE_ENGINE_DIR="${CE_ENGINE_DIR}")
 if(MSVC)
     target_compile_options(ce_engine PRIVATE /W4 /utf-8)
 endif()

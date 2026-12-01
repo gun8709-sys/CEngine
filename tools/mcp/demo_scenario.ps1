@@ -5,7 +5,7 @@ $m = Join-Path $PSScriptRoot "mcp_call.ps1"
 function J($tool, $obj) { $a = if ($obj) { $obj | ConvertTo-Json -Depth 10 -Compress } else { "{}" }; (& $m $tool $a | Out-String) | ConvertFrom-Json }
 function Guid($type, $name) { $list = @(J asset_list @{ type = $type }) | ForEach-Object { $_ }; ($list | Where-Object { $_.name -eq $name } | Select-Object -First 1).guid }
 
-$src = "C:/CustomEngine/content/source"
+$src = "C:/CustomEngine/Samples/BotShowcase/Content/source"
 if (-not (Guid mesh "Bot")) { J asset_import @{ paths = @("$src/Bot.fbx", "$src/BotHeavy.fbx", "$src/Bot_Dance.fbx") } | Out-Null }
 if (-not (Guid sound "Chime")) { J asset_import @{ paths = @("$src/Chime.wav") } | Out-Null }
 $bot = Guid mesh "Bot"; $heavy = Guid mesh "BotHeavy"

@@ -78,6 +78,8 @@ public:
     Vec3                       boundsMax{ 0.5f, 0.5f, 0.5f };
 
     bool IsSkinned() const { return skeleton.IsSet() && !inverseBind.empty(); }
+    // GC: 스켈레톤·서브메시 머티리얼(GUID 문자열)도 이 메시가 살아 있는 동안 캐시에 남긴다
+    void AddReferencedObjects(GcCollector& c) const override;
 };
 
 // ─── 스켈레톤 (여러 메시·애니메이션이 공유) ───────────────────────────────────

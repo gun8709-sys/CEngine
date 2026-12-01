@@ -5,8 +5,9 @@
 
 namespace ce {
 
-// 프로젝트 설정 (UE Project Settings / Unity Player Settings 대응). 저장소 루트 project.json,
-// 패키징된 게임에서는 실행 파일 옆 game.json (같은 형식). 리플렉션 → 에디터 창·MCP 자동 편집
+// 프로젝트 설정 (UE Project Settings / Unity Player Settings 대응).
+//   개발: 프로젝트 폴더의 <이름>.ceproject (JSON, UE .uproject 대응)
+//   패키징된 게임: 실행 파일 옆 game.json (같은 형식). 리플렉션 → 에디터 창·MCP 자동 편집
 class ProjectSettings : public Object
 {
     CE_CLASS(ProjectSettings, Object)
@@ -16,7 +17,7 @@ public:
     std::string companyName = "CustomEngine";
     std::string version = "0.1.0";
     std::string identifier = "dev.customengine.game"; // 모바일 번들 ID (com.회사.게임)
-    std::string startScene = "scenes/Main.scene";     // content 기준 시작 씬
+    std::string startScene = "scenes/Main.scene";     // Content 기준 시작 씬
     // 창 (Windows)
     int  windowWidth = 1280;
     int  windowHeight = 720;
@@ -24,23 +25,40 @@ public:
     bool vsync = true;
     // Steam (5단계)
     int  steamAppId = 0; // 0 이면 Steam 연동 끔
-    std::string steamworksSdkDir;     // Steamworks SDK 폴더 (비우면 tools/steam/ 에서 DLL 을 찾는다)
+    std::string steamworksSdkDir;     // Steamworks SDK 폴더 (비우면 엔진 tools/steam/ 에서 DLL 을 찾는다)
     bool steamAppIdFileInPackage = true; // 패키지에 steam_appid.txt 포함 (Steam 밖에서 실행 테스트용, 출시 전 끄기)
+    // 엔진 (UE EngineAssociation 대응) — 이 프로젝트를 여는 엔진 루트 폴더. 비우면 연 엔진을 그대로 쓴다
+    std::string engineAssociation;
 };
 
-// 실행 환경의 프로젝트·콘텐츠 경로 결정
-//   패키징된 게임: 실행 파일 옆 game.json 이 있으면 그 설정 + 실행 파일 옆 content/
-//   개발(에디터·빌드 폴더): 저장소 루트 project.json + 저장소 content/
+// 엔진과 프로젝트는 서로 다른 폴더다 (UE 처럼).
+//   엔진 : <엔진>/ (engine·editor·game 소스, build/bin/<구성>/ce_editor.exe·ce_game.exe)
+//   프로젝트 : <폴더>/<이름>.ceproject, Content/, Saved/, [Source/<이름>/ C++ 모듈], Intermediate/, Binaries/
+// 프로젝트 찾는 순서 (Locate)
+//   1) 실행 파일 옆 game.json            → 패키징된 게임 (Content = 실행 파일 옆 content/)
+//   2) 인자 --project <파일> 또는 첫 번째 .ceproject 인자
+//   3) 프로젝트 전용 빌드에 박힌 기본 프로젝트 (CE_DEFAULT_PROJECT, <이름>Editor.exe·<이름>.exe)
+//   4) 없음 → 에디터는 프로젝트 브라우저를 띄운다
 namespace Project {
 
-void                   Initialize();          // 위 규칙으로 설정·경로 결정 (앱 시작 시 한 번)
+bool                   Locate(int argc, char** argv); // 경로만 결정 (로그 초기화 전에 부른다). 프로젝트를 찾았으면 true
+bool                   Initialize();                  // 설정 읽기 (Locate 를 안 불렀으면 인자 없이 부른다). 프로젝트가 있으면 true
+bool                   HasProject();
+bool                   IsPackaged();                  // game.json 으로 실행 중
 ProjectSettings&       Settings();
+const std::string&     ProjectFile();                 // <폴더>/<이름>.ceproject (패키지면 game.json)
+const std::string&     ProjectDir();                  // 끝에 '/' 없음
+const std::string&     ProjectName();                 // .ceproject 파일 이름(확장자 뺌)
 const std::string&     ContentDir();
-const std::string&     SettingsPath();        // 저장할 파일 (project.json 또는 game.json)
-bool                   IsPackaged();          // game.json 으로 실행 중
-std::string            StartScenePath();      // 절대 경로
-std::string            SteamDllDir();         // steam_api64.dll 을 찾을 개발용 폴더 (SDK 또는 tools/steam)
-bool                   Save();                // project.json 저장 (에디터)
+std::string            SavedDir();                    // <프로젝트>/Saved (패키지·프로젝트 없음이면 빈 문자열 → 실행 파일 옆)
+const std::string&     SettingsPath();                // 저장할 파일 (.ceproject 또는 game.json)
+std::string            StartScenePath();              // 절대 경로
+std::string            EngineDir();                   // 엔진 루트 (빌드 시 박힌 값)
+std::string            SteamDllDir();                 // steam_api64.dll 을 찾을 개발용 폴더 (SDK 또는 엔진 tools/steam)
+bool                   HasCodeModule();               // Source/ 에 C++ 파일이 있는 프로젝트
+std::string            CompiledProjectName();         // 이 실행 파일에 프로젝트 모듈이 들어 있으면 그 이름 (엔진 기본 실행 파일은 빈 문자열)
+std::string            GameExeName();                 // 같은 폴더의 게임 실행 파일 이름 (ce_game.exe 또는 <이름>.exe)
+bool                   Save();                        // .ceproject 저장 (에디터). 알지 못하는 키는 보존
 bool                   SaveTo(const ProjectSettings& s, const std::string& path);
 
 } // namespace Project

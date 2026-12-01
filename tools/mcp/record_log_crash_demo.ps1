@@ -51,17 +51,17 @@ function Check([bool]$ok, [string]$msg) { if ($ok) { "  통과: $msg" } else { "
 
 # 준비: 깨끗한 크래시 폴더에 보고서 2개 (게임 C++ 예외, 트레이 접근 위반) — 대화 상자 없이
 Get-Process ce_editor, ce_game -ErrorAction SilentlyContinue | Stop-Process -Force
-Remove-Item -Recurse -Force "$bin/Saved/Crashes" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "C:/CustomEngine/Samples/BotShowcase/Saved/Crashes" -ErrorAction SilentlyContinue
 $env:CE_NO_CRASH_DIALOG = "1"
 foreach ($a in @("--crash-test throw", "--tray --crash-test access")) {
-    $p = Start-Process "$bin/ce_game.exe" -ArgumentList $a -PassThru; $p.WaitForExit(30000) | Out-Null; Start-Sleep -Milliseconds 1100
+    $p = Start-Process "$bin/ce_game.exe" -ArgumentList "--project C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject $a" -PassThru; $p.WaitForExit(30000) | Out-Null; Start-Sleep -Milliseconds 1100
 }
 Remove-Item Env:CE_NO_CRASH_DIALOG
-Check (@(Get-ChildItem "$bin/Saved/Crashes" -Directory).Count -eq 2) "시연용 크래시 보고서 2개"
+Check (@(Get-ChildItem "C:/CustomEngine/Samples/BotShowcase/Saved/Crashes" -Directory).Count -eq 2) "시연용 크래시 보고서 2개"
 
 New-Item -ItemType Directory -Force (Split-Path $Raw) | Out-Null
 $t0 = Get-Date
-$ed = Start-Process "$bin/ce_editor.exe" -WorkingDirectory $root -PassThru
+$ed = Start-Process "$bin/ce_editor.exe" -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject" -WorkingDirectory $root -PassThru
 WaitEditor
 Start-Sleep -Milliseconds 500
 $ed.Refresh()
@@ -85,7 +85,7 @@ Check (Click "crash_ok") "확인함 버튼"
 Start-Sleep 1.5
 Check (@((J crash_list @{ count = 5 }).reports | Where-Object { $_.new }).Count -eq 0) "확인 후 새 보고서 0개"
 
-M scene_open @{ path = "$root/content/scenes/Demo2D.scene"; force = $true } | Out-Null
+M scene_open @{ path = "$root/Samples/BotShowcase/Content/scenes/Demo2D.scene"; force = $true } | Out-Null
 M viewport_set_camera @{ position = @(0, 2, 20); orthoHalfHeight = 7 } | Out-Null
 M panel_focus @{ name = "Output Log" } | Out-Null
 M log_set_level @{ spec = "Physics=debug,Scene=debug,Asset=debug" } | Out-Null
@@ -103,7 +103,7 @@ M play_stop @{} | Out-Null
 Start-Sleep 1
 
 Mark "게임이 크래시하면: 보고서를 저장하고 알림 창 → '예' 로 보고서 폴더 열기"
-$g = Start-Process "$bin/ce_game.exe" -ArgumentList "--crash-test access" -PassThru; $null = $g.Handle # 종료 코드를 읽으려면 핸들을 먼저 잡아 둔다
+$g = Start-Process "$bin/ce_game.exe" -ArgumentList "--project C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject --crash-test access" -PassThru; $null = $g.Handle # 종료 코드를 읽으려면 핸들을 먼저 잡아 둔다
 Start-Sleep 3.5
 $box = [LcIn]::FindWindow("#32770", "game 크래시"); Check ($box -ne [IntPtr]::Zero) "크래시 알림 창"
 [LcIn]::PostMessage($box, 0x0111, [IntPtr]6, [IntPtr]::Zero) | Out-Null # WM_COMMAND IDYES = 예

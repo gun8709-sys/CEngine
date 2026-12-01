@@ -1,5 +1,5 @@
 param([int]$Port = 8765)
-# 아틀라스·9-슬라이스 데모 씬(content/scenes/Atlas2D.scene)을 에디터 MCP 로 만든다. 에디터가 켜져 있어야 한다.
+# 아틀라스·9-슬라이스 데모 씬(Content/scenes/Atlas2D.scene)을 에디터 MCP 로 만든다. 에디터가 켜져 있어야 한다.
 #   Items 텍스처를 자동 자르기 → 이름 붙인 슬라이스(gem·key·heart·…)를 수집 아이템 스프라이트로 쓴다
 #   Panel 텍스처 = 테두리 6px 9-슬라이스 → 월드 표지판(SpriteRenderer)과 화면 UI 패널(UIImage)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -10,7 +10,7 @@ function Call([string]$tool, $argsObj) {
     if ($out.TrimStart().StartsWith("오류:")) { throw "$tool 실패: $out" }
     return $out
 }
-$src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\content\source\2d")).Path -replace '\\', '/'
+$src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\Samples\BotShowcase\Content\source\2d")).Path -replace '\\', '/'
 if (-not (Test-Path "$src/Items.png")) { & (Join-Path $PSScriptRoot "make_demo_sprites.ps1") 2>$null | Out-Null }
 
 Call scene_new @{ force = $true } | Out-Null
@@ -75,6 +75,6 @@ for ($i = 0; $i -lt $clouds.Count; $i++) {
     Make sprite $n @($clouds[$i][0], $clouds[$i][1], -1)
     SetComp $n "SpriteRenderer" @{ texture = $cloud; pixelsPerUnit = 8; filter = "Point"; sortingOrder = -10; color = @(1, 1, 1, 0.9) }
 }
-Call scene_save @{ path = "content/scenes/Atlas2D.scene" } | Out-Null
-Call scene_open @{ path = "content/scenes/Atlas2D.scene" } | Out-Null
-"완료: content/scenes/Atlas2D.scene"
+Call scene_save @{ path = "Content/scenes/Atlas2D.scene" } | Out-Null
+Call scene_open @{ path = "Content/scenes/Atlas2D.scene" } | Out-Null
+"완료: Content/scenes/Atlas2D.scene"

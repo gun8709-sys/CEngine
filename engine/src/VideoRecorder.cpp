@@ -135,8 +135,7 @@ double VideoRecorder::Seconds() const
 
 std::string VideoRecorder::DefaultPath(const char* tag)
 {
-    const char* base = SDL_GetBasePath();
-    std::string dir = std::string(base ? base : "") + "Saved/Recordings";
+    std::string dir = SavedDir() + "Recordings"; // <프로젝트>/Saved/Recordings (프로젝트가 없으면 실행 파일 옆)
     SDL_Time now = 0;
     SDL_GetCurrentTime(&now);
     SDL_DateTime dt{};

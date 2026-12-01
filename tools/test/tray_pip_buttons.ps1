@@ -13,7 +13,7 @@ public static class T {
 "@
 [T]::SetProcessDPIAware() | Out-Null
 Get-Process ce_game -EA SilentlyContinue | Stop-Process -Force
-$p = Start-Process C:\CustomEngine\build\game\Debug\ce_game.exe -ArgumentList "--tray" -PassThru
+$p = Start-Process C:\CustomEngine\build\game\Debug\ce_game.exe -ArgumentList "--project C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject --tray" -PassThru
 Start-Sleep 2
 function Click($x,$y){ [T]::SetCursorPos($x,$y)|Out-Null; Start-Sleep -Milliseconds 500; [T]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [T]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 700 }
 & C:\CustomEngine\tools\test\tray_gesture.ps1 1000 600 1200 700 | Out-Null

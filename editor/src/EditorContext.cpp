@@ -8,6 +8,7 @@
 #include "ce/DemoScene.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
+#include "ce/Project.h"
 #include "ce/Serialization.h"
 
 #include <algorithm>
@@ -432,7 +433,7 @@ void EditorContext::EndFrame(bool busy, bool input)
 
 // ─── 씬 파일 ────────────────────────────────────────────────────────────────
 
-std::string EditorContext::DefaultSceneDir() const { return std::string(CE_CONTENT_DIR) + "/scenes"; }
+std::string EditorContext::DefaultSceneDir() const { return Project::ContentDir() + "/scenes"; }
 
 void EditorContext::NewScene(bool demo)
 {
@@ -669,19 +670,20 @@ bool EditorContext::LaunchExternal(PlayMode mode)
 {
     const char* base = SDL_GetBasePath();
     if (!base) return false;
-    const std::string exe = std::string(base) + "ce_game.exe";
+    const std::string exe = std::string(base) + Project::GameExeName(); // 엔진: ce_game.exe, 프로젝트 빌드: <이름>.exe
     if (!SDL_GetPathInfo(exe.c_str(), nullptr)) {
-        CE_LOGE(Editor, "ce_game.exe 를 찾지 못했습니다: %s", exe.c_str());
+        CE_LOGE(Editor, "게임 실행 파일을 찾지 못했습니다: %s", exe.c_str());
         return false;
     }
     // 저장하지 않은 편집도 그대로 플레이되도록 현재 에디터 월드를 임시 씬으로 저장해 넘긴다
-    const std::string savedDir = std::string(base) + "Saved";
+    std::string savedDir = SavedDir(); // <프로젝트>/Saved/
+    if (!savedDir.empty() && savedDir.back() == '/') savedDir.pop_back();
     SDL_CreateDirectory(savedDir.c_str());
     const char* tag = mode == PlayMode::Pip ? "Pip" : mode == PlayMode::Tray ? "Tray" : "Standalone";
     const std::string scene = savedDir + "/PlayTemp_" + tag + ".scene";
     if (!Serialization::SaveWorld(*m_editorWorld, scene)) return false;
 
-    std::vector<std::string> args = { exe, "--scene", scene };
+    std::vector<std::string> args = { exe, "--project", Project::ProjectFile(), "--scene", scene };
     if (mode == PlayMode::Standalone) {
         args.push_back("--res");
         args.push_back(std::to_string(play.resW) + "x" + std::to_string(play.resH));

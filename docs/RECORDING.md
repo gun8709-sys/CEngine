@@ -6,7 +6,7 @@
 
 - 코드: `engine/include/ce/VideoRecorder.h`. 인코딩은 Windows Media Foundation(OS 내장)으로 해서 추가 라이선스가 없다. 하드웨어 인코더를 먼저 쓰고, 안 되면 소프트웨어 인코더로 바꾼다.
 - GPU에서 읽은 결과는 펜스로 몇 프레임 늦게 비동기로 가져오고, 인코딩은 별도 스레드에서 한다. 그래서 렌더 루프가 멈추지 않는다.
-- 저장 위치를 지정하지 않으면 `<실행 파일 폴더>/Saved/Recordings/<대상>_YYYYMMDD_HHMMSS.mp4`에 저장한다.
+- 저장 위치를 지정하지 않으면 `<프로젝트>/Saved/Recordings/<대상>_YYYYMMDD_HHMMSS.mp4`에 저장한다.
 - 개발용 기능이라 배포 패키지(`Project::IsPackaged()`)에서는 단축키를 등록하지 않는다.
 
 ## 사용 방법

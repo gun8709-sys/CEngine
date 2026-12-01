@@ -6,7 +6,7 @@
 )
 # CustomEngine 에디터 MCP 도구 호출 (테스트·스크립트용). 예:
 #   tools/mcp/mcp_call.ps1 editor_get_state
-#   tools/mcp/mcp_call.ps1 asset_import '{"paths":["C:/CustomEngine/content/source/Bot.fbx"]}'
+#   tools/mcp/mcp_call.ps1 asset_import '{"paths":["C:/CustomEngine/Samples/BotShowcase/Content/source/Bot.fbx"]}'
 #   tools/mcp/mcp_call.ps1 tools/list            (도구 목록)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $url = "http://127.0.0.1:$Port/mcp"

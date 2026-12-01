@@ -16,7 +16,7 @@ if(IOS)
 endif()
 
 find_program(CE_DXC dxc
-    HINTS ${CMAKE_SOURCE_DIR}/tools/dxc/bin/x64
+    HINTS ${CE_ENGINE_DIR}/tools/dxc/bin/x64
     NO_DEFAULT_PATH)
 if(NOT CE_DXC)
     message(FATAL_ERROR "dxc를 찾지 못했습니다. tools/dxc 에 공식 DXC 릴리스를 풀어 두세요 (SPIR-V 지원 빌드 필요).")
@@ -97,6 +97,6 @@ function(ce_use_shaders target)
     add_dependencies(${target} ce_shaders)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_SHADER_OUT_DIR} $<TARGET_FILE_DIR:${target}>/shaders
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources/fonts $<TARGET_FILE_DIR:${target}>/fonts
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_ENGINE_DIR}/resources/fonts $<TARGET_FILE_DIR:${target}>/fonts
         VERBATIM)
 endfunction()

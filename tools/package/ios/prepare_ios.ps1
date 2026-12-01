@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$GameJson,
-    [Parameter(Mandatory = $true)][string]$Manifest
+    [Parameter(Mandatory = $true)][string]$Manifest,
+    [string]$ContentDir = ""
 )
 # CustomEngine iOS 패키징 준비. iOS 빌드는 Apple 정책상 macOS + Xcode 에서만 가능하므로,
 # Windows 에서는 번들에 들어갈 Resources(콘텐츠·Metal 셰이더·game.json)와 macOS 용 빌드 스크립트를 만든다.
@@ -9,6 +10,7 @@ param(
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+if (-not $ContentDir) { $ContentDir = "$root\Samples\BotShowcase\Content" }
 $game = Get-Content $GameJson -Raw -Encoding utf8 | ConvertFrom-Json
 $name = ($game.gameName -replace '[^A-Za-z0-9_]', '')
 if (-not $name) { $name = "Game" }
@@ -21,7 +23,7 @@ $out = "$root\Packaged\iOS\$name"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 $res = "$out\Resources"
 New-Item -ItemType Directory -Force "$res\shaders" | Out-Null
-robocopy "$root\content" "$res\content" /E /XD "$root\content\source" /NFL /NDL /NJH /NJS | Out-Null
+robocopy "$ContentDir" "$res\content" /E /XD "$ContentDir\source" /NFL /NDL /NJH /NJS | Out-Null
 Copy-Item $msl.FullName "$res\shaders\"
 New-Item -ItemType Directory -Force "$res\fonts" | Out-Null
 Copy-Item "$root\resources\fonts\*" "$res\fonts\"   # UI 기본 글꼴 (OFL)

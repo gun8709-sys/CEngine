@@ -122,6 +122,13 @@ void World::Destroy(GameObject* obj)
         if (obj->m_pendingDestroy) return;
         obj->m_pendingDestroy = true;
         m_pendingDestroy.push_back(obj);
+        // GC: 지우기로 한 순간부터 ObjectPtr 은 nullptr (실제 해제는 프레임 끝). 서브트리·컴포넌트까지
+        const std::function<void(GameObject&)> markKill = [&](GameObject& o) {
+            o.MarkPendingKill();
+            for (const auto& c : o.Components()) c->MarkPendingKill();
+            for (const auto& ch : o.Children()) markKill(*ch);
+        };
+        markKill(*obj);
         if (!m_ticking) FlushDestroyed(); // 정리 중(m_flushing)이면 FlushDestroyed 가 바로 돌아오고 바깥 반복이 처리
         return;
     }

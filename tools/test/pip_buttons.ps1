@@ -18,7 +18,7 @@ public static class W {
 [W]::SetProcessDPIAware() | Out-Null
 $exe = "C:\CustomEngine\build\game\Debug\ce_game.exe"
 $out = "C:\CustomEngine\build"
-$args2 = @("--$mode") + ($extra -split ' ' | Where-Object { $_ })
+$args2 = @("--project", "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject", "--$mode") + ($extra -split ' ' | Where-Object { $_ })
 $p = Start-Process $exe -ArgumentList $args2 -PassThru
 Start-Sleep -Milliseconds 1500
 $h = [IntPtr]::Zero; for ($i=0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $p.Refresh(); $h = $p.MainWindowHandle }

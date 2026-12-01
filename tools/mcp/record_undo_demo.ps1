@@ -39,7 +39,7 @@ function Chord([byte]$vk) { [UnIn]::KDown(0x11); [UnIn]::KDown($vk); Start-Sleep
 $fail = 0
 function Check([bool]$ok, [string]$msg) { if ($ok) { "  통과: $msg" } else { "  실패: $msg"; $script:fail++ } }
 
-$scene = "C:/CustomEngine/content/scenes/Demo2D.scene"
+$scene = "C:/CustomEngine/Samples/BotShowcase/Content/scenes/Demo2D.scene"
 $ed = Get-Process ce_editor | Select-Object -First 1
 [UnIn]::KDown(0x12); [UnIn]::KUp(0x12)
 [UnIn]::SetForegroundWindow($ed.MainWindowHandle) | Out-Null

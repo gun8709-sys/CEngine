@@ -108,6 +108,10 @@ struct TypeInfo
     bool                   hiddenInEditor = false; // "컴포넌트 추가" 목록에서 숨김
     std::vector<ComponentRequirement> requirements; // 이 클래스가 선언한 것만 (부모 것은 super 로)
 
+    // 클래스 기본 오브젝트 (UE CDO 대응): factory 로 한 번 만들어(처음 부를 때) 프로그램 끝까지 둔다.
+    // 델타 직렬화가 "기본값과 같은 속성은 쓰지 않는다" 를 판단하는 기준. 추상 타입이면 nullptr. 메인 스레드에서 부른다
+    const Object* DefaultObject() const;
+
     TypeInfo& Require(const TypeInfo& base, const TypeInfo* defaultType = nullptr, void (*init)(Object*) = nullptr)
     {
         requirements.push_back({ &base, defaultType, init });
@@ -198,6 +202,13 @@ public:                                                                         
                                                                                          \
 private:
 
+// 프로젝트 C++ 모듈(CE_PROJECT_MODULE, cmake/CEProject.cmake)은 RegisterEngineTypes 같은 등록 목록이 없으므로 정적 초기화 때 등록한다
+#ifdef CE_PROJECT_MODULE
+#define CE_PROJECT_AUTOREGISTER(ThisClass) static const bool ThisClass##_ceAutoRegistered = (ThisClass::StaticType(), true);
+#else
+#define CE_PROJECT_AUTOREGISTER(ThisClass)
+#endif
+
 // .cpp 에서 타입 정보와 속성 목록을 정의한다. 뒤따르는 { } 블록 안에서 `type` 으로 속성을 추가
 #define CE_IMPLEMENT_CLASS(ThisClass, DisplayName)                                                              \
     static void ThisClass##_FillType(::ce::TypeInfo& type);                                                    \
@@ -210,4 +221,5 @@ private:
         (void)s_registered;                                                                                    \
         return s_type;                                                                                         \
     }                                                                                                          \
+    CE_PROJECT_AUTOREGISTER(ThisClass)                                                                         \
     static void ThisClass##_FillType([[maybe_unused]] ::ce::TypeInfo& type)

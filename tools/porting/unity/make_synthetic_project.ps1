@@ -33,11 +33,11 @@ $G = @{
     mBrick = "c3000000000000000000000000000001"; mGold = "c3000000000000000000000000000002"; mRed = "c3000000000000000000000000000003"
     prefab = "d4000000000000000000000000000001"; scene = "e5000000000000000000000000000001"; script = "f6000000000000000000000000000001"
 }
-Copy-Item "$root\content\source\textures\Brick_BaseColor.png" (New-Item -ItemType Directory -Force "$Out\Assets\Textures").FullName
-Copy-Item "$root\content\source\textures\Brick_Normal.png" "$Out\Assets\Textures\"
+Copy-Item "$root\Samples\BotShowcase\Content\source\textures\Brick_BaseColor.png" (New-Item -ItemType Directory -Force "$Out\Assets\Textures").FullName
+Copy-Item "$root\Samples\BotShowcase\Content\source\textures\Brick_Normal.png" "$Out\Assets\Textures\"
 New-Item -ItemType Directory -Force "$Out\Assets\Sprites","$Out\Assets\Models","$Out\Assets\Materials","$Out\Assets\Prefabs","$Out\Assets\Scenes","$Out\Assets\Scripts" | Out-Null
-Copy-Item "$root\content\source\2d\Hero.png" "$Out\Assets\Sprites\"
-Copy-Item "$root\content\source\Rock.fbx","$root\content\source\Bot.fbx" "$Out\Assets\Models\"
+Copy-Item "$root\Samples\BotShowcase\Content\source\2d\Hero.png" "$Out\Assets\Sprites\"
+Copy-Item "$root\Samples\BotShowcase\Content\source\Rock.fbx","$root\Samples\BotShowcase\Content\source\Bot.fbx" "$Out\Assets\Models\"
 foreach ($d in "Textures","Sprites","Models","Materials","Prefabs","Scenes","Scripts") { W "Assets/$d.meta" "fileFormatVersion: 2`nguid: 9$('{0:x31}' -f $d.GetHashCode())`nfolderAsset: yes`n" }
 
 function TexMeta($guid, $type, $srgb, $extra) {

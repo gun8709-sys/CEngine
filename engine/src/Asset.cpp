@@ -1,5 +1,6 @@
 #include "ce/Asset.h"
 #include "ce/CrashReporter.h"
+#include "ce/GC.h"
 #include "ce/Log.h"
 #include "JsonUtil.h"
 
@@ -23,6 +24,14 @@ CE_IMPLEMENT_CLASS(Asset, "애셋") { type.hiddenInEditor = true; }
 CE_IMPLEMENT_CLASS(MeshAsset, "메시") { type.hiddenInEditor = true; }
 CE_IMPLEMENT_CLASS(SkeletonAsset, "스켈레톤") { type.hiddenInEditor = true; }
 CE_IMPLEMENT_CLASS(AnimClipAsset, "애니메이션") { type.hiddenInEditor = true; }
+
+void MeshAsset::AddReferencedObjects(GcCollector& c) const
+{
+    c.AddAsset(skeleton.guid);
+    for (const SubMesh& sm : submeshes) c.AddAsset(sm.material);
+    for (const Lod& lod : lods)
+        for (const SubMesh& sm : lod.submeshes) c.AddAsset(sm.material);
+}
 
 CE_IMPLEMENT_CLASS(SoundAsset, "사운드")
 {
@@ -395,6 +404,47 @@ std::unordered_map<std::string, std::shared_ptr<Asset>> g_cache;
 std::unordered_map<std::string, SDL_Time> g_failed;
 bool (*g_soundDecoder)(SoundAsset&) = nullptr;
 
+// ─── GC 연결: 캐시된 애셋은 Cache 소유. 루트에서 닿지 않고 캐시 밖에서 잡은 곳도 없으면 캐시에서 내린다 ───
+Object* GcResolveAsset(const std::string& guid)
+{
+    auto it = g_cache.find(guid);
+    return it != g_cache.end() ? it->second.get() : nullptr;
+}
+
+bool GcEvictAsset(Object* obj)
+{
+    auto* a = static_cast<Asset*>(obj); // Cache 소유는 애셋만 된다
+    auto it = g_cache.find(a->guid);
+    // 다시 확인: 같은 GUID 로 새로 읽은 다른 객체이거나, 그사이 밖에서 shared_ptr 로 잡았으면 내리지 않는다
+    if (it == g_cache.end() || it->second.get() != a || it->second.use_count() > 1) return false;
+    CE_LOGD(GC, "애셋 캐시에서 내림: %s (%s)", a->name.c_str(), a->guid.c_str());
+    g_cache.erase(it); // 마지막 shared_ptr → 애셋 소멸 (렌더러 GPU 캐시는 weak_ptr 만료로 정리됨)
+    return true;
+}
+
+void GcAssetRoots(GcCollector& c)
+{
+    // 캐시 밖(오디오 음성·이펙트 인스턴스·편집기 등)에서 shared_ptr 로 잡고 있는 애셋은 루트
+    for (const auto& [guid, a] : g_cache)
+        if (a.use_count() > 1) c.Add(a.get());
+}
+
+void InstallGcHooks()
+{
+    static bool s_installed = false;
+    if (s_installed) return;
+    s_installed = true;
+    GC::SetAssetResolver(&GcResolveAsset);
+    GC::SetCacheEvictor(&GcEvictAsset);
+    GC::AddRootProvider(&GcAssetRoots);
+}
+
+void PutInCache(const std::shared_ptr<Asset>& a)
+{
+    g_cache[a->guid] = a;
+    GC::detail::SetOwnership(a->GcIndex(), GcOwnership::Cache);
+}
+
 SDL_Time FileModifyTime(const std::string& path)
 {
     SDL_PathInfo info{};
@@ -499,6 +549,7 @@ void ScanDir(const std::string& dir, const std::string& rel)
 
 void AssetManager::Initialize(const std::string& contentDir)
 {
+    InstallGcHooks();
     g_contentDir = Normalize(contentDir);
     // 패키지된 게임은 매니페스트로 (모바일 애셋 폴더는 탐색이 안 될 수 있다)
     if (LoadManifest(g_contentDir + "/manifest.json")) return;
@@ -544,12 +595,15 @@ std::string AssetManager::NewGuid()
 
 void AssetManager::SetSoundDecoder(bool (*decoder)(SoundAsset&)) { g_soundDecoder = decoder; }
 
-void AssetManager::Cache(const std::shared_ptr<Asset>& a) { g_cache[a->guid] = a; }
+void AssetManager::Cache(const std::shared_ptr<Asset>& a) { PutInCache(a); }
 
 std::shared_ptr<Asset> AssetManager::Load(const std::string& guid)
 {
     if (guid.empty()) return nullptr;
-    if (auto it = g_cache.find(guid); it != g_cache.end()) return it->second;
+    if (auto it = g_cache.find(guid); it != g_cache.end()) {
+        GC::MarkAlive(it->second.get()); // 읽기 장벽: 증분 GC 도중 실제로 쓰인 애셋은 이번 주기에 살린다
+        return it->second;
+    }
     const Entry* e = Find(guid);
     if (!e) return nullptr;
     // 이전에 실패한 애셋은 파일이 바뀌지 않았으면 다시 읽지 않는다
@@ -587,7 +641,7 @@ std::shared_ptr<Asset> AssetManager::Load(const std::string& guid)
         return fail("애셋 데이터 해석 실패");
     }
     if (auto* s = a->Cast<SoundAsset>(); s && g_soundDecoder) g_soundDecoder(*s);
-    g_cache[guid] = a;
+    PutInCache(a);
     CE_LOGD(Asset, "로드 완료: %s [%s] %.1fms", e->name.c_str(), a->GetType().name, static_cast<double>(SDL_GetTicksNS() - loadStart) * 1e-6);
     return a;
 }

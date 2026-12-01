@@ -4,12 +4,12 @@ param(
 )
 # 앙상블 툴 시연 녹화: 에디터를 띄우고 MCP 로만 조작하면서(에디터에 포커스를 주지 않아도 됨)
 # 에디터 창 전체를 MP4 로 녹화한다. 순서: Bot 선택 → 앙상블 편집기 열기 → 타임라인 스크럽 → 미리보기 재생 → PIE 에서 실제 재생.
-# 씬·애셋은 바꾸지 않는다 (content/Ensembles/BotGreeting.ensemble 과 Main 씬의 Bot 을 사용).
+# 씬·애셋은 바꾸지 않는다 (Content/Ensembles/BotGreeting.ensemble 과 Main 씬의 Bot 을 사용).
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $m = Join-Path $PSScriptRoot "..\mcp\mcp_call.ps1"
 function J($tool, $obj) { $a = if ($obj) { $obj | ConvertTo-Json -Depth 10 -Compress } else { "{}" }; (& $m $tool $a | Out-String) | ConvertFrom-Json }
 
-$p = Start-Process $Exe -PassThru
+$p = Start-Process $Exe -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject" -PassThru
 Start-Sleep 8
 $en = (@(J asset_list @{ type = "ensemble" }) | ForEach-Object { $_ } | Where-Object { $_.name -eq "BotGreeting" } | Select-Object -First 1).guid
 if (-not $en) { "BotGreeting 앙상블이 없습니다 (tools/mcp/demo_scenario.ps1 먼저)"; Stop-Process $p.Id; exit 1 }

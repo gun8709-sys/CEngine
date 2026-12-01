@@ -8,6 +8,7 @@
 #include "ce/Components.h"
 #include "ce/CrashReporter.h"
 #include "ce/Ensemble.h"
+#include "ce/GC.h"
 #include "ce/Log.h"
 #include "ce/MediaComponents.h"
 #include "ce/Serialization.h"
@@ -18,6 +19,7 @@
 #include "ce/Tilemap2D.h"
 #include "Packager.h"
 #include "Porting.h"
+#include "ProjectTools.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -229,7 +231,7 @@ std::string CheckWritePath(const std::string& path, const char* ext)
         if (e != ext) Fail(std::string("확장자가 ") + ext + " 여야 합니다: " + path);
     }
     if (HasDotDot(in)) Fail("경로에 '..' 를 쓸 수 없습니다: " + path);
-    const std::filesystem::path projectRoot = ToFsPath(CE_SOURCE_DIR);
+    const std::filesystem::path projectRoot = ToFsPath(Project::ProjectDir()); // 열린 프로젝트 폴더 (엔진 폴더는 아래에서 따로 허용하지 않는다)
     if (!in.is_absolute()) {
         if (in.has_root_name() || in.has_root_directory()) Fail("드라이브 상대 경로는 쓸 수 없습니다: " + path);
         in = projectRoot / in;
@@ -279,6 +281,20 @@ std::string B64(const uint8_t* d, size_t n)
 }
 
 // ─── 도구 정의 ──────────────────────────────────────────────────────────────
+
+// GC 상태 → JSON (gc_* 도구)
+json GcStatsJson()
+{
+    const GC::Stats s = GC::GetStats();
+    const GC::Config& c = GC::GetConfig();
+    static const char* kPhase[] = { "idle", "roots", "mark", "sweep" };
+    return json{ { "phase", kPhase[static_cast<int>(s.phase)] }, { "cycles", s.cycles }, { "liveObjects", s.liveObjects },
+                 { "gcObjects", s.gcObjects }, { "cachedAssets", s.cachedObjects }, { "rootObjects", s.rootObjects },
+                 { "lastMarked", s.lastMarked }, { "lastFreed", s.lastFreed }, { "lastEvicted", s.lastEvicted },
+                 { "lastSteps", s.lastSteps }, { "lastTotalMs", s.lastTotalMs }, { "lastMaxStepMs", s.lastMaxStepMs },
+                 { "secondsUntilNext", s.secondsUntilNext },
+                 { "config", { { "enabled", c.enabled }, { "intervalSeconds", c.intervalSeconds }, { "budgetMs", c.budgetMs } } } };
+}
 
 struct ToolCtx
 {
@@ -869,7 +885,7 @@ const std::vector<Tool>& Tools()
         { "viewport_capture", "뷰포트 화면을 PNG 로 캡처해 이미지로 돌려준다 (path 를 주면 파일로도 저장)", R"({"path":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
               std::string path = a.value("path", "");
-              if (path.empty()) path = std::string(SDL_GetBasePath()) + "Saved/mcp_capture.png";
+              if (path.empty()) path = SavedDir() + "mcp_capture.png";
               else path = CheckWritePath(path, ".png");
               if (!t.app.CaptureViewport(path)) Fail("캡처 실패");
               size_t size = 0;
@@ -883,7 +899,7 @@ const std::vector<Tool>& Tools()
         { "editor_capture", "에디터 창 전체(UI 포함)를 PNG 로 캡처해 이미지로 돌려준다", R"({"path":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
               std::string path = a.value("path", "");
-              if (path.empty()) path = std::string(SDL_GetBasePath()) + "Saved/mcp_editor.png";
+              if (path.empty()) path = SavedDir() + "mcp_editor.png";
               else path = CheckWritePath(path, ".png");
               SDL_RaiseWindow(t.app.Window());
               if (!t.app.CaptureEditorWindow(path)) Fail("캡처 실패");
@@ -899,9 +915,33 @@ const std::vector<Tool>& Tools()
               json j;
               detail::WriteProperties(Project::Settings(), j);
               j["settingsPath"] = Project::SettingsPath();
+              j["projectFile"] = Project::ProjectFile();
+              j["projectDir"] = Project::ProjectDir();
+              j["projectName"] = Project::ProjectName();
+              j["contentDir"] = Project::ContentDir();
+              j["savedDir"] = SavedDir();
+              j["engineDir"] = Project::EngineDir();
+              j["hasCodeModule"] = Project::HasCodeModule();
+              j["compiledModule"] = Project::CompiledProjectName();
+              j["solution"] = ProjectTools::SolutionPath(Project::ProjectFile());
               return j;
           } },
-        { "project_set", "프로젝트 설정 변경 후 project.json 저장", R"({"properties":{"type":"object"}})",
+        { "project_generate_solution", "Visual Studio 솔루션 생성 (<프로젝트>/<이름>.slnx, CMake 구성까지. 수십 초 걸릴 수 있음)", "{}",
+          [](ToolCtx&, const json&) {
+              std::string sln, err;
+              std::vector<std::string> lines;
+              if (!ProjectTools::GenerateSolution(Project::ProjectFile(), sln, err, [&](const std::string& l) { lines.push_back(l); }))
+                  Fail("솔루션 생성 실패: " + err);
+              return json{ { "solution", sln }, { "outputTail", lines.size() > 20 ? std::vector<std::string>(lines.end() - 20, lines.end()) : lines } };
+          } },
+        { "project_add_cpp_component", "프로젝트 Source 에 C++ 컴포넌트(.h/.cpp) 추가 후 솔루션 재생성. 빌드는 에디터를 다시 열 때", R"({"properties":{"name":{"type":"string"}},"required":["name"]})",
+          [](ToolCtx&, const json& a) {
+              std::string header, err, sln;
+              if (!ProjectTools::AddCppComponent(Project::ProjectFile(), a.value("name", std::string()), header, err)) Fail(err);
+              ProjectTools::GenerateSolution(Project::ProjectFile(), sln, err);
+              return json{ { "header", header }, { "solution", sln } };
+          } },
+        { "project_set", "프로젝트 설정 변경 후 <프로젝트>.ceproject 저장", R"({"properties":{"type":"object"}})",
           [](ToolCtx&, const json& a) {
               // steamworksSdkDir 는 시작 시 DLL 을 불러오는 경로라 MCP 로는 바꾸지 못한다 (에디터 UI 에서만)
               json props = a.value("properties", json::object());
@@ -937,6 +977,36 @@ const std::vector<Tool>& Tools()
               if (n.empty()) Fail("name 이 필요합니다");
               const bool ok = a.value("clear", false) ? Steam::ClearAchievement(n.c_str()) : Steam::UnlockAchievement(n.c_str());
               return json{ { "ok", ok }, { "status", Steam::Status() } };
+          } },
+        // ─── GC·델타 직렬화 (docs/GC.md) ───
+        { "gc_stats", "GC 상태: 단계·오브젝트 수(GC 소유·캐시 애셋·루트)·지난 주기 결과(도달·해제·캐시에서 내린 애셋·단계 수·최대 단계 ms)·설정", "{}",
+          [](ToolCtx&, const json&) { return GcStatsJson(); } },
+        { "gc_collect", "GC 즉시 실행. full=true(기본) 면 지금 끝까지, false 면 증분 주기 시작", R"({"full":{"type":"boolean"}})",
+          [](ToolCtx&, const json& a) {
+              GC::Collect(a.value("full", true));
+              return GcStatsJson();
+          } },
+        { "gc_config", "GC 설정 변경: intervalSeconds(기본 60), budgetMs(프레임당 예산, 기본 1), enabled",
+          R"({"intervalSeconds":{"type":"number"},"budgetMs":{"type":"number"},"enabled":{"type":"boolean"}})",
+          [](ToolCtx&, const json& a) {
+              GC::Config c = GC::GetConfig();
+              c.intervalSeconds = a.value("intervalSeconds", c.intervalSeconds);
+              c.budgetMs = a.value("budgetMs", c.budgetMs);
+              c.enabled = a.value("enabled", c.enabled);
+              GC::SetConfig(c);
+              return GcStatsJson();
+          } },
+        { "gc_selftest", "GC 자체 시험 (도달 가능성·약한 참조·증분 쓰기 장벽·pending-kill). 전체 GC 를 몇 번 돈다", "{}",
+          [](ToolCtx&, const json&) {
+              std::string report;
+              const bool ok = GC::SelfTest(report);
+              return json{ { "ok", ok }, { "report", report } };
+          } },
+        { "serialization_verify", "델타 직렬화 검증: 현재 에디터 월드를 델타로 쓰고 다시 읽어 전체 속성이 같은지, 크기 비교", "{}",
+          [](ToolCtx& t, const json&) {
+              std::string report;
+              const bool ok = Serialization::VerifyDeltaRoundTrip(t.ctx.EditorWorld(), report);
+              return json{ { "ok", ok }, { "report", report } };
           } },
         { "profiler_stats", "성능 통계: 프레임 시간·FPS, CPU 구간별 ms(최근 평균), 뷰포트 렌더 통계(드로콜·삼각형·컬링·그림자·LOD)", "{}",
           [](ToolCtx& t, const json&) {
@@ -1227,7 +1297,13 @@ bool McpServer::Start(int port)
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
 #endif
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#ifdef _WIN32
+    // 상속 안 되게 만든다: 에디터가 띄운 자식(게임·다시 연 에디터)이 이 소켓을 물려받으면 종료 때 accept 가 안 깨어나 멈추고
+    // 새 에디터는 포트가 사용 중이 된다. 받은 연결 소켓도 이 속성을 물려받는다
+    SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+#else
+    SOCKET s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+#endif
     if (s == INVALID_SOCKET) return false;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -1255,7 +1331,13 @@ void McpServer::Stop()
         // 열린 클라이언트 연결을 끊어 recv/send 에서 바로 빠져나오게 (소켓 닫기는 각 연결 스레드가 한다)
         std::lock_guard<std::mutex> lock(m_connMutex);
         for (const auto& c : m_conns)
-            if (!c->finished && c->sock != ~uintptr_t(0)) shutdown(static_cast<SOCKET>(c->sock), SD_BOTH);
+            if (!c->finished && c->sock != ~uintptr_t(0)) {
+                shutdown(static_cast<SOCKET>(c->sock), SD_BOTH);
+#ifdef _WIN32
+                // Windows 는 shutdown 만으로 다른 스레드의 막힌 recv 가 깨지 않는다 (keep-alive 연결이 수신 시간 제한까지 종료를 붙잡음)
+                CancelIoEx(reinterpret_cast<HANDLE>(c->sock), nullptr);
+#endif
+            }
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1358,6 +1440,9 @@ void McpServer::ServeLoop()
 {
     while (m_running) {
         SOCKET c = accept(static_cast<SOCKET>(m_listen), nullptr, nullptr);
+#ifdef _WIN32
+        if (c != INVALID_SOCKET) SetHandleInformation(reinterpret_cast<HANDLE>(c), HANDLE_FLAG_INHERIT, 0); // 자식 프로세스에 상속 안 함
+#endif
         if (c == INVALID_SOCKET) {
             if (m_running) SDL_Delay(50); // 소켓 부족(WSAEMFILE) 등으로 계속 실패할 때 CPU 를 태우지 않게
             continue;

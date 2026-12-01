@@ -58,6 +58,12 @@ inline const json& JsonArray(const json& j, const char* key)
 // 리플렉션 속성 전부 → JSON 객체 / JSON → 속성 (없는 키는 기본값 유지)
 void WriteProperties(const Object& obj, json& out);
 void ReadProperties(Object& obj, const json& in);
+// 델타 쓰기: 클래스 기본 오브젝트(TypeInfo::DefaultObject, CDO)와 값이 같은 속성은 쓰지 않는다.
+// 읽는 쪽은 새로 만든 객체(= 기본값) 위에 있는 키만 덮으므로 ReadProperties 그대로 읽힌다.
+// 씬 저장·PIE 복제·실행 취소 스냅샷·복사/붙여넣기(Serialization.cpp)에서만 쓴다. 애셋·프로젝트 설정·MCP 는 전체 쓰기
+void WritePropertiesDelta(const Object& obj, json& out);
+// 두 객체(같은 타입 계열)의 한 속성 값이 같은가
+bool PropertyEquals(const PropertyInfo& p, const Object& a, const Object& b);
 
 // 쓰기 전에 호출: 읽기 전용이면 등록된 훅(에디터의 소스 컨트롤 = p4 edit)으로 쓰기 가능하게
 void EnsureWritable(const std::string& path);

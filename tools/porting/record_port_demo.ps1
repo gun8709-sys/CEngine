@@ -5,7 +5,7 @@ param([int]$Port = 8765, [string]$Raw = "C:/CustomEngine/build/videos/port_raw.m
 #   1) Unity 시험 프로젝트: 미리 보기 → 가져오기 → 씬 열기 → 플레이
 #   2) Unreal 내보내기 폴더: 가져오기 → 레벨 열기 → 플레이
 #   3) 실제 Unity 프로젝트(uGUI): 가져오기 → 로비 씬 플레이
-# 끝나면 같은 이름 .txt 에 "초|자막" → tools/2d/caption_video.ps1 로 자막. 만든 content/Ported 는 끝에 지운다
+# 끝나면 같은 이름 .txt 에 "초|자막" → tools/2d/caption_video.ps1 로 자막. 만든 Content/Ported 는 끝에 지운다
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = "C:/CustomEngine"
 $bin = "$root/build/bin/$Config"
@@ -52,9 +52,9 @@ $fail = 0
 function Check([bool]$ok, [string]$msg) { if ($ok) { "  통과: $msg" } else { "  실패: $msg"; $script:fail++ } }
 
 Get-Process ce_editor, ce_game -ErrorAction SilentlyContinue | Stop-Process -Force
-Remove-Item -Recurse -Force "$root/content/Ported" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$root/Samples/BotShowcase/Content/Ported" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Split-Path $Raw) | Out-Null
-$ed = Start-Process "$bin/ce_editor.exe" -WorkingDirectory $root -PassThru
+$ed = Start-Process "$bin/ce_editor.exe" -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject" -WorkingDirectory $root -PassThru
 WaitEditor
 M crash_mark_seen @{} | Out-Null
 Start-Sleep -Milliseconds 500
@@ -79,7 +79,7 @@ Focus
 Mark "미리 보기: 파일을 만들지 않고 옮길 애셋 수와 옮기지 못하는 것(경고)을 보여 준다"
 Check (Click "port_dry") "미리 보기 버튼"
 Start-Sleep 4
-Mark "가져오기: 텍스처·스프라이트 시트·FBX·머티리얼(Standard)·프리팹·씬 → content/Ported"
+Mark "가져오기: 텍스처·스프라이트 시트·FBX·머티리얼(Standard)·프리팹·씬 → Content/Ported"
 Check (Click "port_run") "가져오기 버튼"
 Check (WaitResult "port_open_1") "Unity 가져오기 결과"
 Start-Sleep 3
@@ -142,5 +142,5 @@ $txt = [IO.Path]::ChangeExtension($Raw, ".txt")
 [IO.File]::WriteAllLines($txt, $marks, [Text.UTF8Encoding]::new($false))
 Get-Process ce_editor -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1
-Remove-Item -Recurse -Force "$root/content/Ported" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$root/Samples/BotShowcase/Content/Ported" -ErrorAction SilentlyContinue
 if ($fail -eq 0) { "결과: 모두 통과 ($Raw)" } else { "결과: 실패 $fail" }

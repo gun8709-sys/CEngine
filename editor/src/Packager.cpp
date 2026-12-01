@@ -2,6 +2,7 @@
 #include "ce/Asset.h"
 #include "ce/Log.h"
 #include "ce/Project.h"
+#include "ProjectTools.h"
 
 #include <SDL3/SDL.h>
 
@@ -136,38 +137,15 @@ void Packager::SetStatus(const std::string& s, float progress)
 
 bool Packager::RunProcess(const std::vector<std::string>& args, int& exitCode)
 {
-    std::vector<const char*> argv;
-    for (const std::string& a : args) argv.push_back(a.c_str());
-    argv.push_back(nullptr);
-    SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv.data());
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-    SDL_Process* p = SDL_CreateProcessWithProperties(props);
-    SDL_DestroyProperties(props);
-    if (!p) {
-        CE_LOGE(Package, "실행 실패 %s: %s", args[0].c_str(), SDL_GetError());
+    // 창 없이 실행 (에디터는 콘솔을 떼어 내므로 cmake 등이 콘솔 창을 띄우지 않게). 오류 줄만 로그에
+    exitCode = ProjectTools::RunProcess(args, [](const std::string& line) {
+        if (line.find("error") != std::string::npos || line.find("오류") != std::string::npos || line.find("[패키지]") != std::string::npos)
+            CE_LOGW(Package, "  %s", line.c_str());
+    });
+    if (exitCode == -1) {
+        CE_LOGE(Package, "실행 실패 %s", args.empty() ? "" : args[0].c_str());
         return false;
     }
-    // 출력은 종료까지 모두 읽는다 (파이프가 차서 자식이 멈추지 않도록). 오류 줄만 로그에
-    size_t size = 0;
-    exitCode = -1;
-    char* output = static_cast<char*>(SDL_ReadProcess(p, &size, &exitCode));
-    if (output) {
-        std::string all(output, size);
-        SDL_free(output);
-        size_t start = 0;
-        while (start < all.size()) {
-            size_t end = all.find('\n', start);
-            if (end == std::string::npos) end = all.size();
-            std::string line = all.substr(start, end - start);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.find("error") != std::string::npos || line.find("오류") != std::string::npos || line.find("[패키지]") != std::string::npos)
-                CE_LOGW(Package, "  %s", line.c_str());
-            start = end + 1;
-        }
-    }
-    SDL_DestroyProcess(p);
     return true;
 }
 
@@ -184,10 +162,10 @@ bool Packager::Start(const std::string& platform)
     m_steamAppId = ps.steamAppId;
     m_steamAppIdFile = ps.steamAppIdFileInPackage;
     m_steamDllDir = Project::SteamDllDir();
-    m_gameJson = std::string(SDL_GetBasePath()) + "Saved/package_game.json";
-    m_manifestTemp = std::string(SDL_GetBasePath()) + "Saved/package_manifest.json";
+    m_gameJson = SavedDir() + "package_game.json";
+    m_manifestTemp = SavedDir() + "package_manifest.json";
     // 폴더를 먼저 만든다 (WriteFileAtomic 은 폴더를 만들지 않아 첫 패키징에 game.json 이 빠졌다)
-    SDL_CreateDirectory((std::string(SDL_GetBasePath()) + "Saved").c_str());
+    SDL_CreateDirectory(SavedDir().c_str());
     AssetManager::Rescan();
     if (!Project::SaveTo(ps, m_gameJson) || !AssetManager::WriteManifest(m_manifestTemp)) {
         SetStatus("게임 설정·매니페스트 저장 실패", 1.0f);
@@ -199,11 +177,11 @@ bool Packager::Start(const std::string& platform)
         m_thread = std::thread([this] { RunWindows(); });
     } else if (platform == "android") {
         m_thread = std::thread([this] {
-            RunScript(std::string(CE_SOURCE_DIR) + "/tools/package/android/build_android.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp });
+            RunScript(Project::EngineDir() + "/tools/package/android/build_android.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp, "-ContentDir", Project::ContentDir() });
         });
     } else if (platform == "ios") {
         m_thread = std::thread([this] {
-            RunScript(std::string(CE_SOURCE_DIR) + "/tools/package/ios/prepare_ios.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp });
+            RunScript(Project::EngineDir() + "/tools/package/ios/prepare_ios.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp, "-ContentDir", Project::ContentDir() });
         });
     } else {
         m_running = false;
@@ -226,7 +204,10 @@ void Packager::RunScript(const std::string& script, const std::vector<std::strin
 
 void Packager::RunWindows()
 {
-    const std::string src = CE_SOURCE_DIR;
+    const std::string& src = Project::ProjectDir(); // 결과는 <프로젝트>/Packaged/Windows/<게임>
+    const std::string engine = Project::EngineDir(); // 라이선스 등 엔진 파일
+    const std::string gameExe = Project::GameExeName();
+    const std::string gameStem = gameExe.substr(0, gameExe.size() - 4);
     const std::string out = src + "/Packaged/Windows/" + m_gameName;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -240,7 +221,7 @@ void Packager::RunWindows()
         m_running = false;
         return;
     }
-    const std::string bin = std::string(CE_BUILD_DIR) + "/bin/Release";
+    const std::string bin = std::string(CE_RUNTIME_DIR) + "/Release";
     // 2) 출력 폴더 정리
     SetStatus("출력 폴더 준비: " + out, 0.6f);
     RemoveTree(out);
@@ -248,7 +229,7 @@ void Packager::RunWindows()
     SDL_CreateDirectory((src + "/Packaged/Windows").c_str());
     SDL_CreateDirectory(out.c_str());
     // 3) 실행 파일·셰이더
-    if (!SDL_CopyFile((bin + "/ce_game.exe").c_str(), (out + "/" + m_gameName + ".exe").c_str())) {
+    if (!SDL_CopyFile((bin + "/" + gameExe).c_str(), (out + "/" + m_gameName + ".exe").c_str())) {
         SetStatus("실행 파일 복사 실패", 1.0f);
         m_running = false;
         return;
@@ -260,12 +241,12 @@ void Packager::RunWindows()
         const std::string sym = out + "_Symbols";
         RemoveTree(sym);
         SDL_CreateDirectory(sym.c_str());
-        if (!SDL_CopyFile((bin + "/ce_game.pdb").c_str(), (sym + "/ce_game.pdb").c_str()))
+        if (!SDL_CopyFile((bin + "/" + gameStem + ".pdb").c_str(), (sym + "/" + gameStem + ".pdb").c_str()))
             CE_LOGW(Package, "ce_game.pdb 복사 실패 — 크래시 덤프를 심볼 없이 봐야 합니다 (%s)", SDL_GetError());
     }
     // 4) 콘텐츠 (원본 소스 FBX·이미지 폴더는 제외)
     SetStatus("콘텐츠 복사...", 0.75f);
-    const int files = CopyTree(src + "/content", out + "/content", { "source" });
+    const int files = CopyTree(Project::ContentDir(), out + "/content", { "source" });
     // 5) 설정·매니페스트·라이선스
     if (!SDL_CopyFile(m_gameJson.c_str(), (out + "/game.json").c_str()) ||
         !SDL_CopyFile(m_manifestTemp.c_str(), (out + "/content/manifest.json").c_str())) {
@@ -273,7 +254,7 @@ void Packager::RunWindows()
         m_running = false;
         return;
     }
-    SDL_CopyFile((src + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str());
+    SDL_CopyFile((engine + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str());
     // Steam: App ID 가 있으면 steam_api64.dll (+ 테스트용 steam_appid.txt)
     if (m_steamAppId > 0) {
         const std::string dll = m_steamDllDir + "/steam_api64.dll";

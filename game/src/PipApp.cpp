@@ -3,6 +3,7 @@
 #include "ce/Asset.h"
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
+#include "ce/GC.h"
 #include "ce/Project.h"
 #include "ce/Input.h"
 #include "ce/Log.h"
@@ -951,6 +952,7 @@ SDL_AppResult PipApp::Tick()
     // 게임 로직 진행 (PIP 창은 마우스를 창 이동·크기 조절에 쓰므로 게임 입력은 꺼 둔다)
     if (shown) UpdateUIPointer();
     m_world.Tick(dt);
+    GC::Tick(dt); // 증분 GC (트레이 모드도 이 PIP Tick 을 쓴다)
     Input::EndFrame(); // 이번 프레임 눌림 순간 초기화
     Audio::Update();
 

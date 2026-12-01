@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$GameJson,
     [Parameter(Mandatory = $true)][string]$Manifest,
+    [string]$ContentDir = ""
     [ValidateSet("Debug", "Release")][string]$Config = "Debug"
 )
 # CustomEngine Android 패키징 (APK). 에디터: 파일 > 프로젝트 패키징 > Android 또는 MCP project_package android 가 호출.
@@ -17,6 +18,7 @@ param(
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+if (-not $ContentDir) { $ContentDir = "$root\Samples\BotShowcase\Content" }
 $game = Get-Content $GameJson -Raw -Encoding utf8 | ConvertFrom-Json
 $name = ($game.gameName -replace '[^A-Za-z0-9_]', '')
 if (-not $name) { $name = "Game" }
@@ -78,7 +80,7 @@ Set-Content "$proj\app\src\main\AndroidManifest.xml" $manifestXml -Encoding utf8
 # ── 애셋: content(원본 source 제외) + SPIR-V 셰이더 + game.json + 매니페스트 ──
 $assets = "$proj\app\src\main\assets"
 New-Item -ItemType Directory -Force "$assets\shaders" | Out-Null
-robocopy "$root\content" "$assets\content" /E /XD "$root\content\source" /NFL /NDL /NJH /NJS | Out-Null
+robocopy "$ContentDir" "$assets\content" /E /XD "$ContentDir\source" /NFL /NDL /NJH /NJS | Out-Null
 Copy-Item "$root\build\shaders\*.spv" "$assets\shaders\"
 New-Item -ItemType Directory -Force "$assets\fonts" | Out-Null
 Copy-Item "$root\resources\fonts\*" "$assets\fonts\"   # UI 기본 글꼴 (OFL)

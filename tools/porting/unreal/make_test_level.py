@@ -2,7 +2,7 @@
 """
 CustomEngine 포팅 시험용 UE 레벨 만들기 (UE 5.x 에디터 Python).
 CustomEngine 의 Rock.fbx·Bot.fbx·벽돌 텍스처를 가져와 머티리얼·레벨(/Game/Maps/PortDemo)을 만든 뒤 ce_export 로 내보낸다.
-  UnrealEditor-Cmd.exe <시험프로젝트>.uproject -run=pythonscript -script="make_test_level.py --src C:/CustomEngine/content/source --out C:/Temp/CEPortTest/UEExport"
+  UnrealEditor-Cmd.exe <시험프로젝트>.uproject -run=pythonscript -script="make_test_level.py --src C:/CustomEngine/Samples/BotShowcase/Content/source --out C:/Temp/CEPortTest/UEExport"
 """
 import os
 import sys
@@ -19,7 +19,7 @@ def arg(name, default=""):
     return a[a.index(name) + 1] if name in a and a.index(name) + 1 < len(a) else default
 
 
-SRC = arg("--src", "C:/CustomEngine/content/source").replace("\\", "/")
+SRC = arg("--src", "C:/CustomEngine/Samples/BotShowcase/Content/source").replace("\\", "/")
 OUT = arg("--out", "C:/Temp/CEPortTest/UEExport").replace("\\", "/")
 atools = unreal.AssetToolsHelpers.get_asset_tools()
 eal = unreal.EditorAssetLibrary

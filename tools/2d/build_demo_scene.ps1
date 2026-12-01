@@ -1,5 +1,5 @@
 param([int]$Port = 8765)
-# 2D 데모 씬(content/scenes/Demo2D.scene)을 에디터 MCP 로 만든다. 에디터가 켜져 있어야 한다.
+# 2D 데모 씬(Content/scenes/Demo2D.scene)을 에디터 MCP 로 만든다. 에디터가 켜져 있어야 한다.
 #   1) tools/2d/make_demo_sprites.ps1 로 PNG 생성  2) 이 스크립트  → 씬 저장 후 다시 열어 2D 보기로 전환
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $mcp = Join-Path $PSScriptRoot "..\mcp\mcp_call.ps1"
@@ -9,7 +9,7 @@ function Call([string]$tool, $argsObj) {
     if ($out.TrimStart().StartsWith("오류:")) { throw "$tool 실패: $out" }
     return $out
 }
-$src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\content\source\2d")).Path -replace '\\', '/'
+$src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\Samples\BotShowcase\Content\source\2d")).Path -replace '\\', '/'
 if (-not (Test-Path "$src/Crate.png")) { & (Join-Path $PSScriptRoot "make_demo_sprites.ps1") | Out-Null }
 
 Call scene_new @{ force = $true } | Out-Null
@@ -93,6 +93,6 @@ for ($i = 0; $i -lt $clouds.Count; $i++) {
     SetComp $n "SpriteRenderer" @{ texture = $cloud; pixelsPerUnit = 8; filter = "Point"; sortingOrder = -10; color = @(1, 1, 1, 0.9) }
 }
 
-Call scene_save @{ path = "content/scenes/Demo2D.scene" } | Out-Null
-Call scene_open @{ path = "content/scenes/Demo2D.scene" } | Out-Null
-"완료: content/scenes/Demo2D.scene"
+Call scene_save @{ path = "Content/scenes/Demo2D.scene" } | Out-Null
+Call scene_open @{ path = "Content/scenes/Demo2D.scene" } | Out-Null
+"완료: Content/scenes/Demo2D.scene"

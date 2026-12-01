@@ -7,9 +7,15 @@
 | `editor/` | `ce_editor.exe` | Dear ImGui 도킹 에디터 (Hierarchy · Viewport · Details · Output Log) |
 | `game/` | `ce_game.exe` | 독립 실행 런타임 — 일반 창 / `--pip` / `--tray` |
 | `shaders/` | `build/shaders/*.dxil, *.spv` | HLSL 단일 소스, DXC 로 D3D12·Vulkan 용 컴파일 |
-| `content/scenes/` | `*.scene` | 씬 파일 (UTF-8 JSON) |
+| `Samples/BotShowcase/` | `BotShowcase.ceproject` | 엔진 샘플 프로젝트 (Content/ 씬·애셋). 프로젝트 구조는 [PROJECTS.md](PROJECTS.md) |
 
 모든 실행 파일은 `build/bin/<구성>/` 한 폴더에 모인다 (에디터가 옆의 `ce_game.exe` 를 띄움).
+
+## 엔진과 프로젝트 (UE 식 분리)
+엔진 솔루션(`build/CustomEngine.slnx`)과 프로젝트 솔루션(`<프로젝트>/<이름>.slnx`)이 따로 있다. 프로젝트는 아무 폴더에나 두는 `<이름>.ceproject` + `Content/` + `Saved/` (+ C++ 모듈 `Source/<이름>/`).
+`ce_editor.exe <프로젝트>.ceproject` 로 열고, 인자가 없으면 프로젝트 브라우저(최근·새 프로젝트·찾아보기)가 뜬다. C++ 프로젝트는 프로젝트 솔루션이 엔진을 함께 빌드해 `<프로젝트>/Binaries/<구성>/<이름>Editor.exe`·`<이름>.exe` 를 만들고, 엔진 에디터로 열어도 그쪽으로 넘어간다 (없거나 오래됐으면 먼저 빌드). 자세한 내용은 [PROJECTS.md](PROJECTS.md).
+
+
 
 ## 오브젝트 모델 — Unity 계층 + UE 식 C++ 리플렉션
 - **World** (= Unity Scene / UE UWorld): 루트 GameObject 목록 + 월드 설정(배경색, 주변광, KillZ).
@@ -36,11 +42,22 @@ CE_IMPLEMENT_CLASS(Rotator, "회전")
 기본 컴포넌트: MeshRenderer(정육면체/구/평면/원기둥, 색), BoxCollider, DirectionalLight, CameraComponent,
 FirstPersonController(WASD·마우스·점프, 충돌), Rotator, Oscillator.
 
+## GC · 델타 직렬화
+- **CDO**: `TypeInfo::DefaultObject()` 가 타입마다 기본 인스턴스를 하나 만든다 (지연 생성).
+  - 씬 저장·PIE 복제·실행 취소 스냅샷·복사에서는 CDO 와 같은 속성을 쓰지 않는다 (델타).
+  - 애셋·프로젝트 설정·MCP 는 지금처럼 전체를 쓴다.
+- **GC**: 모든 Object 가 전역 목록에 등록된다.
+  - 루트(External 소유 오브젝트·`AddToRoot`·캐시 밖에서 잡힌 애셋·저장 안 한 애셋)에서 리플렉션 애셋 참조와 `AddReferencedObjects` 를 따라 마크한다.
+  - 닿지 않는 `GC::NewObject` 오브젝트는 지우고, 닿지 않는 애셋은 캐시에서 내린다.
+  - 기본 1분 주기이고, 프레임당 1ms 예산으로 나눠 진행하는 증분 GC 다 (쓰기 장벽·검정 할당).
+  - `ObjectPtr<T>` 는 대상이 해제되면 nullptr 이 된다.
+- 자세한 내용은 [GC.md](GC.md).
+
 ## 플레이
 | 방식 | 동작 |
 |---|---|
 | 뷰포트 (PIE) | 에디터 월드를 직렬화→역직렬화로 복제해 BeginPlay. 씬의 주 카메라로 Viewport 에 그림. 정지하면 복제본을 버림 |
-| 독립 창 | 현재 월드를 `Saved/PlayTemp_*.scene` 로 저장 → `ce_game.exe --scene ...` |
+| 독립 창 | 현재 월드를 `<프로젝트>/Saved/PlayTemp_*.scene` 로 저장 → `ce_game.exe --project <.ceproject> --scene ...` (C++ 프로젝트는 `<이름>.exe`) |
 | PIP | `ce_game.exe --pip --scene ...` (투명 오버레이, 크기 잠금·버튼 옵션) |
 | 트레이 | `ce_game.exe --tray --scene ...` (Ctrl+좌우 클릭 드래그 또는 Ctrl+Alt+P 로 PIP. 숨어 있는 동안은 전역 단축키만 받음) |
 
@@ -69,7 +86,7 @@ XY 평면 + 직교 카메라로 2D 게임 — 스프라이트·시트 애니메�
 - `tools/test/editor_shots.ps1` : 에디터 화면·선택·PIE 이동 캡처 (build/shots)
 
 ## 애셋 (2차)
-`content/` 아래 파일, 모두 GUID 로 참조 (`AssetRef`). `AssetManager` 가 목록·로드 캐시·저장 담당.
+프로젝트 `Content/` 아래 파일, 모두 GUID 로 참조 (`AssetRef`). `AssetManager` 가 목록·로드 캐시·저장 담당.
 
 | 확장자 | 클래스 | 만드는 방법 | 비고 |
 |---|---|---|---|

@@ -12,6 +12,9 @@
 #include "ce/World.h"
 #include "ce/Project.h"
 
+#include "ce/GC.h"
+
+#include <mutex>
 #include <unordered_map>
 
 namespace ce {
@@ -45,6 +48,31 @@ const TypeInfo* TypeRegistry::Find(const std::string& name)
 }
 
 const std::vector<TypeInfo*>& TypeRegistry::All() { return AllTypes(); }
+
+// ─── 클래스 기본 오브젝트 (CDO) ──────────────────────────────────────────────
+// 지연 생성: 처음 DefaultObject() 를 부를 때 factory 로 만든다 (보통 첫 씬 저장·스냅샷 때).
+// 프로그램 끝까지 지우지 않는다 — 정적 소멸 순서(타입 정보·GC 목록·전역 설정)에 얽히지 않게 의도적으로 남긴다.
+// TypeInfo 는 MakeTypeInfo 가 값으로 돌려주므로 구조체 안에 포인터를 두지 않고 여기 표에 둔다
+const Object* TypeInfo::DefaultObject() const
+{
+    static std::mutex* s_mutex = new std::mutex();
+    static auto* s_defaults = new std::unordered_map<const TypeInfo*, Object*>();
+    std::lock_guard<std::mutex> lock(*s_mutex);
+    if (auto it = s_defaults->find(this); it != s_defaults->end()) return it->second;
+    Object* cdo = factory ? factory() : nullptr; // 추상 타입은 nullptr (그 타입의 실제 객체는 늘 구체 타입이라 쓰일 일 없음)
+    (*s_defaults)[this] = cdo;
+    return cdo;
+}
+
+// ─── Object (GC 등록) ───────────────────────────────────────────────────────
+Object::Object() : m_gcIndex(GC::detail::Register(this)) {}
+Object::Object(const Object& /*other*/) : m_gcIndex(GC::detail::Register(this)) {}
+Object::~Object() { GC::detail::Unregister(this, m_gcIndex); }
+void Object::AddToRoot() { GC::detail::SetRooted(m_gcIndex, true); }
+void Object::RemoveFromRoot() { GC::detail::SetRooted(m_gcIndex, false); }
+bool Object::IsRooted() const { return GC::detail::IsRooted(m_gcIndex); }
+void Object::MarkPendingKill() { GC::detail::SetPendingKill(m_gcIndex); }
+bool Object::IsPendingKill() const { return GC::detail::IsPendingKill(m_gcIndex); }
 
 TypeInfo& Object::StaticType()
 {

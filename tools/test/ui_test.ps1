@@ -5,7 +5,7 @@ param([string]$Exe = "C:\CustomEngine\build\bin\Release\ce_editor.exe", [string]
 $OutF = $Out -replace "\\", "/"
 $m = Join-Path $PSScriptRoot "..\mcp\mcp_call.ps1"
 function J($tool, $json) { (& $m $tool $json | Out-String) | ConvertFrom-Json }
-$p = Start-Process $Exe -PassThru
+$p = Start-Process $Exe -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject" -PassThru
 Start-Sleep 6
 $panel = J object_create '{"kind":"ui_panel","name":"UITest_Panel"}'
 J component_set_properties "{`"id`":`"$($panel.id)`",`"component`":`"UIRect`",`"properties`":{`"size`":[640,560]}}" | Out-Null

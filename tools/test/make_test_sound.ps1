@@ -1,4 +1,4 @@
-﻿param([string]$Out = "C:\CustomEngine\content\source\Chime.wav")
+﻿param([string]$Out = "C:\CustomEngine\Samples\BotShowcase\Content\source\Chime.wav")
 # 테스트용 효과음 합성 (저작권 없음): 0.7초 두 음 차임 + 감쇠, 44.1kHz 16비트 모노
 $rate = 44100; $len = [int]($rate * 0.7)
 $ms = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter($ms)

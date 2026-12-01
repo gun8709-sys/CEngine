@@ -24,7 +24,7 @@ function HotkeyCtrlAltF9 {
   [W32PipRec]::keybd_event(0x78, 0, 2, [UIntPtr]::Zero); [W32PipRec]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero); [W32PipRec]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
 }
 $log = "C:\CustomEngine\build\bin\Release\pip.log"
-$p = Start-Process $Exe -PassThru
+$p = Start-Process $Exe -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject" -PassThru
 Start-Sleep 6
 $btn = J object_create '{"kind":"ui_button","name":"PipTest_Button"}'
 J component_set_properties "{`"id`":`"$($btn.id)`",`"component`":`"UIButton`",`"properties`":{`"eventName`":`"pip_click`"}}" | Out-Null

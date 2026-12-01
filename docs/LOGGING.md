@@ -39,10 +39,10 @@ if (!CE_ENSURE(Render, buffer != nullptr)) return; // 거짓이면 그 자리에
 
 ### 파일
 
-- 지금 실행: 실행 파일 옆 `<앱>.log` (`editor.log`, `game.log`, `pip.log`, `tray.log`)
+- 지금 실행: `<프로젝트>/Saved/Logs/<앱>.log` (프로젝트 없이·패키지로 실행하면 실행 파일 옆 `<앱>.log`) (`editor.log`, `game.log`, `pip.log`, `tray.log`)
   - 형식: `[   12.345][W][Physics] 내용`
   - 줄마다 바로 디스크에 쓰고 공유 모드로 열려 있어, 실행 중에도 다른 프로그램으로 읽을 수 있다.
-- 이전 실행: `Saved/Logs/<앱>-<시각>.log`, 앱마다 10개까지 보관한다.
+- 이전 실행: `<프로젝트>/Saved/Logs/<앱>-<시각>.log`, 앱마다 10개까지 보관한다.
 - 설치 폴더가 읽기 전용이면(패키지 설치) 사용자 폴더(`SDL_GetPrefPath`)에 쓴다.
 - 메모리 링 버퍼(최근 2000줄)도 있어 크래시 보고서와 MCP `log_get`이 사용한다.
 
@@ -58,7 +58,7 @@ if (!CE_ENSURE(Render, buffer != nullptr)) return; // 거짓이면 그 자리에
 
 Debug 빌드에서 디버거 없이 실행하면 CRT assert 대화 상자 대신 크래시 처리로 넘어간다.
 
-### 남는 것: `Saved/Crashes/<앱>_<시각>_<pid>/`
+### 남는 것: `<프로젝트>/Saved/Crashes/<앱>_<시각>_<pid>/`
 
 | 파일 | 내용 |
 |---|---|

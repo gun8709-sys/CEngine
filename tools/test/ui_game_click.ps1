@@ -16,7 +16,7 @@ public static class W32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 }
 "@
-$p = Start-Process $Exe -PassThru
+$p = Start-Process $Exe -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject" -PassThru
 Start-Sleep 6
 $btn = J object_create '{"kind":"ui_button","name":"UITest_Menu"}'
 J component_set_properties "{`"id`":`"$($btn.id)`",`"component`":`"UIButton`",`"properties`":{`"eventName`":`"menu_start`"}}" | Out-Null
@@ -41,5 +41,5 @@ $pt = New-Object W32+POINT; $pt.X = [int](($n.rect[0] + $n.rect[2]) / 2); $pt.Y 
 J play_stop '{}' | Out-Null
 Start-Sleep 1
 Stop-Process $p.Id
-$log = Get-Content "C:\CustomEngine\build\bin\Release\game.log" -Encoding utf8 -ErrorAction SilentlyContinue
+$log = Get-Content "C:\CustomEngine\Samples\BotShowcase\Saved\Logs\game.log" -Encoding utf8 -ErrorAction SilentlyContinue
 "game.log UI 줄:"; $log | Select-String "UI 이벤트|글꼴|오류|실패"

@@ -1,5 +1,5 @@
 param([int]$Port = 8765)
-# 물리 보강 + 이벤트 데모 씬(content/scenes/PhysicsEvents2D.scene)을 에디터 MCP 로 만든다. 에디터가 켜져 있어야 한다.
+# 물리 보강 + 이벤트 데모 씬(Content/scenes/PhysicsEvents2D.scene)을 에디터 MCP 로 만든다. 에디터가 켜져 있어야 한다.
 #   상자를 밀어(밀기 속도) 발판 스위치에 올림(트리거 이벤트 'plate') → 문 열림(이벤트 받기: 끄기) · 안내 글자 바뀜
 #   풍차(경첩 + 모터) · 진자(거리 조인트) · 용수철 상자(거리 조인트 용수철, 타이머 이벤트로 튕김)
 #   레버(트리거 이벤트 'cart_go') → 수레 바퀴 모터(바퀴 조인트) 출발 · 유령 공(레이어 Ghost: 땅하고만 부딪힘)
@@ -11,7 +11,7 @@ function Call([string]$tool, $argsObj) {
     if ($out.TrimStart().StartsWith("오류:")) { throw "$tool 실패: $out" }
     return $out
 }
-$src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\content\source\2d")).Path -replace '\\', '/'
+$src = (Resolve-Path (Join-Path $PSScriptRoot "..\..\Samples\BotShowcase\Content\source\2d")).Path -replace '\\', '/'
 Call scene_new @{ force = $true } | Out-Null
 $assets = Call asset_list @{} | ConvertFrom-Json
 $need = @("Hero", "Cloud", "Tiles", "Crate", "Ball", "Panel") | Where-Object { $n = $_; -not ($assets | Where-Object { $_.name -eq $n -and $_.type -eq "texture" }) }
@@ -115,6 +115,6 @@ for ($i = 0; $i -lt $clouds.Count; $i++) {
     Make sprite $n @($clouds[$i][0], $clouds[$i][1], -1)
     SetComp $n "SpriteRenderer" @{ texture = $cloud; pixelsPerUnit = 8; filter = "Point"; sortingOrder = -10; color = @(1, 1, 1, 0.9) }
 }
-Call scene_save @{ path = "content/scenes/PhysicsEvents2D.scene" } | Out-Null
-Call scene_open @{ path = "content/scenes/PhysicsEvents2D.scene" } | Out-Null
-"완료: content/scenes/PhysicsEvents2D.scene"
+Call scene_save @{ path = "Content/scenes/PhysicsEvents2D.scene" } | Out-Null
+Call scene_open @{ path = "Content/scenes/PhysicsEvents2D.scene" } | Out-Null
+"완료: Content/scenes/PhysicsEvents2D.scene"

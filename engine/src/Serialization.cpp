@@ -8,10 +8,12 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <bit>
 #include <cinttypes>
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 // ─── 엔진 내부 JSON 유틸 ─────────────────────────────────────────────────────
 
@@ -55,30 +57,84 @@ void JsonToVec(const json& j, Quat& q)
     q.x = f[0]; q.y = f[1]; q.z = f[2]; q.w = f[3];
 }
 
+namespace {
+// 실수는 비트까지 같아야 같은 값으로 본다 (-0 과 0, NaN 도 그대로 저장되게)
+bool SameFloat(float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b); }
+} // namespace
+
+bool PropertyEquals(const PropertyInfo& p, const Object& a, const Object& b)
+{
+    switch (p.type) {
+    case PropertyType::Bool:   return p.Get<bool>(&a) == p.Get<bool>(&b);
+    case PropertyType::Int:
+    case PropertyType::Enum:   return p.Get<int>(&a) == p.Get<int>(&b);
+    case PropertyType::Float:  return SameFloat(p.Get<float>(&a), p.Get<float>(&b));
+    case PropertyType::Vec3: {
+        const Vec3& x = p.Get<Vec3>(&a);
+        const Vec3& y = p.Get<Vec3>(&b);
+        return SameFloat(x.x, y.x) && SameFloat(x.y, y.y) && SameFloat(x.z, y.z);
+    }
+    case PropertyType::Vec2: {
+        const Vec2& x = p.Get<Vec2>(&a);
+        const Vec2& y = p.Get<Vec2>(&b);
+        return SameFloat(x.x, y.x) && SameFloat(x.y, y.y);
+    }
+    case PropertyType::Color: {
+        const Color& x = p.Get<Color>(&a);
+        const Color& y = p.Get<Color>(&b);
+        return SameFloat(x.r, y.r) && SameFloat(x.g, y.g) && SameFloat(x.b, y.b) && SameFloat(x.a, y.a);
+    }
+    case PropertyType::String: return p.Get<std::string>(&a) == p.Get<std::string>(&b);
+    case PropertyType::Asset:  return p.Get<AssetRef>(&a).guid == p.Get<AssetRef>(&b).guid;
+    }
+    return false;
+}
+
+namespace {
+void WriteProperty(const Object& obj, const PropertyInfo& p, json& out);
+} // namespace
+
 void WriteProperties(const Object& obj, json& out)
 {
+    obj.GetType().ForEachProperty([&](const PropertyInfo& p) { WriteProperty(obj, p, out); });
+}
+
+void WritePropertiesDelta(const Object& obj, json& out)
+{
+    const Object* cdo = obj.GetType().DefaultObject();
+    if (!cdo) { // 기본 오브젝트를 못 만드는 타입이면 전체
+        WriteProperties(obj, out);
+        return;
+    }
     obj.GetType().ForEachProperty([&](const PropertyInfo& p) {
-        switch (p.type) {
-        case PropertyType::Bool:   out[p.name] = p.Get<bool>(&obj); break;
-        case PropertyType::Int:    out[p.name] = p.Get<int>(&obj); break;
-        case PropertyType::Float:  out[p.name] = p.Get<float>(&obj); break;
-        case PropertyType::Vec3:   out[p.name] = Vec3ToJson(p.Get<Vec3>(&obj)); break;
-        case PropertyType::Vec2:   out[p.name] = json::array({ p.Get<Vec2>(&obj).x, p.Get<Vec2>(&obj).y }); break;
-        case PropertyType::Color:  out[p.name] = ColorToJson(p.Get<Color>(&obj)); break;
-        case PropertyType::String: out[p.name] = p.Get<std::string>(&obj); break;
-        case PropertyType::Asset:  out[p.name] = p.Get<AssetRef>(&obj).guid; break;
-        case PropertyType::Enum: {
-            const int v = p.Get<int>(&obj);
-            const char* key = nullptr;
-            for (const EnumEntry& e : p.enumEntries)
-                if (e.value == v) key = e.name;
-            if (key) out[p.name] = key;
-            else out[p.name] = v;
-            break;
-        }
-        }
+        if (!PropertyEquals(p, obj, *cdo)) WriteProperty(obj, p, out);
     });
 }
+
+namespace {
+void WriteProperty(const Object& obj, const PropertyInfo& p, json& out)
+{
+    switch (p.type) {
+    case PropertyType::Bool:   out[p.name] = p.Get<bool>(&obj); break;
+    case PropertyType::Int:    out[p.name] = p.Get<int>(&obj); break;
+    case PropertyType::Float:  out[p.name] = p.Get<float>(&obj); break;
+    case PropertyType::Vec3:   out[p.name] = Vec3ToJson(p.Get<Vec3>(&obj)); break;
+    case PropertyType::Vec2:   out[p.name] = json::array({ p.Get<Vec2>(&obj).x, p.Get<Vec2>(&obj).y }); break;
+    case PropertyType::Color:  out[p.name] = ColorToJson(p.Get<Color>(&obj)); break;
+    case PropertyType::String: out[p.name] = p.Get<std::string>(&obj); break;
+    case PropertyType::Asset:  out[p.name] = p.Get<AssetRef>(&obj).guid; break;
+    case PropertyType::Enum: {
+        const int v = p.Get<int>(&obj);
+        const char* key = nullptr;
+        for (const EnumEntry& e : p.enumEntries)
+            if (e.value == v) key = e.name;
+        if (key) out[p.name] = key;
+        else out[p.name] = v;
+        break;
+    }
+    }
+}
+} // namespace
 
 namespace {
 // 파일 값은 신뢰하지 않는다: 유한하지 않으면 건너뛰고, Range 가 있으면 그 안으로, 정수는 int 범위로 자른다
@@ -215,16 +271,24 @@ uint64_t IdFromJson(const json& j)
     return 0;
 }
 
+// 씬 경로(저장·PIE 복제·스냅샷·복사)는 델타로 쓴다. 검증용 비교(VerifyDeltaRoundTrip)만 잠시 전체 쓰기로 바꾼다
+bool g_sceneFullWrite = false;
+void WriteSceneProps(const Object& obj, json& out)
+{
+    if (g_sceneFullWrite) WriteProperties(obj, out);
+    else WritePropertiesDelta(obj, out);
+}
+
 json ObjectToJson(const GameObject& o)
 {
     json j;
     j["id"] = IdToString(o.Id());
-    WriteProperties(o, j);
+    WriteSceneProps(o, j); // 델타: CDO 와 같은 값은 생략 (읽을 때 새 객체 기본값 그대로)
     json comps = json::array();
     for (const auto& c : o.Components()) {
         json cj;
         cj["type"] = c->GetType().name;
-        WriteProperties(*c, cj);
+        WriteSceneProps(*c, cj);
         comps.push_back(std::move(cj));
     }
     j["components"] = std::move(comps);
@@ -285,7 +349,7 @@ std::string WorldToString(const World& world, bool pretty)
     j["version"] = kVersion;
     j["name"] = world.name;
     json settings = json::object();
-    WriteProperties(world.settings, settings);
+    WriteSceneProps(world.settings, settings); // 읽는 쪽이 WorldSettings{} 로 되돌린 뒤 덮는다
     j["settings"] = std::move(settings);
     json objs = json::array();
     for (const auto& r : world.Roots()) objs.push_back(ObjectToJson(*r));
@@ -373,6 +437,85 @@ std::vector<GameObject*> ObjectsFromString(World& world, const std::string& text
         CE_LOGE(Scene, "오브젝트 JSON 형식 오류: %s", e.what()); // 이미 만든 것은 돌려줘 호출자가 선택·되돌리기에 쓴다
     }
     return out;
+}
+
+namespace {
+// 두 오브젝트 서브트리를 전체 속성(JSON)으로 비교. 다르면 report 에 적고 false
+bool SameTree(const GameObject& a, const GameObject& b, std::string& report, int& objects)
+{
+    ++objects;
+    bool ok = true;
+    auto fail = [&](const std::string& what) {
+        if (report.size() < 4000) report += "다름: '" + a.name + "' " + what + "\n";
+        ok = false;
+    };
+    json ja, jb;
+    WriteProperties(a, ja);
+    WriteProperties(b, jb);
+    if (ja != jb || a.Id() != b.Id()) fail("오브젝트 속성/ID");
+    if (a.Components().size() != b.Components().size()) {
+        fail("컴포넌트 수");
+        return false;
+    }
+    for (size_t i = 0; i < a.Components().size(); ++i) {
+        const Component& ca = *a.Components()[i];
+        const Component& cb = *b.Components()[i];
+        if (&ca.GetType() != &cb.GetType()) {
+            fail(std::string("컴포넌트 타입 ") + ca.GetType().name);
+            continue;
+        }
+        json ka, kb;
+        WriteProperties(ca, ka);
+        WriteProperties(cb, kb);
+        if (ka != kb) fail(std::string("컴포넌트 속성 ") + ca.GetType().name + " " + ka.dump() + " ≠ " + kb.dump());
+    }
+    if (a.Children().size() != b.Children().size()) {
+        fail("자식 수");
+        return false;
+    }
+    for (size_t i = 0; i < a.Children().size(); ++i) ok = SameTree(*a.Children()[i], *b.Children()[i], report, objects) && ok;
+    return ok;
+}
+} // namespace
+
+bool VerifyDeltaRoundTrip(const World& world, std::string& report)
+{
+    const std::string delta = WorldToString(world, false);
+    g_sceneFullWrite = true;
+    const std::string full = WorldToString(world, false);
+    g_sceneFullWrite = false;
+
+    World copy;
+    std::string err;
+    if (!WorldFromString(copy, delta, &err)) {
+        report += "델타 문자열 읽기 실패: " + err + "\n";
+        return false;
+    }
+    bool ok = true;
+    int objects = 0;
+    json sa, sb;
+    WriteProperties(world.settings, sa);
+    WriteProperties(copy.settings, sb);
+    if (sa != sb) {
+        report += "다름: 월드 설정\n";
+        ok = false;
+    }
+    if (world.Roots().size() != copy.Roots().size()) {
+        report += "다름: 루트 수\n";
+        ok = false;
+    } else {
+        for (size_t i = 0; i < world.Roots().size(); ++i) ok = SameTree(*world.Roots()[i], *copy.Roots()[i], report, objects) && ok;
+    }
+    // 다시 쓰면 글자 하나까지 같아야 한다 (스냅샷 비교·변화 없는 실행 취소 항목 제거가 이것에 기댄다)
+    if (WorldToString(copy, false) != delta) {
+        report += "다름: 델타를 읽어 다시 쓴 문자열\n";
+        ok = false;
+    }
+    char buf[160];
+    SDL_snprintf(buf, sizeof(buf), "오브젝트 %d개, 전체 %zu바이트 → 델타 %zu바이트 (%.0f%%)\n", objects, full.size(), delta.size(),
+                 full.empty() ? 0.0 : 100.0 * static_cast<double>(delta.size()) / static_cast<double>(full.size()));
+    report += buf;
+    return ok;
 }
 
 } // namespace ce::Serialization

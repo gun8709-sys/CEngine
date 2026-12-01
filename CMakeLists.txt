@@ -1,12 +1,22 @@
 cmake_minimum_required(VERSION 3.24)
-project(CustomEngine LANGUAGES C CXX)
+# 엔진 단독 빌드(엔진 솔루션)와, 프로젝트 솔루션이 add_subdirectory 로 엔진을 끌어오는 경우(CE_PROJECT_NAME 정의) 모두 이 파일을 쓴다.
+# 프로젝트 솔루션은 <프로젝트>/Intermediate/ProjectFiles/CMakeLists.txt (에디터·--generate-solution 이 생성, docs/PROJECTS.md)
+if(NOT CE_PROJECT_NAME)
+    project(CustomEngine LANGUAGES C CXX)
+endif()
+set(CE_ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 # 모든 실행 파일을 한 폴더(build/bin/<구성>)에 모은다 — 에디터가 옆의 ce_game.exe 를 찾아 Standalone/PIP/트레이로 띄운다
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# 프로젝트 솔루션이면 <프로젝트>/Binaries/<구성> 으로
+if(CE_RUNTIME_OUTPUT_DIR)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CE_RUNTIME_OUTPUT_DIR})
+else()
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endif()
 
 # Release 도 .pdb 를 만든다 — 크래시 보고서(CrashReporter)의 콜스택에 함수·파일:줄이 나오고 미니덤프를 디버깅할 수 있게.
 # 최적화는 그대로 두고(/OPT:REF·ICF 유지) 심볼만 추가한다. .pdb 는 패키지에 넣지 않는다
@@ -151,7 +161,7 @@ if(MSVC)
 endif()
 
 # --- SPIRV-Cross (빌드 도구: SPIR-V → MSL, iOS/macOS Metal 셰이더 생성. Apache-2.0, 게임에 포함 안 됨) ---
-if(NOT ANDROID AND NOT IOS)
+if(NOT ANDROID AND NOT IOS AND NOT CE_PROJECT_NAME) # 프로젝트 솔루션은 iOS 셰이더를 만들지 않는다 (엔진 솔루션에서)
     set(SPIRV_CROSS_CLI ON CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
@@ -168,35 +178,43 @@ include(Shaders)
 
 # 엔진 공용 셰이더 (각 실행 파일 옆 shaders/ 로 복사)
 set(CE_ENGINE_SHADERS
-    ${CMAKE_SOURCE_DIR}/shaders/triangle.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/triangle.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/mesh.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/mesh.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/skinned.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/particle.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/particle.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/sprite.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/shadow.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/fullscreen.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/sky.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/tonemap.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/bloom_down.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/bloom_up.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/mesh_inst.frag.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/ui.vert.hlsl
-    ${CMAKE_SOURCE_DIR}/shaders/ui.frag.hlsl)
+    ${CE_ENGINE_DIR}/shaders/triangle.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/triangle.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/mesh.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/mesh.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/skinned.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/particle.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/particle.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/sprite.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/shadow.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/fullscreen.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/sky.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/tonemap.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/bloom_down.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/bloom_up.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/mesh_inst.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/mesh_inst.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/ui.vert.hlsl
+    ${CE_ENGINE_DIR}/shaders/ui.frag.hlsl)
 
 ce_add_shaders(${CE_ENGINE_SHADERS})
 
 add_subdirectory(engine)
 add_subdirectory(game)
-if(NOT ANDROID AND NOT IOS)
+if(NOT ANDROID AND NOT IOS AND NOT CE_PROJECT_NAME)
     add_subdirectory(sandbox)
 endif()
 
 # 에디터는 데스크톱(Windows) 전용 모듈. 모바일 빌드에서는 제외한다.
 if(NOT ANDROID AND NOT IOS)
     add_subdirectory(editor)
-    add_subdirectory(tools/mcp_bridge)
+    if(NOT CE_PROJECT_NAME)
+        add_subdirectory(tools/mcp_bridge)
+    endif()
+endif()
+
+# 프로젝트 솔루션: 프로젝트 C++ 모듈(<프로젝트>/Source)을 OBJECT 라이브러리로 묶어 에디터·게임에 그대로 넣는다.
+# 실행 파일 이름은 <이름>Editor.exe / <이름>.exe, 기본 프로젝트가 박혀 있어 인자 없이 실행해도 그 프로젝트를 연다
+if(CE_PROJECT_NAME)
+    include(CEProject)
 endif()

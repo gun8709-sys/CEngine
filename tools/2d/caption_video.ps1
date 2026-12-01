@@ -11,13 +11,13 @@ for ($i = 0; $i -lt $marks.Count - 1; $i++) {
     $tf = Join-Path $dir "c$i.txt"
     [IO.File]::WriteAllText($tf, $marks[$i].s, [Text.UTF8Encoding]::new($false))
     $tfe = ($tf -replace '\\', '/') -replace ':', '\:'
-    $parts += "drawtext=fontfile='$font':textfile='$tfe':fontsize=30:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=14:x=(w-text_w)/2:y=h-text_h-40:enable='between(t,$($marks[$i].t),$($marks[$i + 1].t))'"
+    $parts += "drawtext=fontfile='$font':textfile='$tfe':expansion=none:fontsize=30:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=14:x=(w-text_w)/2:y=h-text_h-40:enable='between(t,$($marks[$i].t),$($marks[$i + 1].t))'"
 }
 if ($Title) {
     $tt = Join-Path $dir "title.txt"
     [IO.File]::WriteAllText($tt, $Title, [Text.UTF8Encoding]::new($false))
     $tte = ($tt -replace '\\', '/') -replace ':', '\:'
-    $parts += "drawtext=fontfile='$font':textfile='$tte':fontsize=24:fontcolor=white:box=1:boxcolor=0x2060c0@0.8:boxborderw=10:x=w-text_w-24:y=24"
+    $parts += "drawtext=fontfile='$font':textfile='$tte':expansion=none:fontsize=24:fontcolor=white:box=1:boxcolor=0x2060c0@0.8:boxborderw=10:x=w-text_w-24:y=24"
 }
 $vf = Join-Path $dir "vf.txt"
 [IO.File]::WriteAllText($vf, ($parts -join ","), [Text.UTF8Encoding]::new($false))

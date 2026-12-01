@@ -30,7 +30,7 @@ $ff = Start-Process ffmpeg -ArgumentList "-v error -y -f gdigrab -framerate 30 -
 Start-Sleep -Milliseconds 800
 $sw.Start()
 Mark "ce_game --pip : 2D 씬을 PIP 로 실행 (배경 투명 → 바탕화면 위에 게임만)"
-$game = Start-Process $Exe -ArgumentList '--pip', '--pip-size', '880x520', '--scene', 'C:/CustomEngine/content/scenes/Demo2D.scene' -PassThru
+$game = Start-Process $Exe -ArgumentList '--project', 'C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject', '--pip', '--pip-size', '880x520', '--scene', 'C:/CustomEngine/Samples/BotShowcase/Content/scenes/Demo2D.scene' -PassThru
 for ($i = 0; $i -lt 40 -and $game.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $game.Refresh() }
 Start-Sleep -Milliseconds 1500
 [KP]::SetForegroundWindow($game.MainWindowHandle) | Out-Null

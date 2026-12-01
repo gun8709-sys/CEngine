@@ -1,6 +1,8 @@
 #include "EditorApp.h"
+#include "EditorGc.h"
 #include "EditorLog.h"
 #include "EditorStyle.h"
+#include "ProjectTools.h"
 #include "ce/Asset.h"
 #include "ce/Project.h"
 #include "ce/Steam.h"
@@ -16,6 +18,7 @@
 #include "imgui_internal.h" // DockBuilder API
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlgpu3.h"
+#include "imgui_stdlib.h"
 #include "ImGuizmo.h"
 
 #include <algorithm>
@@ -66,6 +69,9 @@ bool EditorApp::Init(int argc, char** argv)
     {
         LogOptions lo;
         lo.appName = "editor";
+        Project::Locate(argc, argv); // main 에서 이미 찾았다 (다시 불러도 같은 값)
+        const std::string saved = Project::SavedDir();
+        lo.savedDir = saved.c_str(); // 로그·크래시는 <프로젝트>/Saved
         ParseLogArgs(argc, argv, lo);
         ce::InitLog(lo);
     }
@@ -79,7 +85,7 @@ bool EditorApp::Init(int argc, char** argv)
         return false;
     }
     RegisterEngineTypes();
-    Project::Initialize();                     // project.json
+    Project::Initialize();                     // <프로젝트>.ceproject
     AssetManager::Initialize(Project::ContentDir()); // content/ 애셋 목록 (GUID)
     // Steam: App ID 가 있으면 에디터에서도 연결 (PIE 에서 업적 시험)
     Steam::SetSearchDir(Project::SteamDllDir());
@@ -136,7 +142,9 @@ bool EditorApp::Init(int argc, char** argv)
     io.ConfigWindowsMoveFromTitleBarOnly = true; // Viewport 안 드래그가 창 이동이 되지 않게
 
     // 레이아웃은 실행 파일 옆에 저장 (UE의 EditorLayout.ini 대응). 패널 구성이 바뀌면 파일 이름의 버전을 올린다
-    m_iniPath = std::string(SDL_GetBasePath()) + "editor_layout_v3.ini";
+    // 프로젝트별 레이아웃 (UE Saved/Config/EditorLayout.ini 대응)
+    SDL_CreateDirectory((SavedDir() + "Config").c_str());
+    m_iniPath = SavedDir() + "Config/editor_layout_v3.ini";
     if (resetLayoutArg) SDL_RemovePath(m_iniPath.c_str());
     io.IniFilename = m_iniPath.c_str();
 
@@ -238,6 +246,9 @@ void EditorApp::RunAction(PendingAction a)
     case PendingAction::NewEmpty: m_ctx.NewScene(false); break;
     case PendingAction::NewDemo: m_ctx.NewScene(true); break;
     case PendingAction::Open: m_ctx.ShowOpenDialog(m_window); break;
+    case PendingAction::Relaunch:
+        if (ProjectTools::LaunchDetached(m_relaunchArgs)) m_quit = true;
+        break;
     case PendingAction::None: break;
     }
 }
@@ -346,7 +357,9 @@ void EditorApp::DrawMainMenu()
 {
     if (!ImGui::BeginMainMenuBar()) return;
     const bool pie = m_ctx.IsPlayingInEditor();
-    if (ImGui::BeginMenu("파일")) {
+    const bool fileMenu = ImGui::BeginMenu("파일");
+    m_ctx.uiRects["menu_file"] = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y };
+    if (fileMenu) {
         if (ImGui::MenuItem("새 씬", "Ctrl+N")) RequestAction(PendingAction::NewEmpty);
         if (ImGui::MenuItem("새 씬 (데모 내용)")) RequestAction(PendingAction::NewDemo);
         if (ImGui::MenuItem("씬 열기...", "Ctrl+O")) RequestAction(PendingAction::Open);
@@ -355,6 +368,7 @@ void EditorApp::DrawMainMenu()
         if (ImGui::MenuItem("다른 이름으로 저장...", "Ctrl+Shift+S", false, !pie)) Save(true);
         ImGui::Separator();
         if (ImGui::MenuItem("프로젝트 설정...")) m_showProjectSettings = true;
+        DrawProjectMenu();
         if (ImGui::BeginMenu("다른 엔진에서 가져오기")) {
             if (ImGui::MenuItem("Unity 프로젝트...")) OpenPortWindow(0);
             if (ImGui::MenuItem("Unreal 내보내기 폴더...")) OpenPortWindow(1);
@@ -628,7 +642,7 @@ void EditorApp::BuildEditorLines()
 void EditorApp::UpdateTitle()
 {
     const bool pie = m_ctx.IsPlayingInEditor();
-    std::string t = "CustomEngine Editor - " + m_ctx.EditorWorld().name + (m_ctx.IsDirty() ? "*" : "");
+    std::string t = Project::ProjectName() + " - CustomEngine Editor - " + m_ctx.EditorWorld().name + (m_ctx.IsDirty() ? "*" : "");
     if (pie) t += m_ctx.IsPaused() ? "  [일시정지]" : "  [플레이 중]";
     if (t != m_lastTitle) {
         SDL_SetWindowTitle(m_window, t.c_str());
@@ -671,6 +685,7 @@ SDL_AppResult EditorApp::Tick()
     { CE_PROFILE_SCOPE("게임 Tick"); m_ctx.TickPlay(dt); }
     // 에디터 미리보기 (애니메이터·파티클 previewInEditor, 앙상블 편집기 이펙트)
     { CE_PROFILE_SCOPE("에디터 미리보기"); if (!m_ctx.IsPlayingInEditor()) m_ctx.EditorWorld().TickEditor(dt); }
+    TickEditorGc(m_ctx, dt); // 증분 GC (기본 1분 주기)
     Audio::Update();
     Steam::RunCallbacks();
 
@@ -725,6 +740,7 @@ SDL_AppResult EditorApp::Tick()
     DrawEnsembleEditor(&m_ctx.showEnsembleEditor, m_ctx);
     DrawControlsHelp();
     DrawProjectSettings();
+    DrawNewCppComponent();
     DrawPackageWindow();
     DrawUnsavedChangesModal();
     DrawCrashReports();
@@ -1137,6 +1153,114 @@ void EditorApp::DrawPackageWindow()
         ImGui::TextDisabled("자세한 경과는 Output Log 에 남습니다");
     }
     ImGui::End();
+}
+
+// ─── 프로젝트 (UE: 파일 > 새 프로젝트 / 프로젝트 열기 / Visual Studio 프로젝트 생성 / 새 C++ 클래스) ───
+
+void EditorApp::RelaunchWith(std::vector<std::string> args)
+{
+    m_relaunchArgs = std::move(args);
+    RequestAction(PendingAction::Relaunch);
+}
+
+void EditorApp::RememberRect(const char* name)
+{
+    m_ctx.uiRects[name] = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::GetItemRectSize().x, ImGui::GetItemRectSize().y };
+}
+
+void EditorApp::DrawProjectMenu()
+{
+    namespace PT = ProjectTools;
+    const std::string& file = Project::ProjectFile();
+    const bool projectMenu = ImGui::BeginMenu("프로젝트");
+    RememberRect("menu_project");
+    if (projectMenu) {
+        ImGui::TextDisabled("%s", file.c_str());
+        ImGui::Separator();
+        if (ImGui::MenuItem("새 프로젝트 / 프로젝트 열기...")) RelaunchWith({ PT::EngineEditorExe(), "--project-browser" });
+        if (ImGui::BeginMenu("최근 프로젝트")) {
+            for (const std::string& f : PT::RecentProjects()) {
+                if (SDL_strcasecmp(f.c_str(), file.c_str()) == 0) continue;
+                if (ImGui::MenuItem(PT::ProjectNameOf(f).c_str(), f.c_str())) {
+                    // C++ 프로젝트면 그 프로젝트 에디터, 아니면 엔진 에디터 (빌드가 필요하면 엔진 에디터가 빌드 화면을 띄운다)
+                    const bool code = PT::HasSource(f) && !PT::NeedsBuild(f, PT::RunningConfig());
+                    RelaunchWith({ code ? PT::ProjectEditorExe(f, PT::RunningConfig()) : PT::EngineEditorExe(), f });
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("프로젝트 폴더 열기")) SDL_OpenURL(("file:///" + Project::ProjectDir()).c_str());
+        ImGui::Separator();
+        if (ImGui::MenuItem("Visual Studio 솔루션 생성")) {
+            std::string sln, err;
+            m_projectMessage = PT::GenerateSolution(file, sln, err) ? "솔루션 생성: " + sln : "솔루션 생성 실패: " + err;
+            CE_LOGI(Editor, "%s", m_projectMessage.c_str());
+        }
+        if (ImGui::MenuItem("Visual Studio 솔루션 열기")) {
+            std::string err;
+            if (!PT::OpenSolution(file, err)) CE_LOGE(Editor, "%s", err.c_str());
+        }
+        const bool newCpp = ImGui::MenuItem("새 C++ 컴포넌트...");
+        RememberRect("menu_new_cpp");
+        if (newCpp) m_showNewCpp = true;
+        if (Project::HasCodeModule()) {
+            std::string reason;
+            const bool needs = PT::NeedsBuild(file, PT::RunningConfig(), &reason);
+            if (ImGui::MenuItem("C++ 모듈 다시 빌드하고 에디터 다시 열기", nullptr, false, true))
+                RelaunchWith({ PT::EngineEditorExe(), file });
+            if (needs) ImGui::TextDisabled("  %s", reason.c_str());
+        }
+        ImGui::Separator();
+        const bool assoc = PT::IsFileAssociationRegistered();
+        if (ImGui::MenuItem(".ceproject 파일 연결 (더블클릭으로 열기)", nullptr, assoc)) {
+            std::string err;
+            if (!PT::RegisterFileAssociation(!assoc, err)) CE_LOGE(Editor, "%s", err.c_str());
+        }
+        ImGui::EndMenu();
+    }
+}
+
+void EditorApp::DrawNewCppComponent()
+{
+    namespace PT = ProjectTools;
+    if (m_showNewCpp) {
+        ImGui::OpenPopup("새 C++ 컴포넌트");
+        m_showNewCpp = false;
+        m_projectMessage.clear();
+    }
+    if (!ImGui::BeginPopupModal("새 C++ 컴포넌트", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextUnformatted("프로젝트 Source 폴더에 컴포넌트 클래스(.h/.cpp)를 만들고 솔루션을 다시 생성합니다.");
+    ImGui::TextDisabled("%s/Source/%s/", Project::ProjectDir().c_str(), Project::ProjectName().c_str());
+    ImGui::SetNextItemWidth(300.0f);
+    ImGui::InputText("클래스 이름", &m_newCppName);
+    RememberRect("cpp_name");
+    std::string why;
+    const bool valid = PT::IsValidProjectName(m_newCppName, &why);
+    if (!valid) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1), "%s", why.c_str());
+    if (!m_projectMessage.empty()) ImGui::TextWrapped("%s", m_projectMessage.c_str());
+    ImGui::BeginDisabled(!valid);
+    const bool create = ImGui::Button("만들기", ImVec2(120, 0));
+    RememberRect("cpp_create");
+    if (create) {
+        std::string header, err, sln;
+        if (!PT::AddCppComponent(Project::ProjectFile(), m_newCppName, header, err)) {
+            m_projectMessage = err;
+        } else {
+            PT::GenerateSolution(Project::ProjectFile(), sln, err);
+            m_projectMessage = "만들었습니다: " + header + "\n빌드하면 컴포넌트 추가 메뉴에 나타납니다.";
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool rebuild = ImGui::Button("빌드하고 다시 열기", ImVec2(160, 0));
+    RememberRect("cpp_build_reopen");
+    if (rebuild) {
+        ImGui::CloseCurrentPopup();
+        RelaunchWith({ PT::EngineEditorExe(), Project::ProjectFile() });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("닫기", ImVec2(80, 0))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 } // namespace ce::editor

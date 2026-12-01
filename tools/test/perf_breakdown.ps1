@@ -2,7 +2,7 @@
 # 구간별 CPU 시간 분포 (에디터 Release, VSync 끔). 씬은 저장하지 않는다.
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $m = Join-Path $PSScriptRoot "..\mcp\mcp_call.ps1"
-$p = Start-Process $Exe -ArgumentList "--no-vsync" -PassThru
+$p = Start-Process $Exe -ArgumentList "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject --no-vsync" -PassThru
 Start-Sleep 6
 & $m debug_spawn_grid "{`"count`":$Count,`"spacing`":2.0,`"shape`":`"$Shape`"}" | Out-Null
 foreach ($view in @(@{ n = "전체 보기"; c = '{"position":[0,60,40],"lookAt":[0,0,-70]}' }, @{ n = "일부 보기"; c = '{"position":[0,2,-60],"lookAt":[30,1,-60]}' })) {

@@ -14,7 +14,7 @@ function Check([bool]$ok, [string]$msg) { if ($ok) { "  통과: $msg" } else { "
 function Hist() { M undo_history }
 function PosX() { $o = & $mcp object_get '{"id":"Undo_Cube"}' -Port $Port | Out-String; try { ($o | ConvertFrom-Json).position[0] } catch { $null } }
 
-$tmpScene = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\build\ce_undo_test.scene")) -replace "\\", "/" # 프로젝트 폴더 안이어야 저장된다
+$tmpScene = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\Samples\BotShowcase\Saved\ce_undo_test.scene")) -replace "\\", "/" # 프로젝트 폴더 안이어야 저장된다
 M scene_new @{ force = $true } | Out-Null
 $h = Hist
 Check ($h.applied -eq 0 -and -not $h.dirty) "새 씬: 기록 0, 저장 상태"
@@ -94,5 +94,5 @@ M undo_clear | Out-Null
 Check ((Hist).entries.Count -eq 0) "기록 지우기"
 M scene_new @{ force = $true } | Out-Null
 Remove-Item $tmpScene -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $PSScriptRoot "..\..\content\UndoTest") -Recurse -Force -ErrorAction SilentlyContinue # 시험용 앙상블
+Remove-Item (Join-Path $PSScriptRoot "..\..\Samples\BotShowcase\Content\UndoTest") -Recurse -Force -ErrorAction SilentlyContinue # 시험용 앙상블
 if ($fail) { "결과: 실패 $fail 건"; exit 1 } else { "결과: 모두 통과"; exit 0 }

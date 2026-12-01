@@ -24,7 +24,7 @@ public static class W {
 [W]::SetProcessDPIAware() | Out-Null
 New-Item -ItemType Directory -Force $out | Out-Null
 $exe = "C:\CustomEngine\build\bin\Debug\ce_editor.exe"
-$p = Start-Process $exe -ArgumentList $(if ($noreset) { "--frames 0" } else { "--reset-layout" }) -PassThru
+$p = Start-Process $exe -ArgumentList $(if ($noreset) { "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject --frames 0" } else { "C:/CustomEngine/Samples/BotShowcase/BotShowcase.ceproject --reset-layout" }) -PassThru
 $h = [IntPtr]::Zero; for ($i=0; $i -lt 50 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $p.Refresh(); $h = $p.MainWindowHandle }
 Start-Sleep -Milliseconds 1500
 [W]::SetForegroundWindow($h) | Out-Null

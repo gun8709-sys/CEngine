@@ -20,7 +20,7 @@ namespace {
 
 constexpr const char* kCatNames[] = { "General", "Core",  "Asset",  "Render",   "Physics", "Audio",  "Ensemble",
                                       "Event",   "Input", "UI",     "Scene",    "Video",   "Steam",  "Platform",
-                                      "Editor",  "MCP",   "Import", "Package",  "Game" };
+                                      "Editor",  "MCP",   "Import", "Package",  "Game",     "GC" };
 static_assert(sizeof(kCatNames) / sizeof(kCatNames[0]) == static_cast<size_t>(LogCat::Count), "카테고리 이름 수");
 
 constexpr size_t kRingSize = 2000;
@@ -322,6 +322,19 @@ void InitLog(const LogOptions& opt)
                 SDL_free(pref);
             }
         }
+        if (opt.savedDir && *opt.savedDir) {
+            // 프로젝트 실행: <프로젝트>/Saved/ 아래에 모은다 (UE 처럼 지금 로그도 Saved/Logs/<앱>.log)
+            s.savedDir = opt.savedDir;
+            if (s.savedDir.back() != '/' && s.savedDir.back() != '\\') s.savedDir += '/';
+            SDL_CreateDirectory(s.savedDir.c_str());
+            SDL_CreateDirectory((s.savedDir + "Logs/").c_str());
+            if (opt.writeFile && !s.file) {
+                s.filePath = s.savedDir + "Logs/" + s.appName + ".log";
+                RotateOldLog(s);
+                s.file = OpenShared(s.filePath);
+                if (!s.file) s.filePath.clear();
+            }
+        } else {
         s.savedDir = base + "Saved/";
         SDL_CreateDirectory(s.savedDir.c_str());
         if (opt.writeFile && !s.file && !base.empty()) {
@@ -329,6 +342,7 @@ void InitLog(const LogOptions& opt)
             RotateOldLog(s);
             s.file = OpenShared(s.filePath);
             if (!s.file) s.filePath.clear();
+        }
         }
     }
     const char* cfg =
