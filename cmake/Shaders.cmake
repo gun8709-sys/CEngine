@@ -99,4 +99,16 @@ function(ce_use_shaders target)
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_SHADER_OUT_DIR} $<TARGET_FILE_DIR:${target}>/shaders
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_ENGINE_DIR}/resources/fonts $<TARGET_FILE_DIR:${target}>/fonts
         VERBATIM)
+    # 몸 추적: MoveNet 모델 + (Windows) ONNX Runtime — docs/BODY_TRACKING.md
+    if(CE_BODY_TRACKING)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${CE_ENGINE_DIR}/resources/models $<TARGET_FILE_DIR:${target}>/models
+            VERBATIM)
+        if(WIN32 AND CE_ORT_RUNTIME)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CE_ORT_RUNTIME} $<TARGET_FILE_DIR:${target}>
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CE_ORT_DIR}/ThirdPartyNotices.txt $<TARGET_FILE_DIR:${target}>/ONNXRUNTIME_ThirdPartyNotices.txt
+                VERBATIM)
+        endif()
+    endif()
 endfunction()

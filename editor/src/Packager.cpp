@@ -1,5 +1,6 @@
 #include "Packager.h"
 #include "ce/Asset.h"
+#include "ce/BodyTracking.h"
 #include "ce/Log.h"
 #include "ce/Project.h"
 #include "ce/Video.h"
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <regex>
 #include <set>
 
 #ifdef _WIN32
@@ -187,6 +189,66 @@ int CopyTree(const std::string& src, const std::string& dst, const std::vector<s
         }
     }
     return n;
+}
+
+// 몸 추적(BodyTracker)을 쓰는가 — 쓰면 추론 런타임·모델을 패키지에 넣는다 (안 쓰면 용량을 늘리지 않는다).
+// 콘텐츠 씬의 "type": "BodyTracker" (최상위 source/ 원본 폴더는 패키지에 안 들어가므로 제외) 또는 프로젝트 C++ 에서 BodyTracker 를 쓰는 경우.
+// tools/package/body_tracking.ps1 (Android·iOS) 과 같은 규칙
+void ListDir(const std::string& dir, std::vector<std::string>& out)
+{
+    SDL_EnumerateDirectory(
+        dir.c_str(),
+        [](void* ud, const char*, const char* fname) -> SDL_EnumerationResult {
+            static_cast<std::vector<std::string>*>(ud)->push_back(fname);
+            return SDL_ENUM_CONTINUE;
+        },
+        &out);
+}
+
+bool FileContains(const std::string& path, const std::regex& re)
+{
+    size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (!data) return false;
+    const char* p = static_cast<const char*>(data);
+    const bool found = std::regex_search(p, p + size, re);
+    SDL_free(data);
+    return found;
+}
+
+bool HasExt(const std::string& name, std::initializer_list<const char*> exts)
+{
+    const size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    for (const char* e : exts)
+        if (SDL_strcasecmp(name.c_str() + dot, e) == 0) return true;
+    return false;
+}
+
+bool TreeContains(const std::string& dir, bool top, std::initializer_list<const char*> exts, const std::regex& re)
+{
+    std::vector<std::string> children;
+    ListDir(dir, children);
+    for (const std::string& c : children) {
+        const std::string p = dir + "/" + c;
+        SDL_PathInfo info{};
+        if (!SDL_GetPathInfo(p.c_str(), &info)) continue;
+        if (info.type == SDL_PATHTYPE_DIRECTORY) {
+            if (top && SDL_strcasecmp(c.c_str(), "source") == 0) continue; // 콘텐츠 원본 FBX·이미지 폴더 (CopyTree 와 같은 제외)
+            if (TreeContains(p, false, exts, re)) return true;
+        } else if (HasExt(c, exts) && FileContains(p, re)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UsesBodyTracking(const std::string& contentDir, const std::string& projectDir)
+{
+    static const std::regex sceneType(R"re("type"\s*:\s*"BodyTracker")re");
+    static const std::regex codeName(R"(\bBodyTracker\b)");
+    if (TreeContains(contentDir, true, { ".scene" }, sceneType)) return true;
+    return !projectDir.empty() && TreeContains(projectDir + "/Source", false, { ".h", ".hpp", ".cpp" }, codeName);
 }
 
 } // namespace
@@ -515,8 +577,11 @@ bool Packager::ProtectContent(const std::string& out, std::string& note)
     if (created)
         CE_LOGW(Package, "새 콘텐츠 키를 만들었습니다: %s — 따로 백업하고 저장소·패키지에 넣지 마세요. 팀·CI 는 CE_PAK_KEY_FILE 로 같은 키를 쓰세요",
                 m_keyFile.c_str());
-    const std::vector<PakSource> sources = { { "content", out + "/content" }, { "shaders", out + "/shaders" }, { "fonts", out + "/fonts" },
-                                             { "game.json", out + "/game.json" } };
+    std::vector<PakSource> sources = { { "content", out + "/content" }, { "shaders", out + "/shaders" }, { "fonts", out + "/fonts" },
+                                       { "game.json", out + "/game.json" } };
+    std::error_code mec;
+    if (std::filesystem::is_directory(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(out.c_str()))) / "models", mec))
+        sources.push_back({ "models", out + "/models" }); // 몸 추적 모델
     // 지난 빌드 배치를 이어 쓴다 (바뀌지 않은 파일은 같은 위치 → Steam 등 블록 비교 패치가 작다)
     PakLayout previous, layout;
     bool baselineBroken = false;
@@ -580,6 +645,7 @@ bool Packager::ProtectContent(const std::string& out, std::string& note)
     RemoveTree(out + "/content");
     RemoveTree(out + "/shaders");
     RemoveTree(out + "/fonts");
+    RemoveTree(out + "/models");
     const double mb = static_cast<double>(st.rawBytes) / (1024.0 * 1024.0);
     char buf2[512];
     SDL_snprintf(buf2, sizeof(buf2), "%s: 파일 %d개, %.1fMB → %.1fMB (여유·빈자리 %.1fKB), 묶기 %.2f초, 검증 %.2f초 (%.0f MB/s), 배치 %s·%s 그대로 %d · 옮김 %d · 새 파일 %d, 조각 저장 %d",
@@ -636,6 +702,31 @@ void Packager::RunWindows()
     }
     CopyTree(bin + "/shaders", out + "/shaders", {});
     CopyTree(bin + "/fonts", out + "/fonts", {}); // UI 기본 글꼴 (OFL)
+    // 몸 추적: 콘텐츠가 BodyTracker 를 쓰면 추론 런타임(ONNX Runtime, MIT)과 모델(MoveNet, Apache-2.0)을 넣는다 (docs/BODY_TRACKING.md)
+    bool bodyTracking = false;
+    if (UsesBodyTracking(Project::ContentDir(), Project::ProjectDir())) {
+        if (!BodyTracking::CompiledIn()) { // 빌드 폴더에 예전 dll·모델이 남아 있어도 실행 파일에 기능이 없다
+            SetStatus("콘텐츠가 몸 추적을 쓰지만 이 엔진은 CE_BODY_TRACKING=OFF 로 빌드됐습니다 — ON 으로 다시 구성·빌드", 1.0f);
+            m_running = false;
+            return;
+        }
+        if (CopyTree(bin + "/models", out + "/models", {}) == 0 || !SDL_CopyFile((bin + "/onnxruntime.dll").c_str(), (out + "/onnxruntime.dll").c_str())) {
+            SetStatus("몸 추적 런타임·모델 복사 실패 (빌드 폴더에 models/·onnxruntime.dll 이 없음 — CE_BODY_TRACKING=ON 으로 다시 빌드)", 1.0f);
+            m_running = false;
+            return;
+        }
+        // 고지문은 묶음 파일 밖 패키지 폴더에 (사용자가 볼 수 있게): MoveNet Apache-2.0 전문, ONNX Runtime 하위 구성요소 고지
+        for (const char* f : { "models/LICENSE-MoveNet-Apache-2.0.txt", "ONNXRUNTIME_ThirdPartyNotices.txt" }) {
+            const std::string s = bin + "/" + f, d = out + "/" + std::string(f).substr(std::string(f).find_last_of('/') + 1);
+            if (!SDL_CopyFile(s.c_str(), d.c_str())) {
+                SetStatus(std::string("몸 추적 라이선스 고지 복사 실패: ") + f, 1.0f);
+                m_running = false;
+                return;
+            }
+        }
+        bodyTracking = true;
+        SetStatus("몸 추적 포함 (ONNX Runtime + MoveNet)", 0.74f);
+    }
     // 심볼(.pdb)은 배포 폴더 밖 <출력>_Symbols 에 둔다 — 사용자가 보낸 크래시 보고서(minidump.dmp)를 열 때 심볼 경로로 지정
     {
         const std::string sym = out + "_Symbols";
@@ -688,7 +779,7 @@ void Packager::RunWindows()
             CE_LOGW(Package, "Steam App ID 는 있지만 %s 가 없습니다 — Steam 없이 패키징 (Steamworks SDK 의 redistributable_bin/win64 에서 복사)", dll.c_str());
         }
     }
-    SetStatus("완료 (" + levelName + (shipping ? ", 출시용" : ", 개발 도구 포함 — 게임 MCP 127.0.0.1:8766") + "): " + out + " (콘텐츠 파일 " + std::to_string(files) + "개, " + protectNote + ")", 1.0f);
+    SetStatus("완료 (" + levelName + (shipping ? ", 출시용" : ", 개발 도구 포함 — 게임 MCP 127.0.0.1:8766") + "): " + out + " (콘텐츠 파일 " + std::to_string(files) + "개, " + protectNote + (bodyTracking ? ", 몸 추적 포함" : "") + ")", 1.0f);
     m_succeeded = true;
     m_running = false;
 }

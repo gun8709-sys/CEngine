@@ -37,6 +37,7 @@ enum class LogCat : int {
     GC,       // 가비지 컬렉션 (도달 가능성·증분 정리)
     HotReload, // 프로젝트 C++ 모듈 핫 리로드·라이브 코딩
     Console,  // 개발용 콘솔 명령
+    Body,     // 몸 추적 (카메라 골격)
     Count
 };
 

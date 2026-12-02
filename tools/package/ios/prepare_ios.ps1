@@ -31,7 +31,18 @@ Copy-Item "$root\resources\fonts\*" "$res\fonts\"   # UI 기본 글꼴 (OFL)
 Copy-Item $GameJson "$res\game.json"
 Copy-Item $Manifest "$res\content\manifest.json"
 Copy-Item "$root\THIRD_PARTY_LICENSES.md" "$res\THIRD_PARTY_LICENSES.md"
-
+# 몸 추적: 콘텐츠·프로젝트 C++ 가 BodyTracker 를 쓰면 모델을 넣고, macOS 빌드가 ONNX Runtime(정적 xcframework)·고지문·카메라 사용 설명을 넣는다
+. "$PSScriptRoot\..\body_tracking.ps1"
+$bodyTracking = Test-BodyTrackingUsage $ContentDir
+if ($bodyTracking) {
+    New-Item -ItemType Directory -Force "$res\models" | Out-Null
+    Copy-Item "$root\resources\models\*.onnx" "$res\models\"   # MoveNet (Apache-2.0)
+    Copy-Item "$root\resources\models\LICENSE-MoveNet-Apache-2.0.txt" "$res\"   # 라이선스 고지 (Apache-2.0 전문)
+    # ONNX Runtime 고지문은 macOS 의 CMake 가 받은 같은 버전에서 번들에 넣는다 (game/CMakeLists.txt)
+    Write-Host "[패키지] 몸 추적 사용 — 카메라 권한·ONNX Runtime·MoveNet 포함 (macOS 에 CMake 3.28 이상 필요)"
+}
+$bodyFlag = if ($bodyTracking) { "ON" } else { "OFF" }
+$iosTarget = if ($bodyTracking) { "15.1" } else { "15.0" } # ONNX Runtime xcframework 최소 iOS 15.1
 $defaultConfig = if ($Level -eq "Shipping") { "Shipping" } elseif ($Level -eq "Debug") { "Debug" } else { "Release" }
 $script = @"
 #!/bin/bash
@@ -46,8 +57,8 @@ HERE="`$(cd "`$(dirname "`$0")"; pwd)"
 ROOT="`$(cd "`$HERE/../../.."; pwd)"
 if [ -z "`$TEAM_ID" ]; then echo "사용법: ./build_ios.sh <개발팀 ID>"; exit 1; fi
 cmake -S "`$ROOT" -B "`$HERE/xcode" -G Xcode \
-  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-  -DCE_IOS_RESOURCES="`$HERE/Resources" \
+  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=$iosTarget \
+  -DCE_IOS_RESOURCES="`$HERE/Resources" -DCE_BODY_TRACKING=$bodyFlag \
   -DCE_IOS_BUNDLE_ID="$($game.identifier)" -DCE_IOS_GAME_NAME="$($game.gameName)" \
   -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM="`$TEAM_ID" \
   -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Automatic

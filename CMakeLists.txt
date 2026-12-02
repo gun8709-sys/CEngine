@@ -142,6 +142,55 @@ target_include_directories(ce_zstd PUBLIC ${zstd_SOURCE_DIR}/lib)
 target_compile_definitions(ce_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_MULTITHREAD=0)
 set_target_properties(ce_zstd PROPERTIES FOLDER ThirdParty)
 
+# --- ONNX Runtime (몸 추적 추론. MIT) — NuGet 패키지 하나에 Windows dll·Android aar·iOS xcframework·헤더가 다 있다 ---
+# 엔진은 C API 헤더만 쓰고 라이브러리는 실행 시 불러온다 (없으면 몸 추적만 꺼짐). docs/BODY_TRACKING.md
+option(CE_BODY_TRACKING "몸 추적 (ONNX Runtime + MoveNet)" ON)
+set(CE_ORT_VERSION 1.32.0)
+if(CE_BODY_TRACKING)
+    # 이미 받아 둔 폴더를 줄 수 있다 (Android 패키징이 Windows 빌드의 것을 넘긴다 — 다시 받지 않게)
+    if(NOT DEFINED CE_ORT_DIR)
+        set(CE_ORT_DIR ${CMAKE_BINARY_DIR}/_deps/onnxruntime-${CE_ORT_VERSION})
+    endif()
+    if(NOT EXISTS ${CE_ORT_DIR}/.extracted)
+        set(_ce_ort_pkg ${CMAKE_BINARY_DIR}/_deps/onnxruntime.${CE_ORT_VERSION}.nupkg)
+        message(STATUS "ONNX Runtime ${CE_ORT_VERSION} 받는 중 (약 180MB, 처음 한 번)")
+        file(DOWNLOAD https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${CE_ORT_VERSION}/microsoft.ml.onnxruntime.${CE_ORT_VERSION}.nupkg
+             ${_ce_ort_pkg}
+             EXPECTED_HASH SHA256=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
+             TLS_VERIFY ON
+             STATUS _ce_ort_status)
+        list(GET _ce_ort_status 0 _ce_ort_code)
+        if(_ce_ort_code EQUAL 0)
+            file(REMOVE_RECURSE ${CE_ORT_DIR}) # 중간에 끊긴 압축 해제 흔적
+            file(ARCHIVE_EXTRACT INPUT ${_ce_ort_pkg} DESTINATION ${CE_ORT_DIR}
+                 PATTERNS build/native/include/* runtimes/win-x64/native/onnxruntime.dll runtimes/android/native/onnxruntime.aar
+                          runtimes/ios/native/onnxruntime.xcframework.zip LICENSE ThirdPartyNotices.txt)
+            file(TOUCH ${CE_ORT_DIR}/.extracted)
+        endif()
+        file(REMOVE ${_ce_ort_pkg})
+    endif()
+    if(NOT EXISTS ${CE_ORT_DIR}/.extracted)
+        # 오프라인 등: 엔진 구성 전체를 멈추지 않고 몸 추적만 끈다 (실행 시 "이 빌드에는 몸 추적 런타임이 없습니다")
+        message(WARNING "ONNX Runtime 을 받지 못해 몸 추적 없이 빌드합니다 (${_ce_ort_status}). 네트워크 연결 후 다시 구성하세요")
+        set(CE_BODY_TRACKING OFF)
+    endif()
+endif()
+if(CE_BODY_TRACKING)
+    set(CE_ORT_INCLUDE_DIR ${CE_ORT_DIR}/build/native/include)
+    if(WIN32)
+        set(CE_ORT_RUNTIME ${CE_ORT_DIR}/runtimes/win-x64/native/onnxruntime.dll)
+    elseif(IOS)
+        # 정적 xcframework 를 게임에 링크한다 (game/CMakeLists.txt)
+        set(CE_ORT_IOS_DIR ${CE_ORT_DIR}/ios)
+        if(NOT EXISTS ${CE_ORT_IOS_DIR}/.extracted)
+            file(REMOVE_RECURSE ${CE_ORT_IOS_DIR})
+            file(ARCHIVE_EXTRACT INPUT ${CE_ORT_DIR}/runtimes/ios/native/onnxruntime.xcframework.zip DESTINATION ${CE_ORT_IOS_DIR})
+            file(TOUCH ${CE_ORT_IOS_DIR}/.extracted)
+        endif()
+        set(CE_ORT_XCFRAMEWORK ${CE_ORT_IOS_DIR}/onnxruntime.xcframework)
+    endif()
+endif()
+
 # --- Dear ImGui (docking 브랜치, 에디터 UI) ---
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git

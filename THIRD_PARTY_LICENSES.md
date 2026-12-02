@@ -19,6 +19,8 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | DirectXShaderCompiler (dxc) | tools/dxc | 빌드 시 HLSL → DXIL/SPIR-V | LLVM Release License (NCSA) + MIT, dxil.dll 은 MS 재배포 허용 | 빌드 도구 (게임에 미포함) |
 | Monocypher | cb85237 (2026-11-29 master, 4.0.3 + 상수 시간 비교 수정) | 콘텐츠 묶음 파일 암호화·서명 (XChaCha20-Poly1305, BLAKE2b, Ed25519) | CC0-1.0 또는 BSD-2-Clause (선택, BSD-2 로 사용) — Copyright (c) 2017-2023 Loup Vaillant, Michael Savage, Fabio Scotoni | 정적 링크 |
 | zstd | 1.5.7 | 콘텐츠 묶음 파일 압축 | BSD-3-Clause 또는 GPLv2 (선택, BSD-3 로 사용) — Copyright (c) Meta Platforms, Inc. and affiliates | 정적 링크 |
+| ONNX Runtime | 1.32.0 (NuGet Microsoft.ML.OnnxRuntime, SHA256 a9150bc2…) | 몸 추적 추론 (C API, 실행 시 불러옴) | MIT — Copyright (c) Microsoft Corporation. 함께 배포되는 하위 구성요소 고지는 ThirdPartyNotices (패키지에 `ONNXRUNTIME_ThirdPartyNotices.txt` 로 동봉) | BodyTracker 를 쓰는 게임에만 (Windows dll·Android .so·iOS 정적) |
+| MoveNet SinglePose Lightning (모델) | v4, ONNX 변환본 (huggingface.co/Xenova/movenet-singlepose-lightning, SHA256 1ad4f8d6…) | 몸 추적 모델 `resources/models/movenet_singlepose_lightning.onnx` | Apache-2.0 — Google (원본 TF Hub/Kaggle google/movenet). 모델 카드: https://storage.googleapis.com/movenet/MoveNet.SinglePose%20Model%20Card.pdf | BodyTracker 를 쓰는 게임에만 |
 
 새 의존성을 추가할 때는 이 표에 먼저 기록한다.
 
@@ -98,3 +100,53 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+### ONNX Runtime (MIT)
+
+출처: https://github.com/microsoft/onnxruntime , 배포본 https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.32.0 (2026-12-02 조사)
+
+```
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MoveNet SinglePose Lightning (Apache-2.0)
+
+출처: Google MoveNet (https://www.kaggle.com/models/google/movenet , TF Hub `google/movenet/singlepose/lightning/4`),
+ONNX 변환본 https://huggingface.co/Xenova/movenet-singlepose-lightning (모델 카드 license: apache-2.0). 2026-12-02 조사.
+가중치를 고치지 않고 그대로 배포한다. Apache License 2.0 전문: https://www.apache.org/licenses/LICENSE-2.0
+
+```
+Copyright Google LLC. Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License. You may obtain a copy of the License at
+http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software distributed under the License is
+distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and limitations under the License.
+```
+
+### 몸 추적 조사에서 제외한 것
+
+- Google ML Kit Pose Detection: 무료지만 오픈 소스 라이선스가 아닌 Google API 약관 — 원칙상 제외
+- ARKit 몸 추적(ARBodyTrackingConfiguration)·Apple Vision 몸 자세 요청: OS 내장 API 라 라이선스 문제는 없으나 iOS 전용·후면 카메라(ARKit) 제약 — 같은 모델로 전 플랫폼을 맞추려고 이번에는 쓰지 않음 (추후 iOS 전용 백엔드 후보)
+- OpenPose: 비상업 라이선스 — 제외
+- MediaPipe BlazePose(Apache-2.0): 3D 관절을 주지만 2단계(검출+랜드마크) 파이프라인 — 다음 단계 후보

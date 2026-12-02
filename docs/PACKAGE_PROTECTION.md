@@ -1,6 +1,6 @@
 # 콘텐츠 보호 (묶음 파일 .cepak)
 
-패키징할 때 `content/`, `shaders/`, `fonts/`와 `game.json` 사본을 `content.cepak` 하나로 묶어 암호화·서명한다. 조사 근거와 출처는 [PACKAGE_PROTECTION_RESEARCH.md](PACKAGE_PROTECTION_RESEARCH.md)에 있다.
+패키징할 때 `content/`, `shaders/`, `fonts/`, (몸 추적을 쓰면) `models/`와 `game.json` 사본을 `content.cepak` 하나로 묶어 암호화·서명한다. 조사 근거와 출처는 [PACKAGE_PROTECTION_RESEARCH.md](PACKAGE_PROTECTION_RESEARCH.md)에 있다.
 
 **목표와 한계**: 실행 파일 안에 키가 있어야 하므로 완벽한 보호는 불가능하다. 목표는 두 가지다.
 - 손쉬운 추출을 막는다. 압축 해제 도구나 스크립트로 바로 열리지 않게 한다.
@@ -100,7 +100,7 @@ Steam(SteamPipe)은 파일을 약 1MB 블록으로 나눠 이전 빌드와 같�
 6. 실행 시와 같은 경로로 전체를 다시 읽어 검증 (서명·짝·복호·압축 풀기·해시, 조각 저장 파일은 부분 읽기로도) + 매니페스트의 모든 애셋을 찾을 수 있는지 확인
 7. 실행 파일에 키 주입
 8. 배치 저장 (마지막 결과, 필요하면 기준)
-9. 원본 `content/`, `shaders/`, `fonts/` 삭제. `game.json`은 실행 파일 옆에 남는다 (패키지 판별용, 묶음 파일 안 사본과 비교)
+9. 원본 `content/`, `shaders/`, `fonts/`, `models/` 삭제. `game.json`은 실행 파일 옆에 남는다 (패키지 판별용, 묶음 파일 안 사본과 비교)
 
 ## 실행 시 동작 (`ce::Vfs`)
 
@@ -108,7 +108,7 @@ Steam(SteamPipe)은 파일을 약 1MB 블록으로 나눠 이전 빌드와 같�
 
 | 실행 파일 | 묶음 파일 | 결과 |
 |---|---|---|
-| 키 있음 | 있음, 검증 통과, 짝 맞음, game.json 같음 | 묶음 파일의 최상위 폴더(`content/`, `shaders/`, `fonts/`) 아래는 묶음 파일에서만 읽는다 |
+| 키 있음 | 있음, 검증 통과, 짝 맞음, game.json 같음 | 묶음 파일의 최상위 폴더(`content/`, `shaders/`, `fonts/`, `models/`) 아래는 묶음 파일에서만 읽는다 |
 | 키 있음 | 없음, 서명 불일치, 잘림·덧붙임, 다른 빌드, game.json 변경 | 시작 거부 (오류 창. `CE_NO_DIALOGS=1`이면 창 없이 종료 코드 1. 사유는 로그에) |
 | 키 없음 (엔진 개발 빌드) | 없음 | 원본 |
 | 키 없음 | 있음 | 시작 거부 |

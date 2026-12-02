@@ -36,6 +36,7 @@ add_library(ce_engine STATIC
     src/Video.cpp
     src/Ensemble.cpp
     src/Pak.cpp
+    src/BodyTracking.cpp
     src/JsonUtil.h
     include/ce/Log.h
     include/ce/CrashReporter.h
@@ -75,7 +76,8 @@ add_library(ce_engine STATIC
     include/ce/MediaComponents.h
     include/ce/Video.h
     include/ce/Ensemble.h
-    include/ce/Pak.h)
+    include/ce/Pak.h
+    include/ce/BodyTracking.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d monocypher ce_zstd)
 # 엔진 루트 (Steam DLL·패키징 스크립트·라이선스 등 엔진 파일 위치). 콘텐츠는 실행 시 프로젝트(.ceproject)에서 정한다
@@ -86,4 +88,9 @@ endif()
 if(WIN32)
     # 개발용 동영상 녹화 (Media Foundation H.264, OS 내장)
     target_link_libraries(ce_engine PRIVATE mfplat mfreadwrite mfuuid ole32 dbghelp shell32)
+endif()
+# 몸 추적: ONNX Runtime C API 헤더만 (라이브러리는 실행 시 불러온다. iOS 는 정적 링크 — game/CMakeLists.txt)
+if(CE_BODY_TRACKING AND CE_ORT_INCLUDE_DIR)
+    set_source_files_properties(src/BodyTracking.cpp PROPERTIES INCLUDE_DIRECTORIES ${CE_ORT_INCLUDE_DIR})
+    target_compile_definitions(ce_engine PRIVATE CE_HAS_ONNXRUNTIME=1 $<$<BOOL:${IOS}>:CE_ORT_STATIC=1>)
 endif()

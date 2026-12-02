@@ -2,6 +2,7 @@
 // 모든 사각형·글자를 정점 버퍼 하나에 모으고, 텍스처가 바뀔 때만 드로콜을 나눈다.
 #include "ce/SceneRenderer.h"
 #include "ce/Asset.h"
+#include "ce/BodyTracking.h"
 #include "ce/Font.h"
 #include "ce/GpuContext.h"
 #include "ce/Log.h"
@@ -134,7 +135,14 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
             const SpriteSlice* sl = nullptr;
             std::shared_ptr<TextureAsset> ta;
             const VideoPlayer* vp = o.GetComponent<VideoPlayer>();
-            if (vp && vp->enabled && vp->HasFrame() && vp->DrawsOnUI()) { // 동영상 프레임 (컷신·UI 영상)
+            const BodyTracker* body = o.GetComponent<BodyTracker>();
+            if (body && body->enabled && body->showPreview && body->HasPreview()) { // 몸 추적 미리보기 (영상 + 골격)
+                tex = GetTexture(body->Preview(), m_white);
+                if (tex != m_white) {
+                    mode = 2;
+                    tint = Color{ 1, 1, 1, 1 };
+                }
+            } else             if (vp && vp->enabled && vp->HasFrame() && vp->DrawsOnUI()) { // 동영상 프레임 (컷신·UI 영상)
                 tex = GetTexture(vp->Frame(), m_white);
                 if (tex != m_white) {
                     mode = 2;
