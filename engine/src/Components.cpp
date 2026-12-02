@@ -196,6 +196,15 @@ void FirstPersonController::BeginPlay()
     m_velY = 0.0f;
     m_onGround = false;
     m_jumpBuffer = 0.0f;
+    m_boxes.clear();
+    m_prevBoxes.clear();
+    m_groundKey = nullptr;
+    m_groundObj = 0;
+    m_groundVel = {};
+    m_airVel = {};
+    m_lastTickTime = -1.0;
+    m_passThrough.clear();
+    m_prevDt = 0.0f;
     m_sinceGround = 1.0f;
     m_cameraId = 0;
     if (auto* cam = o->GetComponentInChildren<CameraComponent>()) {
@@ -223,35 +232,154 @@ bool FirstPersonController::OverlapsXZ(const Box& b) const
 
 bool FirstPersonController::Overlaps(const Box& b) const { return OverlapsXZ(b) && m_pos.y + height > b.mn.y && m_pos.y < b.mx.y; }
 
-bool FirstPersonController::GroundBelow(float gap, float& outTop) const
+bool FirstPersonController::GroundBelow(float gap, float& outTop, const Box** outBox) const
 {
     bool found = false;
     for (const Box& b : m_boxes)
         if (OverlapsXZ(b) && b.mx.y <= m_pos.y + 1e-5f && b.mx.y >= m_pos.y - gap && (!found || b.mx.y > outTop)) {
             outTop = b.mx.y;
+            if (outBox) *outBox = &b;
             found = true;
         }
     return found;
 }
 
-// 축 하나씩 움직이고 겹친 상자 면에 붙인다 (축 분리 AABB 충돌)
-void FirstPersonController::MoveAxis(int axis, float delta)
+const FirstPersonController::Box* FirstPersonController::PrevBox(const Box& b) const
 {
-    if (delta == 0.0f) return;
+    auto it = std::lower_bound(m_prevBoxes.begin(), m_prevBoxes.end(), b.key, [](const Box& p, const void* k) { return std::less<const void*>()(p.key, k); });
+    return it != m_prevBoxes.end() && it->key == b.key && it->objId == b.objId ? &*it : nullptr;
+}
+
+namespace {
+constexpr float kMaxPlatformSpeed = 50.0f; // m/s. 한 Tick 이동이 이보다 빠르면 순간 이동으로 보고 따라가지 않는다
+Vec3 Center(const Vec3& mn, const Vec3& mx) { return (mn + mx) * 0.5f; }
+} // namespace
+
+// 1) 밟고 있던 충돌체가 지난 Tick 뒤 움직였으면 그만큼 따라 옮긴다 (수직은 윗면에 붙이고, 수평은 벽에 막히게 축별 이동).
+//    수평 이동량은 AABB 중심 차이 — 제자리 회전·크기 변화로 AABB 모서리가 움직여도 끌려가지 않게.
+// 2) 움직이는 충돌체가 몸을 파고들었으면 그 충돌체가 이번에 움직인 거리 안에서 가장 얕은 쪽으로 밀어낸다 (위로 밀리면 그 위에 섬).
+//    밀어낸 자리가 다른 충돌체와 겹치면(벽과 사이에 낌) 밀지 않는다 — 벽 속으로 넣었다가 그 윗면으로 순간 이동하지 않게.
+//    멈춘 충돌체는 건드리지 않는다 — 처음부터 겹친 정적 상자의 동작은 예전(이동 축 기준 밀어내기) 그대로.
+// 플레이어의 조상(부모 발판)에 붙은 충돌체는 제외한다 — 부모 이동은 이미 WorldPosition 에 들어 있다
+void FirstPersonController::RideAndDepenetrate(float dt)
+{
+    m_groundVel = {};
+    if (dt <= 0.0f) return;
+    // 몸을 지나가게 둔 충돌체는 몸과 떨어질 때까지 계속 지나가게 둔다 (멈춘 순간 윗면·옆면으로 순간 이동하지 않게)
+    m_passThrough.erase(std::remove_if(m_passThrough.begin(), m_passThrough.end(),
+                                       [&](const void* k) {
+                                           for (const Box& b : m_boxes)
+                                               if (b.key == k) return !Overlaps(b);
+                                           return true;
+                                       }),
+                        m_passThrough.end());
+    // 발판 이동 컴포넌트가 이 컨트롤러보다 늦게 Tick 하면 차이는 지난 프레임 동안의 이동이다 — 두 dt 중 큰 것으로 나눈다
+    const float dtRef = std::max(dt, m_prevDt);
+    m_prevDt = dt;
+    auto carried = [&](const Box& cur, const Box& prev, Vec3& d) {
+        const Vec3 c = Center(cur.mn, cur.mx) - Center(prev.mn, prev.mx);
+        d = { c.x, cur.mx.y - prev.mx.y, c.z };
+        const float l = Length(d);
+        return l > 0.0f && l <= kMaxPlatformSpeed * dtRef;
+    };
+    if (m_onGround && m_groundKey) {
+        const Box* cur = nullptr;
+        for (const Box& b : m_boxes)
+            if (b.key == m_groundKey && b.objId == m_groundObj) { cur = &b; break; }
+        const Box* prev = cur && !cur->ancestor ? PrevBox(*cur) : nullptr;
+        if (Vec3 d; prev && carried(*cur, *prev, d)) {
+            m_groundVel = d * (1.0f / dtRef);
+            // 수직도 충돌 검사를 거치는 축 이동으로 (밟은 발판만 잠깐 빼고): 내려가다 옆 바닥 윗면에 걸리면 거기 서고(밟은 발판이 바뀜),
+            // 올라가다 천장에 막히면 거기서 멈춘다 — 그때 발판이 몸과 겹치면 눌린 것이라 발판이 몸을 지나가게 둔다
+            const float dy = d.y > 0.0f ? std::max(d.y, cur->mx.y + kSkin - m_pos.y) : d.y;
+            m_passThrough.push_back(cur->key);
+            MoveAxis(1, dy);
+            m_passThrough.pop_back();
+            if (Overlaps(*cur) && !IsPassThrough(*cur)) m_passThrough.push_back(cur->key);
+            MoveAxis(0, d.x);
+            MoveAxis(2, d.z);
+        }
+    }
+    for (int pass = 0; pass < 2; ++pass)
+        for (const Box& b : m_boxes) {
+            if (b.ancestor || !Overlaps(b) || IsPassThrough(b)) continue;
+            const Box* prev = PrevBox(b);
+            if (!prev || (prev->mn == b.mn && prev->mx == b.mx)) continue; // 멈춘 것·새로 생긴 것은 제외
+            if (Vec3 d; !carried(b, *prev, d)) continue;                   // 순간 이동한 충돌체는 밀지 않는다
+            // 각 방향으로 빠져나가는 데 필요한 거리 (+x, -x, +y, -y, +z, -z)
+            const float push[6] = { b.mx.x - (m_pos.x - radius), (m_pos.x + radius) - b.mn.x, b.mx.y - m_pos.y,
+                                    (m_pos.y + height) - b.mn.y, b.mx.z - (m_pos.z - radius), (m_pos.z + radius) - b.mn.z };
+            // 충돌체가 이번에 그 방향으로 움직인 만큼만 밀 수 있다 (움직여서 파고든 깊이). 그보다 깊으면 몸이 스스로 들어간 것이라
+            // 밀어내지 않는다 — 발판 밑면에 옆으로 낀 몸을 윗면까지 순간 이동시키지 않게
+            const Vec3 moveMn = b.mn - prev->mn, moveMx = b.mx - prev->mx;
+            constexpr float kSlack = 0.02f;
+            int best = -1;
+            for (int i = 0; i < 6; ++i) {
+                const int axis = i / 2;
+                const float moved = (i % 2 == 0) ? std::max(moveMx[axis], 0.0f) : std::max(-moveMn[axis], 0.0f);
+                // 한 번에 몸 폭(수직은 키)보다 멀리 밀지 않는다 — 그보다 멀면 밀어낸 끝 위치만 보는 끼임 검사가 얇은 벽을 건너뛸 수 있다
+                const float limit = axis == 1 ? height : 2.0f * radius;
+                if (moved <= 0.0f || push[i] > moved + kSlack || push[i] > limit) continue;
+                if (best < 0 || push[i] < push[best]) best = i;
+            }
+            if (best < 0) { // 움직인 거리보다 깊이 겹침 = 지난 Tick 에 낀 채로 남은 것. 밀지 않고 지나가게 둔다
+                m_passThrough.push_back(b.key);
+                continue;
+            }
+            const int axis = best / 2;
+            const float before = m_pos[axis];
+            m_pos[axis] += (best % 2 == 0) ? push[best] + kSkin : -(push[best] + kSkin);
+            bool wedged = false;
+            for (const Box& other : m_boxes)
+                if (&other != &b && !other.ancestor && !IsPassThrough(other) && Overlaps(other)) { wedged = true; break; }
+            if (wedged) { // 벽(또는 바닥·천장)과 사이에 낌 — 밀지 않고, 이번 Tick 동안 이 충돌체는 몸을 지나가게 둔다
+                m_pos[axis] = before; //  (MoveAxis 가 겹친 이 상자를 착지·머리 부딪힘으로 읽어 윗면·밑면으로 순간 이동시키지 않게)
+                m_passThrough.push_back(b.key);
+                continue;
+            }
+            if (best == 2) { // 위로 밀림 = 그 위에 섬
+                m_velY = std::max(m_velY, 0.0f);
+                m_onGround = true;
+                m_groundKey = b.key;
+                m_groundObj = b.objId;
+                m_groundVel = (Center(b.mn, b.mx) - Center(prev->mn, prev->mx)) * (1.0f / dtRef);
+            } else if (best == 3) {
+                m_velY = std::min(m_velY, 0.0f); // 머리 위에서 내려오는 것에 눌림
+            }
+        }
+}
+
+bool FirstPersonController::IsPassThrough(const Box& b) const
+{
+    return std::find(m_passThrough.begin(), m_passThrough.end(), b.key) != m_passThrough.end();
+}
+
+// 축 하나씩 움직이고 겹친 상자 면에 붙인다 (축 분리 AABB 충돌). 막혔으면 true
+bool FirstPersonController::MoveAxis(int axis, float delta)
+{
+    if (delta == 0.0f) return false;
     float& p = m_pos[axis];
     p += delta;
     const float extentMin = axis == 1 ? 0.0f : radius;
     const float extentMax = axis == 1 ? height : radius;
+    bool blocked = false;
     for (const Box& b : m_boxes) {
-        if (!Overlaps(b)) continue;
+        if (!Overlaps(b) || IsPassThrough(b)) continue;
+        blocked = true;
         if (delta > 0.0f) {
             p = b.mn[axis] - extentMax - kSkin;
             if (axis == 1) m_velY = 0.0f; // 머리 부딪힘
         } else {
             p = b.mx[axis] + extentMin + kSkin;
-            if (axis == 1) { m_velY = 0.0f; m_onGround = true; } // 착지
+            if (axis == 1) { // 착지. 붙인 뒤에도 겹치는 더 높은 상자가 있으면 다시 붙으므로 마지막 것 = 가장 높은 윗면
+                m_velY = 0.0f;
+                m_onGround = true;
+                m_groundKey = b.key;
+                m_groundObj = b.objId;
+            }
         }
     }
+    return blocked;
 }
 
 void FirstPersonController::Tick(float dt)
@@ -259,8 +387,14 @@ void FirstPersonController::Tick(float dt)
     GameObject* o = Owner();
     World* world = o->GetWorld();
 
-    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider. 월드 AABB 는 이 Tick 동안 변하지 않으므로 한 번만 계산
+    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider. 월드 AABB 는 이 Tick 동안 변하지 않으므로 한 번만 계산.
+    // 지난 Tick 목록은 남겨 두고(움직인 발판 판정) 새 목록을 충돌체 순으로 정렬한다
+    m_prevBoxes.swap(m_boxes);
     m_boxes.clear();
+    // 컨트롤러가 꺼져 있었거나 오브젝트가 쉬었다 오면(지난 Tick 이 바로 앞 Tick 이 아님) 지난 목록의 차이는 누적 이동이라 버린다
+    const double now = world->TimeSeconds();
+    if (m_lastTickTime < 0.0 || now - m_lastTickTime > static_cast<double>(dt) * 1.01 + 1e-5) m_prevBoxes.clear();
+    m_lastTickTime = now;
     world->ForEach([&](GameObject& g) {
         if (!g.active) return false;
         if (&g == o || g.IsDescendantOf(o)) return true;
@@ -268,10 +402,14 @@ void FirstPersonController::Tick(float dt)
             if (c->enabled && c->IsA<BoxCollider>()) {
                 Box b;
                 static_cast<const BoxCollider*>(c.get())->WorldAabb(b.mn, b.mx);
+                b.key = c.get();
+                b.objId = g.Id();
+                b.ancestor = o->IsDescendantOf(&g);
                 m_boxes.push_back(b);
             }
         return true;
     });
+    std::sort(m_boxes.begin(), m_boxes.end(), [](const Box& a, const Box& b) { return std::less<const void*>()(a.key, b.key); });
 
     constexpr float kPadLookDegPerSec = 180.0f; // 게임패드 오른쪽 스틱 끝까지 = 초당 180도
     m_yaw += Input::MouseDeltaX() * lookSensitivity + Input::LookX() * kPadLookDegPerSec * dt;
@@ -287,36 +425,56 @@ void FirstPersonController::Tick(float dt)
     const bool run = Input::KeyDown(SDL_SCANCODE_LSHIFT) || Input::KeyDown(SDL_SCANCODE_RSHIFT);
     const float speed = walkSpeed * (run ? runMultiplier : 1.0f);
 
+    m_pos = o->WorldPosition(); // 에디터(Details)나 다른 컴포넌트가 옮겼으면 반영
+    // 움직이는 발판: 입력·점프 전에 발판 이동을 먼저 반영한다 (발판 속도를 알아야 점프가 이어받는다)
+    RideAndDepenetrate(dt);
+
     // 점프: 눌림은 한 프레임뿐이라 착지 직전에 누른 것도 잠깐 기억하고(버퍼), 발판에서 막 떨어진 직후도 허용(코요테).
     // 둘 다 시간 기준이라 프레임률과 무관하다 (2D PlatformerController2D 와 같은 방식)
     constexpr float kJumpBuffer = 0.1f, kCoyote = 0.1f;
     m_jumpBuffer = Input::JumpPressed() ? kJumpBuffer : std::max(m_jumpBuffer - dt, 0.0f);
     m_sinceGround = m_onGround ? 0.0f : m_sinceGround + dt;
+    const bool wasOnGround = m_onGround;
     if (m_jumpBuffer > 0.0f && m_sinceGround <= kCoyote && m_velY <= 0.0f) {
-        m_velY = jumpSpeed;
+        m_velY = jumpSpeed + std::max(m_groundVel.y, 0.0f); // 올라가는 발판에서 뛰면 그 속도도 더한다
         m_onGround = false;
         m_jumpBuffer = 0.0f;
         m_sinceGround = kCoyote + 1.0f; // 같은 체공 중 다시 뛰지 않게
     }
 
-    m_pos = o->WorldPosition(); // 에디터(Details)나 다른 컴포넌트가 옮겼으면 반영
-    MoveAxis(0, mx * speed * dt);
-    MoveAxis(2, mz * speed * dt);
+    // 이어받은 속도는 벽에 막힌 축에서 끝난다 (벽을 넘는 순간 옆으로 튀어 나가지 않게)
+    if (MoveAxis(0, (mx * speed + m_airVel.x) * dt)) m_airVel.x = 0.0f;
+    if (MoveAxis(2, (mz * speed + m_airVel.z) * dt)) m_airVel.z = 0.0f;
     m_velY -= gravity * dt;
     m_onGround = false;
     MoveAxis(1, m_velY * dt);
     // 바닥 붙임: 착지하면 kSkin 만큼 떠서 멈추므로, 프레임이 빠르면(dt 작음) 몇 프레임 동안 바닥에 닿지 않은 것으로 나왔다.
     // 발밑 2*kSkin 안에 윗면이 있으면 그 위(kSkin)에 붙여 서 있게 한다
-    if (float top = 0.0f; !m_onGround && m_velY <= 0.0f && GroundBelow(2.0f * kSkin, top)) {
-        m_pos.y = top + kSkin;
-        m_velY = 0.0f;
-        m_onGround = true;
+    if (float top = 0.0f; !m_onGround && m_velY <= 0.0f) {
+        const Box* gb = nullptr;
+        if (GroundBelow(2.0f * kSkin, top, &gb)) {
+            m_pos.y = top + kSkin;
+            m_velY = 0.0f;
+            m_onGround = true;
+            m_groundKey = gb->key;
+            m_groundObj = gb->objId;
+        }
+    }
+    if (m_onGround) {
+        m_airVel = {}; // 착지하면 이어받은 속도는 끝
+    } else {
+        if (wasOnGround) m_airVel = { m_groundVel.x, 0.0f, m_groundVel.z }; // 발판에서 뛰거나 걸어 나가면 발판의 수평 속도를 이어받는다
+        m_groundKey = nullptr;
+        m_groundObj = 0;
     }
 
     if (m_pos.y < world->settings.killZ) { // 떨어지면 시작 위치로
         m_pos = m_spawn;
         m_yaw = m_spawnYaw;
         m_velY = 0.0f;
+        m_airVel = {};
+        m_groundKey = nullptr;
+        m_groundObj = 0;
     }
 
     o->SetWorldMatrix(Mat4::TRS(m_pos, { 0, -m_yaw, 0 }, o->scale));

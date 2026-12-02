@@ -40,7 +40,7 @@ CE_IMPLEMENT_CLASS(Rotator, "회전")
 ```
 
 기본 컴포넌트: MeshRenderer(정육면체/구/평면/원기둥, 색), BoxCollider, DirectionalLight, CameraComponent,
-FirstPersonController(WASD·마우스·점프, 충돌), Rotator, Oscillator.
+FirstPersonController(WASD·마우스·점프, 충돌, 움직이는 발판 태우기), Rotator, Oscillator.
 
 ## GC · 델타 직렬화
 - **CDO**: `TypeInfo::DefaultObject()` 가 타입마다 기본 인스턴스를 하나 만든다 (지연 생성).

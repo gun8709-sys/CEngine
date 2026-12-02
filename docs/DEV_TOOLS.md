@@ -55,7 +55,7 @@
 - `tools/mcp/test_game_mcp.ps1` — 게임 exe 를 띄워 14항목: 키보드 점프·이동, 패드 스틱·버튼, 시간표, 입력 상태·해제, 캡처, 로그, 콘솔, 종료
   - `-Exe <패키지>\<게임>.exe` : Development 패키지
   - `-Exe <패키지>\<게임>.exe -ExpectNoMcp` : Shipping 패키지에서 MCP 포트가 열리지 않는지
-- 에디터 쪽 회귀: `tools/mcp/test_input.ps1`, `test_undo.ps1`, `test_console.ps1`
+- 에디터 쪽 회귀: `tools/mcp/test_input.ps1`, `test_undo.ps1`, `test_console.ps1`, `test_fps_platform.ps1`(1인칭 이동 발판)
 
 ## 한계
 - 게임 MCP 는 Windows·Linux·macOS 데스크톱 게임에만 있다. Android·iOS 빌드에는 넣지 않는다.

@@ -320,8 +320,16 @@ const std::vector<Tool>& Tools()
               });
               return out;
           } },
-        { "object_get", "오브젝트의 모든 속성(트랜스폼)과 컴포넌트 속성", R"({"id":{"type":"string","description":"오브젝트 ID(16진수) 또는 이름"}})",
-          [](ToolCtx& t, const json& a) { return ObjectFull(*FindObject(t.ctx, a)); } },
+        { "object_get", "오브젝트의 모든 속성(트랜스폼)과 컴포넌트 속성. ids=[...] 로 여러 개를 한 번에 읽으면 같은 프레임 값이다 (일시정지 없이 비교용)",
+          R"({"id":{"type":"string","description":"오브젝트 ID(16진수) 또는 이름"},"ids":{"type":"array","items":{"type":"string"}}})",
+          [](ToolCtx& t, const json& a) {
+              if (a.contains("ids") && a["ids"].is_array()) {
+                  json out = json::array();
+                  for (const json& id : a["ids"]) out.push_back(ObjectFull(*FindObject(t.ctx, json{ { "id", id } })));
+                  return out;
+              }
+              return ObjectFull(*FindObject(t.ctx, a));
+          } },
         // ── 오브젝트 편집 ──
         { "object_create", "게임 오브젝트 생성. kind: empty|cube|sphere|plane|cylinder|light|camera|player|sprite|player2d|camera2d|ground2d|crate2d|ball2d|trigger2d|tilemap2d|ui_canvas|ui_panel|ui_text|ui_button|ui_progress (UI 요소는 캔버스가 없으면 자동 생성)",
           R"({"kind":{"type":"string"},"name":{"type":"string"},"parent":{"type":"string"},"position":{"type":"array","items":{"type":"number"}}})",
