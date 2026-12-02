@@ -20,24 +20,26 @@ $h = Hist
 Check ($h.applied -eq 0 -and -not $h.dirty) "새 씬: 기록 0, 저장 상태"
 
 M object_create @{ kind = "cube"; name = "Undo_Cube" } | Out-Null
-M object_set_properties @{ id = "Undo_Cube"; properties = @{ position = @(3, 0, 0) } } | Out-Null
+$x0 = PosX # 만든 자리 (뷰포트 카메라 앞이라 시험마다 다를 수 있다)
+$moveX = if ($null -ne $x0 -and [Math]::Abs($x0 - 3) -lt 0.01) { 4 } else { 3 }
+M object_set_properties @{ id = "Undo_Cube"; properties = @{ position = @($moveX, 0, 0) } } | Out-Null
 $h = Hist
 Check ($h.applied -eq 2) "만들기 + 이동 = 항목 2개 (지금 $($h.applied))"
 Check ($h.entries[0].label -eq "만들기: Cube") "항목 이름 '$($h.entries[0].label)'"
 Check ($h.undoLabel -like "속성 (MCP)*") "실행 취소 이름 '$($h.undoLabel)'"
 
-M object_set_properties @{ id = "Undo_Cube"; properties = @{ position = @(3, 0, 0) } } | Out-Null
+M object_set_properties @{ id = "Undo_Cube"; properties = @{ position = @($moveX, 0, 0) } } | Out-Null
 $h = Hist
 Check ($h.applied -eq 2) "같은 값으로 설정 = 항목이 늘지 않음 (지금 $($h.applied))"
 
 M undo | Out-Null
 $x = PosX
-Check ($null -ne $x -and $x -ne 3) "실행 취소 → 이동 전 위치 (큐브는 남아 있음, x=$x)"
+Check ($null -ne $x -and [Math]::Abs($x - $x0) -lt 0.001) "실행 취소 → 이동 전 위치 (큐브는 남아 있음, x=$x)"
 M object_set_properties @{ id = "Undo_Cube"; properties = @{ name = "Undo_Cube" } } | Out-Null
 $h = Hist
 Check ($h.canRedo -and $h.applied -eq 1) "변화 없는 편집은 다시 실행 목록을 지우지 않음"
 M redo | Out-Null
-Check ((PosX) -eq 3) "다시 실행 → x=3"
+Check ((PosX) -eq $moveX) "다시 실행 → x=$moveX"
 
 M scene_save @{ path = $tmpScene } | Out-Null
 Check (-not (Hist).dirty) "저장 직후 저장 상태"
@@ -50,7 +52,7 @@ $h = Hist
 Check ($h.applied -eq 0 -and (PosX) -eq $null -and $h.dirty) "두 번 실행 취소 → 큐브 없음, 저장 안 됨"
 M undo_jump @{ applied = 2 } | Out-Null
 $h = Hist
-Check ($h.applied -eq 2 -and (PosX) -eq 3 -and -not $h.dirty) "기록 점프(2) → 큐브 x=3, 저장 상태"
+Check ($h.applied -eq 2 -and (PosX) -eq $moveX -and -not $h.dirty) "기록 점프(2) → 큐브 x=$moveX, 저장 상태"
 
 # 애셋 실행 취소: Items 텍스처 슬라이스를 하나로 바꿨다가 되돌린다 (원래 파일로 복구)
 M object_select @{ id = "" } | Out-Null

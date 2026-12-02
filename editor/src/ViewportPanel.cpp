@@ -281,12 +281,31 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
     };
 
     const bool erase = ctx.tileTool == TileTool::Erase || io.KeyShift;
-    const int  brush = erase ? -1 : ctx.tileBrush;
+    // 자동 타일: 칠할 지형 (다른 타일맵에서 고른 지형·지워진 지형이면 -1). 지형이 하나라도 있으면
+    // 일반 타일을 칠하거나 지울 때도 이웃 지형 칸을 다시 맞춘다
+    const int  terrain = ctx.TileTerrainFor(tm);
+    const bool hasTerrains = !tm.Terrains().empty();
+    const auto paintCell = [&](int x, int y, bool eraseCell) -> bool {
+        if (!hasTerrains) return tm.SetTile(x, y, eraseCell ? -1 : ctx.tileBrush);
+        const bool useTerrain = terrain >= 0 && !eraseCell;
+        return tm.PaintCells({ { x, y, eraseCell ? -1 : useTerrain ? terrain : ctx.tileBrush, useTerrain } }) > 0;
+    };
+    const auto paintRect = [&](int x0, int y0, int x1, int y1, bool eraseRect) -> bool {
+        if (hasTerrains && (eraseRect || terrain >= 0)) return tm.FillRectTerrain(x0, y0, x1, y1, eraseRect ? -1 : terrain) > 0;
+        bool changed = tm.FillRect(x0, y0, x1, y1, eraseRect ? -1 : ctx.tileBrush) > 0;
+        if (changed && hasTerrains)
+            tm.RefreshTerrain(std::min(x0, x1) - 1, std::min(y0, y1) - 1, std::max(x0, x1) + 1, std::max(y0, y1) + 1);
+        return changed;
+    };
     if (hovered && onPlane && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt) {
-        if (io.KeyCtrl) { // 스포이트
+        if (io.KeyCtrl) { // 스포이트 — 자동 타일 모드면 칸의 지형을, 아니면 타일 번호를 고른다
             const int t = tm.GetTile(cx, cy);
             if (t >= 0) {
-                ctx.tileBrush = t;
+                if (terrain >= 0 && tm.TerrainOfTile(t) >= 0) ctx.SetTileTerrain(&tm, tm.TerrainOfTile(t));
+                else {
+                    ctx.tileBrush = t;
+                    ctx.SetTileTerrain(nullptr, -1);
+                }
                 if (ctx.tileTool == TileTool::Erase) ctx.tileTool = TileTool::Brush;
             }
         } else {
@@ -295,11 +314,10 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
             s_erase = erase;
             s_startX = s_lastX = cx;
             s_startY = s_lastY = cy;
-            if (ctx.tileTool != TileTool::Rect && tm.SetTile(cx, cy, brush)) ctx.MarkDirty();
+            if (ctx.tileTool != TileTool::Rect && paintCell(cx, cy, erase)) ctx.MarkDirty();
         }
     }
     if (s_stroke) {
-        const int strokeBrush = s_erase ? -1 : ctx.tileBrush;
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (ctx.tileTool == TileTool::Rect) {
                 drawCells(s_startX, s_startY, cx, cy, s_erase ? IM_COL32(255, 90, 80, 255) : IM_COL32(255, 200, 40, 255));
@@ -310,7 +328,7 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
                 int err = dx + dy;
                 bool changed = false;
                 for (int guard = 0; guard < 4096; ++guard) {
-                    changed |= tm.SetTile(x, y, strokeBrush);
+                    changed |= paintCell(x, y, s_erase);
                     if (x == cx && y == cy) break;
                     const int e2 = 2 * err;
                     if (e2 >= dy) { err += dy; x += sx; }
@@ -321,7 +339,7 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
                 s_lastY = cy;
             }
         } else {
-            if (ctx.tileTool == TileTool::Rect && tm.FillRect(s_startX, s_startY, cx, cy, strokeBrush) > 0) ctx.MarkDirty();
+            if (ctx.tileTool == TileTool::Rect && paintRect(s_startX, s_startY, cx, cy, s_erase)) ctx.MarkDirty();
             s_stroke = false;
         }
     }
@@ -329,8 +347,11 @@ void TilePaintInViewport(EditorContext& ctx, Tilemap& tm, const Camera& cam, flo
 
     // 안내
     const char* toolName = ctx.tileTool == TileTool::Brush ? "브러시" : ctx.tileTool == TileTool::Erase ? "지우개" : "사각형";
-    char hint[200];
-    SDL_snprintf(hint, sizeof(hint), "타일 칠하기 (%s · 타일 %d) — 왼쪽 칠하기 · Shift 지우기 · Ctrl+클릭 스포이트 · 칸 (%d, %d)", toolName, ctx.tileBrush, cx, cy);
+    char what[96];
+    if (const int tt = ctx.TileTerrainFor(tm); tt >= 0) SDL_snprintf(what, sizeof(what), "자동 타일 '%s'", tm.Terrains()[static_cast<size_t>(tt)].name.c_str());
+    else SDL_snprintf(what, sizeof(what), "타일 %d", ctx.tileBrush);
+    char hint[260];
+    SDL_snprintf(hint, sizeof(hint), "타일 칠하기 (%s · %s) — 왼쪽 칠하기 · Shift 지우기 · Ctrl+클릭 스포이트 · 칸 (%d, %d)", toolName, what, cx, cy);
     const ImVec2 ts = ImGui::CalcTextSize(hint);
     const ImVec2 p(origin.x + (avail.x - ts.x) * 0.5f, origin.y + 30.0f);
     dl->AddRectFilled(ImVec2(p.x - 8, p.y - 3), ImVec2(p.x + ts.x + 8, p.y + ts.y + 3), IM_COL32(20, 60, 110, 200), 4.0f);

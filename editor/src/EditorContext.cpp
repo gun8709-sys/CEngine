@@ -130,6 +130,30 @@ size_t EditorContext::HistoryBytes() const
     return n;
 }
 
+void EditorContext::SetTileTerrain(const Tilemap* tm, int index)
+{
+    if (!tm || index < 0 || index >= static_cast<int>(tm->Terrains().size())) {
+        tileTerrain = -1;
+        tileTerrainOwner = 0;
+        tileTerrainName.clear();
+        return;
+    }
+    tileTerrain = index;
+    tileTerrainOwner = tm->Owner() ? tm->Owner()->Id() : 0;
+    tileTerrainName = tm->Terrains()[static_cast<size_t>(index)].name;
+}
+
+int EditorContext::TileTerrainFor(const Tilemap& tm)
+{
+    const uint64_t owner = tm.Owner() ? tm.Owner()->Id() : 0;
+    if (tileTerrainName.empty() || owner != tileTerrainOwner) return tileTerrain = -1; // 다른 타일맵에서 고른 지형
+    const auto& terrains = tm.Terrains();
+    if (tileTerrain >= 0 && tileTerrain < static_cast<int>(terrains.size()) && terrains[static_cast<size_t>(tileTerrain)].name == tileTerrainName)
+        return tileTerrain;
+    tileTerrain = tm.FindTerrain(tileTerrainName); // 지형 삭제·순서 변경·실행 취소 뒤 이름으로 다시 찾는다 (없으면 끔)
+    return tileTerrain;
+}
+
 void EditorContext::BeginChange(const std::string& label)
 {
     if (IsPlayingInEditor()) return;

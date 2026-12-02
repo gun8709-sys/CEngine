@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <climits>
+#include <initializer_list>
 #include <map>
 #include <tuple>
 
@@ -27,6 +28,7 @@ CE_IMPLEMENT_CLASS(Tilemap, "타일맵")
     type.Property(&Tilemap::sortingOrder, "sortingOrder", "그리기 순서").Range(-32768.0f, 32767.0f).Tooltip("클수록 위에 그린다");
     type.EnumProperty(&Tilemap::filter, "filter", "필터", { { 0, "Linear", "부드럽게" }, { 1, "Point", "픽셀 아트" } });
     type.Property(&Tilemap::tiles, "tiles", "칸 데이터").Hidden();
+    type.Property(&Tilemap::autoTiles, "autoTiles", "자동 타일 지형").Hidden();
 }
 
 CE_IMPLEMENT_CLASS(TilemapCollider2D, "타일맵 충돌체")
@@ -109,7 +111,7 @@ int Tilemap::FillRect(int x0, int y0, int x1, int y1, int tile)
     // 64비트로 세어 INT_MAX 끝점에서의 넘침(무한 루프)을 막고, 한 번에 칠할 칸 수에 상한을 둔다
     constexpr int64_t kMaxCells = int64_t{ 4 } * 1024 * 1024;
     const int64_t w = static_cast<int64_t>(x1) - x0 + 1, h = static_cast<int64_t>(y1) - y0 + 1;
-    if (w * h > kMaxCells) {
+    if (w > kMaxCells || h > kMaxCells || w * h > kMaxCells) { // 변마다 먼저 비교해 곱 넘침을 막는다
         CE_LOGW(Scene, "채우기 범위가 너무 큼 (%lld x %lld칸, 최대 %lld칸)", static_cast<long long>(w), static_cast<long long>(h),
                     static_cast<long long>(kMaxCells));
         return 0;
@@ -250,7 +252,374 @@ void Tilemap::DrawGizmos(DebugLines& lines, bool selected) const
     lines.Box(Owner()->WorldMatrix(), mn, mx, { 0.5f, 0.8f, 1.0f, 0.8f }, true);
 }
 
-// ─── TilemapCollider2D ──────────────────────────────────────────────────────
+// ─── 자동 타일 ──────────────────────────────────────────────────────────────
+
+namespace {
+// 이웃 비트 순서: 왼위 · 위 · 오른위 · 왼 · 오른 · 왼아래 · 아래 · 오른아래 (+Y 위)
+constexpr int kNbX[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
+constexpr int kNbY[8] = { 1, 1, 1, 0, 0, -1, -1, -1 };
+constexpr int kBitN = 1, kBitW = 3, kBitE = 4, kBitS = 6;
+constexpr int64_t kMaxTerrainCells = int64_t{ 4 } * 1024 * 1024;
+
+std::string Trim(const std::string& s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) --b;
+    return s.substr(a, b - a);
+}
+
+bool ParseInt(const std::string& s, int& out)
+{
+    if (s.empty()) return false;
+    char* end = nullptr;
+    const long long v = std::strtoll(s.c_str(), &end, 10); // Windows long 은 32비트라 넘침을 못 본다
+    if (end == s.c_str() || *end != '\0' || v < 0 || v > INT32_MAX) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+AutoTileRule MakeRule(std::initializer_list<std::pair<int, bool>> conds, int tile)
+{
+    AutoTileRule r;
+    for (const auto& [bit, same] : conds) (same ? r.same : r.other) |= static_cast<uint8_t>(1u << bit);
+    r.tile = tile;
+    return r;
+}
+} // namespace
+
+std::string AutoTileRule::Pattern() const
+{
+    std::string p(8, '.');
+    for (int i = 0; i < 8; ++i) {
+        if (same & (1u << i)) p[i] = '1';
+        else if (other & (1u << i)) p[i] = '0';
+    }
+    return p;
+}
+
+bool AutoTileRule::Parse(const std::string& pattern, AutoTileRule& out)
+{
+    if (pattern.size() != 8) return false;
+    AutoTileRule r;
+    for (int i = 0; i < 8; ++i) {
+        const char c = pattern[i];
+        if (c == '1') r.same |= static_cast<uint8_t>(1u << i);
+        else if (c == '0') r.other |= static_cast<uint8_t>(1u << i);
+        else if (c != '.' && c != '?') return false;
+    }
+    r.tile = out.tile;
+    out = r;
+    return true;
+}
+
+int AutoTileTerrain::Resolve(uint8_t neighbours) const
+{
+    for (const AutoTileRule& r : rules)
+        if (r.Matches(neighbours)) return r.tile;
+    return defaultTile;
+}
+
+void Tilemap::EnsureTerrains() const
+{
+    if (m_autoParsedOnce && autoTiles == m_parsedAuto) return;
+    m_terrains.clear();
+    m_tileTerrain.clear();
+    size_t start = 0;
+    while (start < autoTiles.size()) {
+        size_t end = autoTiles.find('\n', start);
+        if (end == std::string::npos) end = autoTiles.size();
+        const std::string line = Trim(autoTiles.substr(start, end - start));
+        start = end + 1;
+        if (line.empty()) continue;
+        const size_t p1 = line.find('|');
+        const size_t p2 = p1 == std::string::npos ? std::string::npos : line.find('|', p1 + 1);
+        if (p2 == std::string::npos) continue;
+        AutoTileTerrain t;
+        t.name = Trim(line.substr(0, p1));
+        if (!ParseInt(Trim(line.substr(p1 + 1, p2 - p1 - 1)), t.defaultTile)) {
+            CE_LOGW(Scene, "자동 타일: 기본 타일을 읽지 못한 줄을 건너뜀: %s", line.c_str());
+            continue;
+        }
+        const std::string rules = line.substr(p2 + 1);
+        size_t r = 0;
+        while (r < rules.size()) {
+            while (r < rules.size() && (rules[r] == ' ' || rules[r] == '	')) ++r;
+            size_t e = rules.find_first_of(" 	", r);
+            if (e == std::string::npos) e = rules.size();
+            const std::string tok = rules.substr(r, e - r);
+            r = e;
+            const size_t gt = tok.find('>');
+            if (gt == std::string::npos) continue;
+            AutoTileRule rule;
+            if (!ParseInt(tok.substr(gt + 1), rule.tile)) continue;
+            if (!AutoTileRule::Parse(tok.substr(0, gt), rule)) continue;
+            t.rules.push_back(rule);
+        }
+        m_terrains.push_back(std::move(t));
+    }
+    for (size_t i = 0; i < m_terrains.size(); ++i) {
+        const int ti = static_cast<int>(i);
+        m_tileTerrain.try_emplace(m_terrains[i].defaultTile, ti);
+        for (const AutoTileRule& r : m_terrains[i].rules) m_tileTerrain.try_emplace(r.tile, ti);
+    }
+    m_parsedAuto = autoTiles;
+    m_autoParsedOnce = true;
+}
+
+const std::vector<AutoTileTerrain>& Tilemap::Terrains() const
+{
+    EnsureTerrains();
+    return m_terrains;
+}
+
+void Tilemap::SetTerrains(const std::vector<AutoTileTerrain>& terrains)
+{
+    std::string s;
+    std::vector<std::string> used;
+    for (const AutoTileTerrain& t : terrains) {
+        std::string name;
+        for (char c : t.name)
+            if (c != '|' && c != '\n' && c != '\r') name += c;
+        name = Trim(name);
+        if (name.empty()) name = "지형";
+        // 같은 이름이 있으면 번호를 붙여 이름으로 찾을 때 헷갈리지 않게
+        const std::string base = name;
+        for (int k = 2; std::find(used.begin(), used.end(), name) != used.end(); ++k) name = base + " " + std::to_string(k);
+        used.push_back(name);
+        s += name + "|" + std::to_string(std::max(t.defaultTile, 0)) + "|";
+        bool first = true;
+        for (const AutoTileRule& r : t.rules) {
+            if (!first) s += ' ';
+            first = false;
+            s += r.Pattern() + ">" + std::to_string(std::max(r.tile, 0));
+        }
+        s += '\n';
+    }
+    autoTiles = std::move(s);
+    EnsureTerrains();
+}
+
+int Tilemap::FindTerrain(const std::string& name) const
+{
+    EnsureTerrains();
+    const std::string key = Trim(name);
+    for (size_t i = 0; i < m_terrains.size(); ++i)
+        if (m_terrains[i].name == key) return static_cast<int>(i);
+    return -1;
+}
+
+int Tilemap::SharedTerrainTile(const std::vector<AutoTileTerrain>& terrains)
+{
+    std::unordered_map<int, size_t> owner;
+    for (size_t i = 0; i < terrains.size(); ++i) {
+        const auto claim = [&](int tile) {
+            auto [it, added] = owner.try_emplace(tile, i);
+            return added || it->second == i;
+        };
+        if (!claim(terrains[i].defaultTile)) return terrains[i].defaultTile;
+        for (const AutoTileRule& r : terrains[i].rules)
+            if (!claim(r.tile)) return r.tile;
+    }
+    return -1;
+}
+
+int Tilemap::TerrainOfTile(int tile) const
+{
+    EnsureTerrains();
+    return TileTerrainCached(tile);
+}
+
+int Tilemap::TileTerrainCached(int tile) const
+{
+    auto it = m_tileTerrain.find(tile);
+    return it != m_tileTerrain.end() ? it->second : -1;
+}
+
+int Tilemap::AddPresetTerrain(const std::string& name, AutoTilePreset preset, int firstTile)
+{
+    EnsureTerrains();
+    std::vector<AutoTileTerrain> all = m_terrains;
+    AutoTileTerrain t;
+    t.name = name;
+    const int f = std::max(firstTile, 0);
+    switch (preset) {
+    case AutoTilePreset::Blob4:
+        t.defaultTile = f + 15;
+        for (int m = 0; m < 16; ++m)
+            t.rules.push_back(MakeRule({ { kBitN, (m & 1) != 0 }, { kBitE, (m & 2) != 0 }, { kBitS, (m & 4) != 0 }, { kBitW, (m & 8) != 0 } }, f + m));
+        break;
+    case AutoTilePreset::Row:
+        t.defaultTile = f + 2;
+        t.rules = { MakeRule({ { kBitW, false }, { kBitE, false } }, f), MakeRule({ { kBitW, false }, { kBitE, true } }, f + 1),
+                    MakeRule({ { kBitW, true }, { kBitE, true } }, f + 2), MakeRule({ { kBitW, true }, { kBitE, false } }, f + 3) };
+        break;
+    case AutoTilePreset::Column:
+        t.defaultTile = f + 2;
+        t.rules = { MakeRule({ { kBitN, false }, { kBitS, false } }, f), MakeRule({ { kBitN, false }, { kBitS, true } }, f + 1),
+                    MakeRule({ { kBitN, true }, { kBitS, true } }, f + 2), MakeRule({ { kBitN, true }, { kBitS, false } }, f + 3) };
+        break;
+    }
+    all.push_back(std::move(t));
+    if (SharedTerrainTile(all) >= 0) {
+        CE_LOGW(Scene, "자동 타일: 지형 '%s' 의 타일이 다른 지형과 겹쳐 추가하지 않음 (첫 타일 %d)", name.c_str(), f);
+        return -1;
+    }
+    SetTerrains(all);
+    return static_cast<int>(m_terrains.size()) - 1;
+}
+
+uint8_t Tilemap::TerrainNeighbours(int x, int y, int terrain) const
+{
+    EnsureParsed();
+    EnsureTerrains();
+    return NeighboursCached(x, y, terrain);
+}
+
+uint8_t Tilemap::NeighboursCached(int x, int y, int terrain) const
+{
+    uint8_t bits = 0;
+    for (int i = 0; i < 8; ++i) {
+        // 좌표 끝(INT32 경계)에서 넘치지 않게 64비트로 더한 뒤 범위 밖은 빈 칸으로 본다
+        const int64_t nx = static_cast<int64_t>(x) + kNbX[i], ny = static_cast<int64_t>(y) + kNbY[i];
+        if (nx < INT32_MIN || nx > INT32_MAX || ny < INT32_MIN || ny > INT32_MAX) continue;
+        auto it = m_cells.find(Key(static_cast<int>(nx), static_cast<int>(ny)));
+        if (it != m_cells.end() && TileTerrainCached(it->second) == terrain) bits |= static_cast<uint8_t>(1u << i);
+    }
+    return bits;
+}
+
+bool Tilemap::PutCell(int x, int y, int tile)
+{
+    const uint64_t k = Key(x, y);
+    auto it = m_cells.find(k);
+    if (tile < 0) {
+        if (it == m_cells.end()) return false;
+        m_cells.erase(it);
+        return true;
+    }
+    if (it != m_cells.end() && it->second == tile) return false;
+    m_cells[k] = tile;
+    return true;
+}
+
+int Tilemap::RefreshCells(int x0, int y0, int x1, int y1)
+{
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    if (m_terrains.empty()) return 0;
+    // 지형 안에서 타일만 바뀌므로 소속은 그대로 → 칸 순서와 무관하게 결과가 같다. 먼저 모으고 나중에 쓴다
+    std::vector<std::pair<uint64_t, int>> updates;
+    const auto visit = [&](uint64_t key, int tile) {
+        const int terr = TileTerrainCached(tile);
+        if (terr < 0) return;
+        const int nt = m_terrains[static_cast<size_t>(terr)].Resolve(NeighboursCached(KeyX(key), KeyY(key), terr));
+        // 결과 타일이 다른 지형 것이면 (SetTerrains 로 겹치게 만든 경우) 소속이 바뀌므로 건너뛴다
+        if (nt != tile && TileTerrainCached(nt) == terr) updates.emplace_back(key, nt);
+    };
+    // 범위가 칸 수보다 넓으면 칸 목록을 돈다 (전체 범위 = 2^32 x 2^32 라 곱을 그대로 하면 넘친다 → 변마다 먼저 비교)
+    const uint64_t w = static_cast<uint64_t>(static_cast<int64_t>(x1) - x0 + 1), h = static_cast<uint64_t>(static_cast<int64_t>(y1) - y0 + 1);
+    const uint64_t n = m_cells.size();
+    if (n == 0 || w > n || h > n || w * h > n) {
+        for (const auto& [key, t] : m_cells) {
+            const int x = KeyX(key), y = KeyY(key);
+            if (x >= x0 && x <= x1 && y >= y0 && y <= y1) visit(key, t);
+        }
+    } else {
+        for (int64_t y = y0; y <= y1; ++y)
+            for (int64_t x = x0; x <= x1; ++x) {
+                const uint64_t key = Key(static_cast<int>(x), static_cast<int>(y));
+                auto it = m_cells.find(key);
+                if (it != m_cells.end()) visit(key, it->second);
+            }
+    }
+    for (const auto& [key, t] : updates) m_cells[key] = t;
+    return static_cast<int>(updates.size());
+}
+
+int Tilemap::FillRectTerrain(int x0, int y0, int x1, int y1, int terrain)
+{
+    EnsureParsed();
+    EnsureTerrains();
+    if (terrain >= static_cast<int>(m_terrains.size())) return 0;
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    // 둘레 한 칸까지 다루므로 좌표 끝에서 넘치지 않게 막는다
+    if (x0 <= INT32_MIN + 1 || y0 <= INT32_MIN + 1 || x1 >= INT32_MAX - 1 || y1 >= INT32_MAX - 1) return 0;
+    const int64_t w = static_cast<int64_t>(x1) - x0 + 1, h = static_cast<int64_t>(y1) - y0 + 1;
+    if (w > kMaxTerrainCells || h > kMaxTerrainCells || w * h > kMaxTerrainCells) {
+        CE_LOGW(Scene, "지형 채우기 범위가 너무 큼 (%lld x %lld칸)", static_cast<long long>(w), static_cast<long long>(h));
+        return 0;
+    }
+    // 바뀐 칸 수를 정확히 세려고 둘레 한 칸까지 옛 값을 기억한다
+    const int rx0 = x0 - 1, ry0 = y0 - 1, rx1 = x1 + 1, ry1 = y1 + 1;
+    const int64_t rw = static_cast<int64_t>(rx1) - rx0 + 1, rh = static_cast<int64_t>(ry1) - ry0 + 1;
+    const auto readCell = [&](int64_t x, int64_t y) {
+        auto it = m_cells.find(Key(static_cast<int>(x), static_cast<int>(y)));
+        return it != m_cells.end() ? it->second : -1;
+    };
+    std::vector<int> before(static_cast<size_t>(rw * rh), -1);
+    for (int64_t y = ry0; y <= ry1; ++y)
+        for (int64_t x = rx0; x <= rx1; ++x) before[static_cast<size_t>((y - ry0) * rw + (x - rx0))] = readCell(x, y);
+    const int tile = terrain < 0 ? -1 : m_terrains[static_cast<size_t>(terrain)].defaultTile;
+    for (int64_t y = y0; y <= y1; ++y)
+        for (int64_t x = x0; x <= x1; ++x) PutCell(static_cast<int>(x), static_cast<int>(y), tile);
+    RefreshCells(rx0, ry0, rx1, ry1);
+    int changed = 0;
+    for (int64_t y = ry0; y <= ry1; ++y)
+        for (int64_t x = rx0; x <= rx1; ++x)
+            if (readCell(x, y) != before[static_cast<size_t>((y - ry0) * rw + (x - rx0))]) ++changed;
+    if (changed) WriteBack();
+    return changed;
+}
+
+int Tilemap::PaintTerrain(int x, int y, int terrain) { return FillRectTerrain(x, y, x, y, terrain); }
+
+int Tilemap::PaintCells(const std::vector<CellPaint>& cells)
+{
+    EnsureParsed();
+    EnsureTerrains();
+    const bool hasTerrain = !m_terrains.empty();
+    const int  reach = hasTerrain ? 1 : 0; // 지형이 있으면 이웃 한 칸까지 바뀔 수 있다
+    std::unordered_map<uint64_t, int> before; // 바뀔 수 있는 칸의 옛 값 (바뀐 칸 수를 정확히 세려고)
+    const auto lo = [](int v) { return v == INT32_MIN ? v : v - 1; };
+    const auto hi = [](int v) { return v == INT32_MAX ? v : v + 1; };
+    for (const CellPaint& c : cells) {
+        if (c.terrain && c.value >= static_cast<int>(m_terrains.size())) continue;
+        const int x0 = reach ? lo(c.x) : c.x, x1 = reach ? hi(c.x) : c.x, y0 = reach ? lo(c.y) : c.y, y1 = reach ? hi(c.y) : c.y;
+        for (int64_t y = y0; y <= y1; ++y)
+            for (int64_t x = x0; x <= x1; ++x) {
+                const uint64_t k = Key(static_cast<int>(x), static_cast<int>(y));
+                if (before.count(k)) continue;
+                auto it = m_cells.find(k);
+                before.emplace(k, it != m_cells.end() ? it->second : -1);
+            }
+        const int tile = c.value < 0 ? -1 : c.terrain ? m_terrains[static_cast<size_t>(c.value)].defaultTile : c.value;
+        PutCell(c.x, c.y, tile);
+    }
+    if (hasTerrain)
+        for (const CellPaint& c : cells) RefreshCells(lo(c.x), lo(c.y), hi(c.x), hi(c.y));
+    int changed = 0;
+    for (const auto& [k, old] : before) {
+        auto it = m_cells.find(k);
+        if ((it != m_cells.end() ? it->second : -1) != old) ++changed;
+    }
+    if (changed) WriteBack();
+    return changed;
+}
+
+int Tilemap::RefreshTerrain(int x0, int y0, int x1, int y1)
+{
+    EnsureParsed();
+    EnsureTerrains();
+    const int changed = RefreshCells(x0, y0, x1, y1);
+    if (changed) WriteBack();
+    return changed;
+}
+
+int Tilemap::RefreshAllTerrain() { return RefreshTerrain(INT32_MIN, INT32_MIN, INT32_MAX, INT32_MAX); }
+
+// ─── TilemapCollider2D──────────────────────────────────────────────────────
 
 namespace {
 PhysicsWorld2D* PhysicsFor(const Component& c)

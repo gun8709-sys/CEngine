@@ -65,6 +65,23 @@ GameObject* FindObject(EditorContext& ctx, const json& args, const char* key = "
     Fail("오브젝트를 찾지 못했습니다: " + s);
 }
 
+// 자동 타일 지형 지정 (이름 또는 번호) → 번호. 없으면 실패
+int TerrainParam(const Tilemap& tm, const json& v)
+{
+    const int n = static_cast<int>(tm.Terrains().size());
+    if (v.is_number_integer()) {
+        const int i = v.get<int>();
+        if (i < 0 || i >= n) Fail("자동 타일 지형 번호가 범위 밖입니다 (지형 " + std::to_string(n) + "개)");
+        return i;
+    }
+    if (v.is_string()) {
+        const int i = tm.FindTerrain(v.get<std::string>());
+        if (i < 0) Fail("자동 타일 지형을 찾지 못했습니다: " + v.get<std::string>());
+        return i;
+    }
+    Fail("terrain 은 지형 이름(문자열) 또는 번호(정수)");
+}
+
 // 실행 취소 상태 (full = 기록 목록까지)
 json HistoryJson(EditorContext& ctx, bool full)
 {
@@ -405,36 +422,139 @@ const std::vector<Tool>& Tools()
               return ObjectFull(*o);
           } },
         // ── 타일맵 ──
-        { "tilemap_set_tiles", "타일맵 칸 칠하기. cells=[[x,y,타일번호],...] (번호 -1 = 지우기), rect={x0,y0,x1,y1,tile} 사각형 채우기, clear=true 면 먼저 모두 지움",
-          R"({"id":{"type":"string"},"cells":{"type":"array"},"rect":{"type":"object"},"clear":{"type":"boolean"}})",
+        { "tilemap_set_tiles", "타일맵 칸 칠하기. cells=[[x,y,타일번호],...] (번호 -1 = 지우기), rect={x0,y0,x1,y1,tile} 사각형 채우기, clear=true 면 먼저 모두 지움. terrain(자동 타일 지형 이름·번호)을 주면 cells=[[x,y],...]·rect 를 그 지형으로 칠한다 (항목 세 번째 값·rect.tile 이 음수면 지우기). 지형이 있는 타일맵은 일반 타일을 놓아도 이웃 지형 칸을 규칙대로 다시 맞춘다 (changed 는 이웃 포함)",
+          R"({"id":{"type":"string"},"cells":{"type":"array"},"rect":{"type":"object"},"clear":{"type":"boolean"},"terrain":{}})",
           [](ToolCtx& t, const json& a) {
               GameObject* o = FindObject(t.ctx, a);
               auto* tm = o->GetComponent<Tilemap>();
               if (!tm) Fail("타일맵 컴포넌트가 없습니다");
+              const bool useTerrain = a.contains("terrain") && !a["terrain"].is_null();
+              const int terrain = useTerrain ? TerrainParam(*tm, a["terrain"]) : -1;
+              // 좌표 범위를 먼저 막아 차이 계산·채우기 루프의 정수 넘침을 없앤다
+              constexpr int kMaxCoord = 1000000;
+              const auto coord = [](const json& v, const char* what) {
+                  if (!v.is_number_integer()) Fail(std::string(what) + " 는 정수여야 합니다");
+                  const long long c = v.get<long long>();
+                  if (c < -kMaxCoord || c > kMaxCoord) Fail(std::string(what) + " 는 ±1000000 이내여야 합니다");
+                  return static_cast<int>(c);
+              };
+              // 칠하기 전에 항목을 모두 검사한다 (중간에 실패해 일부만 칠해지지 않게)
+              std::vector<Tilemap::CellPaint> cells;
+              if (a.contains("cells")) {
+                  if (!a["cells"].is_array()) Fail("cells 는 배열");
+                  for (const json& c : a["cells"]) {
+                      if (!c.is_array() || c.size() < (useTerrain ? 2u : 3u))
+                          Fail(useTerrain ? "terrain 과 쓰는 cells 항목은 [x,y] 또는 [x,y,-1]" : "cells 항목은 [x,y,타일번호]");
+                      const int x = coord(c[0], "x"), y = coord(c[1], "y");
+                      int v = useTerrain ? terrain : 0;
+                      if (c.size() > 2) {
+                          if (!c[2].is_number_integer()) Fail("타일번호는 정수");
+                          const long long n = c[2].get<long long>();
+                          if (n < 0) v = -1;
+                          else if (!useTerrain) v = static_cast<int>(std::min<long long>(n, INT32_MAX));
+                      }
+                      cells.push_back({ x, y, v, useTerrain && v >= 0 });
+                  }
+              }
+              int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0, rtile = 0;
+              const bool hasRect = a.contains("rect") && a["rect"].is_object();
+              if (hasRect) {
+                  const json& r = a["rect"];
+                  rx0 = coord(r.value("x0", json(0)), "rect.x0");
+                  ry0 = coord(r.value("y0", json(0)), "rect.y0");
+                  rx1 = coord(r.value("x1", json(0)), "rect.x1");
+                  ry1 = coord(r.value("y1", json(0)), "rect.y1");
+                  rtile = r.value("tile", 0);
+                  const long long w = std::llabs(static_cast<long long>(rx1) - rx0) + 1, h = std::llabs(static_cast<long long>(ry1) - ry0) + 1;
+                  if (w * h > 1000000) Fail("사각형이 너무 큽니다 (최대 100만 칸)");
+              }
               t.ctx.BeginChange("타일 칠하기 (MCP): " + o->name);
               int changed = 0;
               if (a.value("clear", false)) {
                   changed += tm->TileCount();
                   tm->ClearAll();
               }
-              if (a.contains("cells") && a["cells"].is_array())
-                  for (const json& c : a["cells"]) {
-                      if (!c.is_array() || c.size() < 3) Fail("cells 항목은 [x,y,타일번호]");
-                      changed += tm->SetTile(c[0].get<int>(), c[1].get<int>(), c[2].get<int>()) ? 1 : 0;
+              if (!cells.empty()) {
+                  if (tm->Terrains().empty()) // 지형이 없으면 이웃을 볼 필요 없이 그대로
+                      for (const auto& c : cells) changed += tm->SetTile(c.x, c.y, c.value) ? 1 : 0;
+                  else changed += tm->PaintCells(cells);
+              }
+              if (hasRect) {
+                  const bool hasTerrains = !tm->Terrains().empty();
+                  if (useTerrain || (hasTerrains && rtile < 0)) changed += tm->FillRectTerrain(rx0, ry0, rx1, ry1, rtile < 0 ? -1 : terrain);
+                  else {
+                      const int filled = tm->FillRect(rx0, ry0, rx1, ry1, rtile);
+                      changed += filled;
+                      if (filled && hasTerrains)
+                          changed += tm->RefreshTerrain(std::min(rx0, rx1) - 1, std::min(ry0, ry1) - 1, std::max(rx0, rx1) + 1, std::max(ry0, ry1) + 1);
                   }
-              if (a.contains("rect") && a["rect"].is_object()) {
-                  const json& r = a["rect"];
-                  const int x0 = r.value("x0", 0), y0 = r.value("y0", 0), x1 = r.value("x1", 0), y1 = r.value("y1", 0);
-                  // 좌표 범위를 먼저 막아 차이 계산·FillRect 루프의 정수 넘침을 없앤다
-                  constexpr int kMaxCoord = 1000000;
-                  for (int v : { x0, y0, x1, y1 })
-                      if (v < -kMaxCoord || v > kMaxCoord) Fail("rect 좌표는 ±1000000 이내여야 합니다");
-                  const long long w = std::llabs(static_cast<long long>(x1) - x0) + 1, h = std::llabs(static_cast<long long>(y1) - y0) + 1;
-                  if (w * h > 1000000) Fail("사각형이 너무 큽니다 (최대 100만 칸)");
-                  changed += tm->FillRect(x0, y0, x1, y1, r.value("tile", 0));
               }
               t.ctx.MarkDirty();
               return json{ { "changed", changed }, { "count", tm->TileCount() } };
+          } },
+        { "tilemap_autotile",
+          "타일맵 자동 타일(규칙 타일) 지형. action=get(목록) | add_preset(preset=blob4|row|column, first=첫 타일 번호, name — 다른 지형과 타일이 겹치면 실패) | set(rules=문자열: 지형마다 한 줄 \"이름|기본타일|조건8>타일 ...\", 조건 순서 왼위·위·오른위·왼·오른·왼아래·아래·오른아래, 1=같은 지형 0=아님 .=상관없음. 빈 문자열이면 모두 지움) | remove(terrain) | refresh(칠해 둔 지형 칸 다시 맞춤). set 은 칠해 둔 칸도 다시 맞춘다 (add_preset 은 칸을 건드리지 않음)",
+          R"({"id":{"type":"string"},"action":{"type":"string"},"preset":{"type":"string"},"first":{"type":"integer"},"name":{"type":"string"},"rules":{"type":"string"},"terrain":{}})",
+          [](ToolCtx& t, const json& a) {
+              GameObject* o = FindObject(t.ctx, a);
+              auto* tm = o->GetComponent<Tilemap>();
+              if (!tm) Fail("타일맵 컴포넌트가 없습니다");
+              const std::string action = a.value("action", "get");
+              int refreshed = 0;
+              json added;
+              if (action == "add_preset") {
+                  const std::string p = a.value("preset", "blob4");
+                  AutoTilePreset preset = AutoTilePreset::Blob4;
+                  if (p == "row") preset = AutoTilePreset::Row;
+                  else if (p == "column") preset = AutoTilePreset::Column;
+                  else if (p != "blob4") Fail("preset 은 blob4|row|column");
+                  const int first = a.value("first", 0);
+                  if (first < 0 || first > 1000000) Fail("first 는 0 ~ 1000000");
+                  std::string name = a.value("name", "");
+                  for (int k = static_cast<int>(tm->Terrains().size()) + 1; name.empty() || tm->FindTerrain(name) >= 0; ++k) {
+                      if (!a.value("name", "").empty()) Fail("같은 이름의 지형이 이미 있습니다: " + name);
+                      name = "지형 " + std::to_string(k);
+                  }
+                  Tilemap scratch; // 겹치면 실행 취소 기록 없이 실패하도록 먼저 시험
+                  scratch.autoTiles = tm->autoTiles;
+                  if (scratch.AddPresetTerrain(name, preset, first) < 0) Fail("다른 지형과 타일 번호가 겹칩니다 (first 를 바꾸세요)");
+                  t.ctx.BeginChange("자동 타일 지형 추가 (MCP)");
+                  const int idx = tm->AddPresetTerrain(name, preset, first);
+                  added = tm->Terrains()[static_cast<size_t>(idx)].name;
+                  t.ctx.MarkDirty();
+              } else if (action == "set") {
+                  if (!a.contains("rules") || !a["rules"].is_string()) Fail("rules(문자열)가 필요합니다 — 모두 지우려면 빈 문자열");
+                  Tilemap scratch;
+                  scratch.autoTiles = a["rules"].get<std::string>();
+                  if (const int shared = Tilemap::SharedTerrainTile(scratch.Terrains()); shared >= 0)
+                      Fail("타일 " + std::to_string(shared) + " 이(가) 두 지형 이상에 있습니다");
+                  t.ctx.BeginChange("자동 타일 규칙 (MCP)");
+                  tm->autoTiles = scratch.autoTiles;
+                  refreshed = tm->RefreshAllTerrain();
+                  t.ctx.MarkDirty();
+              } else if (action == "remove") {
+                  const int idx = TerrainParam(*tm, a.value("terrain", json()));
+                  std::vector<AutoTileTerrain> all = tm->Terrains();
+                  all.erase(all.begin() + idx);
+                  t.ctx.BeginChange("자동 타일 지형 삭제 (MCP)");
+                  tm->SetTerrains(all);
+                  t.ctx.MarkDirty();
+              } else if (action == "refresh") {
+                  t.ctx.BeginChange("자동 타일 다시 맞추기 (MCP)");
+                  refreshed = tm->RefreshAllTerrain();
+                  t.ctx.MarkDirty();
+              } else if (action != "get") {
+                  Fail("action 은 get|add_preset|set|remove|refresh");
+              }
+              json list = json::array();
+              for (const AutoTileTerrain& tr : tm->Terrains()) {
+                  json rules = json::array();
+                  for (const AutoTileRule& r : tr.rules) rules.push_back({ { "pattern", r.Pattern() }, { "tile", r.tile } });
+                  list.push_back({ { "name", tr.name }, { "defaultTile", tr.defaultTile }, { "rules", rules } });
+              }
+              json out{ { "terrains", list }, { "refreshed", refreshed }, { "rules", tm->autoTiles } };
+              if (!added.is_null()) out["added"] = added;
+              return out;
           } },
         { "tilemap_get", "타일맵 칸 목록 [[x,y,타일번호],...] 과 타일셋 격자·충돌 사각형 수", R"({"id":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
@@ -551,7 +671,8 @@ const std::vector<Tool>& Tools()
               w.Events().Emit(a.value("name", ""), w.FindByName(a.value("sender", "")), w.FindByName(a.value("other", "")), a.value("value", 0.0f));
               return json{ { "ok", true } };
           } },
-        { "tile_tool", "에디터 타일 칠하기 도구 선택: tool=none|brush|erase|rect, tile=칠할 타일 번호", R"({"tool":{"type":"string"},"tile":{"type":"integer"}})",
+        { "tile_tool", "에디터 타일 칠하기 도구 선택: tool=none|brush|erase|rect, tile=칠할 타일 번호 (자동 타일 끔), terrain=자동 타일 지형 이름·번호 (-1 끔, 선택한 타일맵 기준)",
+          R"({"tool":{"type":"string"},"tile":{"type":"integer"},"terrain":{}})",
           [](ToolCtx& t, const json& a) {
               const std::string tool = a.value("tool", "");
               if (tool == "none") t.ctx.tileTool = TileTool::None;
@@ -559,8 +680,23 @@ const std::vector<Tool>& Tools()
               else if (tool == "erase") t.ctx.tileTool = TileTool::Erase;
               else if (tool == "rect") t.ctx.tileTool = TileTool::Rect;
               else if (!tool.empty()) Fail("tool 은 none|brush|erase|rect");
-              if (a.contains("tile")) t.ctx.tileBrush = std::max(0, a["tile"].get<int>());
-              return json{ { "tool", tool }, { "tile", t.ctx.tileBrush } };
+              if (a.contains("tile")) {
+                  t.ctx.tileBrush = std::max(0, a["tile"].get<int>());
+                  t.ctx.SetTileTerrain(nullptr, -1);
+              }
+              if (a.contains("terrain") && !a["terrain"].is_null()) {
+                  const json& v = a["terrain"];
+                  if (v.is_number_integer() && v.get<int>() < 0) t.ctx.SetTileTerrain(nullptr, -1);
+                  else {
+                      GameObject* sel = t.ctx.Selected();
+                      const Tilemap* tm = sel ? sel->GetComponent<Tilemap>() : nullptr;
+                      if (!tm) Fail("자동 타일 지형을 고르려면 타일맵을 먼저 선택하세요");
+                      t.ctx.SetTileTerrain(tm, TerrainParam(*tm, v));
+                  }
+              }
+              if (GameObject* s = t.ctx.Selected()) // 선택한 타일맵 기준으로 지형 번호를 맞춰 보고 (다른 타일맵·지워진 지형이면 -1)
+                  if (const Tilemap* stm = s->GetComponent<Tilemap>()) t.ctx.TileTerrainFor(*stm);
+              return json{ { "tool", tool }, { "tile", t.ctx.tileBrush }, { "terrain", t.ctx.tileTerrain }, { "terrainName", t.ctx.tileTerrainName } };
           } },
         // ── 씬 파일·실행 취소 ──
         { "scene_save", "씬 저장 (path 가 있으면 다른 이름으로)", R"({"path":{"type":"string"}})",

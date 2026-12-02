@@ -12,6 +12,8 @@
 
 #include "ce/World.h"
 
+namespace ce { class Tilemap; }
+
 namespace ce::editor {
 
 // 플레이 방식 (UE 플레이 버튼 옆 드롭다운 대응)
@@ -173,6 +175,13 @@ public:
     bool    showGizmoIcons = true;
     TileTool tileTool = TileTool::None; // None 이 아니고 타일맵이 선택돼 있으면 Viewport 왼쪽 클릭이 칠하기
     int      tileBrush = 0;               // 칠할 타일 번호
+    // 자동 타일 지형으로 칠하기: 지형은 타일맵 오브젝트 + 이름으로 기억한다 (번호는 지형 삭제·순서 변경·실행 취소로 바뀔 수 있다).
+    // tileTerrain 은 TileTerrainFor 가 맞춰 두는 번호 캐시 (0 이상이면 그 지형으로 칠한다)
+    int         tileTerrain = -1;
+    uint64_t    tileTerrainOwner = 0;
+    std::string tileTerrainName;
+    void SetTileTerrain(const Tilemap* tm, int index); // tm 이 없거나 index < 0 이면 끔
+    int  TileTerrainFor(const Tilemap& tm);            // 이 타일맵에서 칠할 지형 번호 (-1 = 일반 칠하기)
     // 지난 프레임 Viewport 이미지 위치(ImGui 화면 좌표)와 카메라 — MCP 가 월드 점을 화면 점으로 바꿀 때 (시연 녹화·자동 시험)
     float    viewportRect[4] = { 0, 0, 0, 0 };
     Camera   viewportCamera;

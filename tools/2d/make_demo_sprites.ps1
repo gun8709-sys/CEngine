@@ -9,6 +9,7 @@ param([string]$OutDir = "$PSScriptRoot/../../Samples/BotShowcase/Content/source/
 #   Tiles.png  : 타일셋 16x16 칸 8x2 (땅·돌·벽돌·발판·얼음·장식)
 #   Items.png  : 아이템 아틀라스 64x32 (크기 제각각 8개 — 자동 자르기)
 #   Panel.png  : 9-슬라이스 패널 24x24 (테두리 6px)
+#   Terrain.png: 자동 타일 지형 16x16 칸 4x5 (4방향 16칸 풀땅 + 가로 돌 선반 4칸)
 Add-Type -AssemblyName System.Drawing
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
@@ -211,4 +212,33 @@ Rect $pn 5 5 14 1 $wdD; Rect $pn 5 18 14 1 $wdD; Rect $pn 5 5 1 14 $wdD; Rect $p
 foreach ($pt in @(@(2, 2), @(20, 2), @(2, 20), @(20, 20))) { Rect $pn $pt[0] $pt[1] 2 2 $nail; Rect $pn ($pt[0] + 1) ($pt[1] + 1) 1 1 (C "#8E96A3") }
 $pn.Save("$OutDir/Panel.png", [System.Drawing.Imaging.ImageFormat]::Png)
 
-"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png, Tiles.png, Items.png, Panel.png)"
+# ── 자동 타일 지형 (64x80, 16x16 칸 4x5) ──
+#  0~15  : 4방향 16칸 풀땅 — 번호 = 이웃 마스크 (위 1 · 오른 2 · 아래 4 · 왼 8, 비트가 있으면 그쪽에 같은 땅)
+#  16~19 : 가로 돌 선반 — 홀로 · 왼끝 · 가운데 · 오른끝
+$tr = New-Sheet 64 80
+function TT([int]$i, [int]$x, [int]$y, [int]$w, [int]$h, $col) { Rect $tr ((($i % 4) * 16) + $x) (([math]::Floor($i / 4) * 16) + $y) $w $h $col }
+function TP([int]$i, [int]$x, [int]$y, $col) { $tr.SetPixel((($i % 4) * 16) + $x, ([math]::Floor($i / 4) * 16) + $y, $col) }
+$edge = C "#4A2E1E"; $clear = [System.Drawing.Color]::FromArgb(0, 0, 0, 0)
+$rnd2 = New-Object System.Random 7
+for ($m = 0; $m -lt 16; $m++) {
+    $n = ($m -band 1) -ne 0; $e = ($m -band 2) -ne 0; $s = ($m -band 4) -ne 0; $w = ($m -band 8) -ne 0
+    TT $m 0 0 16 16 $dirt
+    for ($k = 0; $k -lt 9; $k++) { TT $m $rnd2.Next(2, 13) $rnd2.Next(5, 13) 2 1 $dirtD }
+    if (-not $n) { TT $m 0 0 16 4 $grass; TT $m 0 0 16 1 $grassL; foreach ($x in @(1, 5, 9, 13)) { TT $m $x 4 1 1 $grass }; foreach ($x in @(3, 11)) { TT $m $x 5 1 1 $grassD } }
+    if (-not $w) { TT $m 0 0 1 16 $edge; if (-not $n) { TT $m 0 0 1 5 $grassD } }
+    if (-not $e) { TT $m 15 0 1 16 $edge; if (-not $n) { TT $m 15 0 1 5 $grassD } }
+    if (-not $s) { TT $m 0 14 16 2 $dirtD; TT $m 0 15 16 1 $edge }
+    # 바깥 모서리는 둥글게
+    if (-not $n -and -not $w) { TP $m 0 0 $clear }
+    if (-not $n -and -not $e) { TP $m 15 0 $clear }
+    if (-not $s -and -not $w) { TP $m 0 15 $clear }
+    if (-not $s -and -not $e) { TP $m 15 15 $clear }
+}
+# 돌 선반 (위 7px)
+foreach ($i in 16..19) { TT $i 0 0 16 7 $stone; TT $i 0 0 16 1 $stoneL; TT $i 0 6 16 1 $stoneD; TT $i 4 3 2 1 $stoneD; TT $i 11 2 2 1 $stoneD }
+foreach ($i in @(16, 17)) { TT $i 0 0 1 7 $stoneD; TP $i 0 0 $clear; TP $i 0 6 $clear; TT $i 1 1 1 5 $stoneL }
+foreach ($i in @(16, 19)) { TT $i 15 0 1 7 $stoneD; TP $i 15 0 $clear; TP $i 15 6 $clear }
+$tr.Save("$OutDir/Terrain.png", [System.Drawing.Imaging.ImageFormat]::Png)
+
+
+"완료: $OutDir (Hero.png, Ground.png, Coin.png, Cloud.png, Crate.png, Ball.png, Tiles.png, Items.png, Panel.png, Terrain.png)"
