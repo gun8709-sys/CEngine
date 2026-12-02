@@ -4,12 +4,14 @@
 //   ce_game.exe --pip     : 테두리 없는 투명 오버레이 창에 녹색 큐브만 (PIP 모드)
 //   ce_game.exe --tray    : 트레이 아이콘으로 상주, Ctrl+좌+우 클릭 드래그 후 떼면 그 지점에 PIP
 //   PIP 옵션: --lock-size (크기 잠금), --pip-buttons min,close|min|close|none (창 버튼), --pip-buttons-left (버튼 왼쪽 위)
+//   개발 빌드(Debug·Development)만: 게임 MCP 127.0.0.1:8766 (--mcp-port N, --no-mcp) — docs/DEV_TOOLS.md
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <string>
 
 #include "GameApp.h"
+#include "GameDevServer.h"
 #ifdef _WIN32
 #include "PipApp.h"
 #include "TrayApp.h"
@@ -114,6 +116,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 #ifdef _WIN32
     StartQuitWatch();
 #endif
+    // 개발 빌드만: 게임 MCP 서버 (입력 재현·상태·캡처, docs/DEV_TOOLS.md). Shipping 빌드에서는 빈 함수
+    DevServer::Start(argc, argv, *app, appName);
     return SDL_APP_CONTINUE;
 }
 
@@ -130,11 +134,17 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 
 SDL_AppResult SDL_AppIterate(void* appstate)
 {
+    DevServer::Poll(); // Tick 전에: MCP 로 넣은 입력을 이번 프레임에 바로 읽는다
+    if (DevServer::QuitRequested()) {
+        CE_LOGI(Game, "MCP game_quit 요청으로 정상 종료합니다");
+        return SDL_APP_SUCCESS;
+    }
     return static_cast<IApp*>(appstate)->Tick();
 }
 
 void SDL_AppQuit(void* appstate, SDL_AppResult)
 {
+    DevServer::Stop();
 #ifdef _WIN32
     StopQuitWatch();
 #endif

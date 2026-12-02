@@ -11,7 +11,7 @@ namespace ce::editor::DevInput {
 
 using nlohmann::json;
 
-// --- 게임 (PIE) ---
+// --- 게임 (PIE) — 구현은 ce_devtools dev::InputTools (개발 빌드 게임 exe 도 같은 도구) ---
 json Key(const json& a);   // {key, action: tap|down|up, holdMs, atMs}
 json Mouse(const json& a); // {action: move|down|up|click|wheel|pointer|pointer_off, button, dx, dy, x, y, wheel, holdMs, atMs}
 json Touch(const json& a); // {id, action: down|move|up|tap|swipe, x, y, toX, toY, durationMs, atMs}  (x·y 는 0..1)

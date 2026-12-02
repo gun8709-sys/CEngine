@@ -10,6 +10,7 @@
 #include "ce/Project.h"
 #include "ce/Steam.h"
 #include "ce/Profiler.h"
+#include "ce/dev/Capture.h"
 #include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/MediaComponents.h"
@@ -382,9 +383,27 @@ void EditorApp::DrawMainMenu()
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("프로젝트 패키징", !m_packager.IsRunning())) {
-            if (ImGui::MenuItem("Windows")) StartPackage("windows");
-            if (ImGui::MenuItem("Android (APK)")) StartPackage("android");
-            if (ImGui::MenuItem("iOS (Xcode 프로젝트 준비)")) StartPackage("ios");
+            // 단계 (UE Build Configuration): 고른 값은 프로젝트 설정 packageLevel 에 저장된다
+            ProjectSettings& ps = Project::Settings();
+            ImGui::TextDisabled("패키징 단계");
+            static const struct { PackageLevel level; const char* label; const char* hint; } kLevels[] = {
+                { PackageLevel::Debug, "디버그 (Debug)", "최적화 없음 + 개발 도구 (게임 MCP·입력 재현)" },
+                { PackageLevel::Development, "개발 (Development)", "최적화 + 개발 도구 (게임 MCP·입력 재현)" },
+                { PackageLevel::Shipping, "출시 (Shipping)", "최종 출시용 — 개발 도구 제외" },
+            };
+            ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false); // 단계를 고르고 이어서 플랫폼을 누를 수 있게
+            for (const auto& l : kLevels) {
+                if (ImGui::MenuItem(l.label, nullptr, ps.packageLevel == l.level, true) && ps.packageLevel != l.level) {
+                    ps.packageLevel = l.level;
+                    Project::Save();
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", l.hint);
+            }
+            ImGui::PopItemFlag();
+            ImGui::Separator();
+            if (ImGui::MenuItem("Windows")) StartPackage("windows", ps.packageLevel);
+            if (ImGui::MenuItem("Android (APK)")) StartPackage("android", ps.packageLevel);
+            if (ImGui::MenuItem("iOS (Xcode 프로젝트 준비)")) StartPackage("ios", ps.packageLevel);
             ImGui::EndMenu();
         }
         ImGui::Separator();
@@ -964,54 +983,9 @@ namespace ce::editor {
 
 bool EditorApp::CaptureViewport(const std::string& pngPath)
 {
-    SDL_GPUTexture* tex = m_viewport.Texture();
     const uint32_t w = m_viewport.Width(), h = m_viewport.Height();
-    if (!tex || !w || !h) return false;
-    SDL_GPUDevice* dev = m_gpu.Device();
-    SDL_GPUTransferBufferCreateInfo ti{};
-    ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    ti.size = w * h * 4;
-    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(dev, &ti);
-    if (!tb) return false;
-    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
-    if (!cmd) { // 명령 버퍼를 못 얻으면 전송 버퍼를 돌려주고 실패
-        SDL_ReleaseGPUTransferBuffer(dev, tb);
-        return false;
-    }
-    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
-    if (!copy) {
-        SDL_CancelGPUCommandBuffer(cmd);
-        SDL_ReleaseGPUTransferBuffer(dev, tb);
-        return false;
-    }
-    SDL_GPUTextureRegion region{};
-    region.texture = tex;
-    region.w = w;
-    region.h = h;
-    region.d = 1;
-    SDL_GPUTextureTransferInfo dst{};
-    dst.transfer_buffer = tb;
-    dst.pixels_per_row = w;
-    dst.rows_per_layer = h;
-    SDL_DownloadFromGPUTexture(copy, &region, &dst);
-    SDL_EndGPUCopyPass(copy);
-    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-    bool ok = false;
-    if (fence) {
-        SDL_WaitForGPUFences(dev, true, &fence, 1);
-        SDL_ReleaseGPUFence(dev, fence);
-        if (void* pixels = SDL_MapGPUTransferBuffer(dev, tb, false)) {
-            // R8G8B8A8 바이트 순서 = SDL_PIXELFORMAT_ABGR8888 (리틀 엔디언)
-            if (SDL_Surface* s = SDL_CreateSurfaceFrom(static_cast<int>(w), static_cast<int>(h), SDL_PIXELFORMAT_ABGR8888, pixels, static_cast<int>(w * 4))) {
-                const std::string dir = pngPath.substr(0, pngPath.find_last_of("/\\"));
-                if (!dir.empty()) SDL_CreateDirectory(dir.c_str());
-                ok = SDL_SavePNG(s, pngPath.c_str());
-                SDL_DestroySurface(s);
-            }
-            SDL_UnmapGPUTransferBuffer(dev, tb);
-        }
-    }
-    SDL_ReleaseGPUTransferBuffer(dev, tb);
+    // 뷰포트 렌더 대상은 RGBA8 (ViewportRenderer)
+    const bool ok = dev::SaveTexturePng(m_gpu.Device(), m_viewport.Texture(), w, h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, pngPath);
     if (ok) CE_LOGI(Editor, "뷰포트 캡처: %s (%ux%u)", pngPath.c_str(), w, h);
     return ok;
 }
@@ -1136,16 +1110,16 @@ void EditorApp::DrawProjectSettings()
     ImGui::End();
 }
 
-bool EditorApp::StartPackage(const char* platform)
+bool EditorApp::StartPackage(const char* platform, PackageLevel level)
 {
     if (m_packager.IsRunning()) {
         CE_LOGW(Package, "이미 패키징 중입니다");
         return false;
     }
-    Crash::Breadcrumb("Editor", std::string("패키징 시작 ") + platform);
+    Crash::Breadcrumb("Editor", std::string("패키징 시작 ") + platform + " " + PackageLevelName(level));
     if (m_ctx.IsDirty() && !m_ctx.ScenePath().empty()) m_ctx.SaveScene(); // 저장 안 된 씬도 반영
     Project::Save();
-    if (!m_packager.Start(platform)) {
+    if (!m_packager.Start(platform, level)) {
         CE_LOGW(Package, "패키징을 시작하지 못했습니다 (%s)", platform);
         return false;
     }

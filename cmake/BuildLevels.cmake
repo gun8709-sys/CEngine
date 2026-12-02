@@ -1,0 +1,18 @@
+# 빌드 단계 (UE 의 Debug / Development / Shipping 대응, docs/DEV_TOOLS.md)
+#   Debug    : 최적화 없음 + 개발 도구          (패키징 '디버그')
+#   Release  : 최적화 + 개발 도구               (패키징 '개발' = Development)
+#   Shipping : 최적화, 개발 도구 제외 — 최종 출시용 (패키징 '출시' = Shipping)
+# 개발 도구 = 게임 내장 MCP 서버(입력 재현·상태 조회·화면 캡처, ce_devtools). Shipping 에서는 링크하지 않고 CE_SHIPPING=1 이 정의된다.
+# project() 뒤에 include 한다 (Release 플래그를 복사하므로)
+include_guard(GLOBAL)
+
+if(CMAKE_CONFIGURATION_TYPES) # 다중 구성 생성기 (Visual Studio)
+    set(CMAKE_CONFIGURATION_TYPES "Debug;Release;Shipping" CACHE STRING "빌드 구성" FORCE)
+endif()
+foreach(_ce_lang C CXX)
+    set(CMAKE_${_ce_lang}_FLAGS_SHIPPING "${CMAKE_${_ce_lang}_FLAGS_RELEASE}" CACHE STRING "Shipping 컴파일 플래그 (Release 와 같음)" FORCE)
+endforeach()
+foreach(_ce_kind EXE SHARED MODULE STATIC)
+    set(CMAKE_${_ce_kind}_LINKER_FLAGS_SHIPPING "${CMAKE_${_ce_kind}_LINKER_FLAGS_RELEASE}" CACHE STRING "Shipping 링크 플래그 (Release 와 같음)" FORCE)
+endforeach()
+add_compile_definitions($<$<CONFIG:Shipping>:CE_SHIPPING=1>)

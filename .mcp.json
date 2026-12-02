@@ -3,6 +3,10 @@
     "customengine": {
       "type": "http",
       "url": "http://127.0.0.1:8765/mcp"
+    },
+    "customengine-game": {
+      "type": "http",
+      "url": "http://127.0.0.1:8766/mcp"
     }
   }
 }

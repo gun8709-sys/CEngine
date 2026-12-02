@@ -9,6 +9,9 @@
 #include "ce/InputSim.h"
 #include "ce/Log.h"
 #include "ce/Serialization.h"
+#if CE_WITH_DEV_TOOLS
+#include "ce/dev/Capture.h"
+#endif
 
 #include <algorithm>
 
@@ -278,6 +281,39 @@ SDL_AppResult GameApp::Tick()
     }
     return SDL_APP_CONTINUE;
 }
+
+#if CE_WITH_DEV_TOOLS
+// 개발 도구 game_capture: 지금 월드·카메라를 오프스크린에 한 번 더 그려 PNG 로 (스왑체인은 읽을 수 없는 백엔드가 있음)
+bool GameApp::DevCapture(const std::string& pngPath)
+{
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(m_window, &pw, &ph);
+    if (pw <= 0 || ph <= 0 || !m_gpu.Device()) return false;
+    const auto w = static_cast<uint32_t>(pw), h = static_cast<uint32_t>(ph);
+    SDL_GPUDevice* device = m_gpu.Device();
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = m_gpu.SwapchainFormat();
+    ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ti.width = w;
+    ti.height = h;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    SDL_GPUTexture* color = SDL_CreateGPUTexture(device, &ti);
+    SDL_GPUTexture* depth = color ? m_renderer.CreateDepthTexture(w, h) : nullptr;
+    bool ok = false;
+    if (color && depth) {
+        if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device)) {
+            m_renderer.Render(cmd, color, depth, w, h, m_world, m_camera);
+            ok = SDL_SubmitGPUCommandBuffer(cmd) && dev::SaveTexturePng(device, color, w, h, ti.format, pngPath);
+        }
+    }
+    if (depth) SDL_ReleaseGPUTexture(device, depth);
+    if (color) SDL_ReleaseGPUTexture(device, color);
+    if (ok) CE_LOGI(Game, "화면 캡처: %s (%ux%u)", pngPath.c_str(), w, h);
+    return ok;
+}
+#endif
 
 void GameApp::Shutdown()
 {

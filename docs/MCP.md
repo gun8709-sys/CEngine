@@ -5,6 +5,8 @@
 
 - 포트 변경: `ce_editor --mcp-port 9000` / 끄기: `--no-mcp`
 - 도구 실행은 에디터 메인 스레드에서 한 프레임 안에 처리된다 (에디터 상태와 경합 없음)
+- 개발 빌드(Debug·Development) **게임 exe** 도 따로 게임 MCP(`http://127.0.0.1:8766/mcp`, `.mcp.json` 의 `customengine-game`)를 연다 — 입력 재현·화면 캡처·상태 조회. 출시용(Shipping)에는 없다. [DEV_TOOLS.md](DEV_TOOLS.md)
+- 통신부는 에디터·게임 공용 `ce_devtools` (`devtools/include/ce/dev/McpServer.h`)
 
 ## 연결
 
@@ -50,7 +52,7 @@ args = ["--port", "8765"]
 | 화면 | `viewport_set_camera`, `viewport_capture`(PNG 이미지), `editor_capture`(UI 포함 창 전체) |
 | 녹화 | `record_start`(target viewport/editor, path, fps, seconds), `record_stop`, `record_status` — [RECORDING.md](RECORDING.md) |
 | 월드 | `world_settings`(하늘·안개·그림자·노출·블룸·LOD·KillZ 조회·변경) |
-| 프로젝트·패키징 | `project_get`(설정 + 프로젝트·콘텐츠·Saved·엔진 경로, C++ 모듈 여부), `project_set`, `project_generate_solution`, `project_add_cpp_component`, `project_package`(windows/android/ios), `project_package_status` |
+| 프로젝트·패키징 | `project_get`(설정 + 프로젝트·콘텐츠·Saved·엔진 경로, C++ 모듈 여부), `project_set`, `project_generate_solution`, `project_add_cpp_component`, `project_package`(platform windows/android/ios, level Debug/Development/Shipping), `project_package_status` |
 | 핫 리로드 | `hot_reload`, `hot_reload_status`(finishedCompiles 로 완료 확인), `live_coding` — [HOT_RELOAD.md](HOT_RELOAD.md) |
 | 콘솔 | `console_exec`(명령 실행), `console_guide`(자동 완성 후보·사용법·오류, show 면 입력 줄에 표시) — [CONSOLE.md](CONSOLE.md) |
 | 동영상 | `video_player_status`(재생·프레임·첫 프레임 ms), `video_pack_test`(패키징 압축 시험: 용량·로드 시간 전후), `asset_select` — [VIDEO.md](VIDEO.md) |

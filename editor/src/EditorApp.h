@@ -37,7 +37,7 @@ public:
     SDL_Window* Window() const { return m_window; }
     Packager& GetPackager() { return m_packager; }
     // 저장 안 된 씬·프로젝트 설정을 저장한 뒤 패키징 시작 (UI·MCP 공용). 시작했으면 true
-    bool StartPackage(const char* platform);
+    bool StartPackage(const char* platform, PackageLevel level); // 패키징 시작 (저장 안 된 씬 먼저 저장)
     const RenderStats& ViewportStats() const { return m_viewport.Stats(); }
     uint32_t ViewportWidth() const { return m_viewport.Width(); }
     uint32_t ViewportHeight() const { return m_viewport.Height(); }

@@ -2,9 +2,12 @@ cmake_minimum_required(VERSION 3.24)
 # 엔진 단독 빌드(엔진 솔루션)와, 프로젝트 솔루션이 add_subdirectory 로 엔진을 끌어오는 경우(CE_PROJECT_NAME 정의) 모두 이 파일을 쓴다.
 # 프로젝트 솔루션은 <프로젝트>/Intermediate/ProjectFiles/CMakeLists.txt (에디터·--generate-solution 이 생성, docs/PROJECTS.md)
 if(NOT CE_PROJECT_NAME)
+    set(CMAKE_CONFIGURATION_TYPES "Debug;Release;Shipping" CACHE STRING "빌드 구성" FORCE) # cmake/BuildLevels.cmake
     project(CustomEngine LANGUAGES C CXX)
 endif()
 set(CE_ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+include(BuildLevels) # Debug / Release(Development) / Shipping (출시용: 개발 도구 제외)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,8 +24,8 @@ endif()
 # Release 도 .pdb 를 만든다 — 크래시 보고서(CrashReporter)의 콜스택에 함수·파일:줄이 나오고 미니덤프를 디버깅할 수 있게.
 # 최적화는 그대로 두고(/OPT:REF·ICF 유지) 심볼만 추가한다. .pdb 는 패키지에 넣지 않는다
 if(MSVC)
-    add_compile_options($<$<CONFIG:Release>:/Zi>)
-    add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+    add_compile_options($<$<CONFIG:Release,Shipping>:/Zi>)
+    add_link_options($<$<CONFIG:Release,Shipping>:/DEBUG> $<$<CONFIG:Release,Shipping>:/OPT:REF> $<$<CONFIG:Release,Shipping>:/OPT:ICF>)
 endif()
 
 include(FetchContent)
@@ -200,6 +203,9 @@ set(CE_ENGINE_SHADERS
 ce_add_shaders(${CE_ENGINE_SHADERS})
 
 add_subdirectory(engine)
+if(NOT ANDROID AND NOT IOS)
+    add_subdirectory(devtools) # 개발 도구 (에디터·개발 빌드 게임). Shipping 게임에는 링크하지 않는다
+endif()
 add_subdirectory(game)
 if(NOT ANDROID AND NOT IOS AND NOT CE_PROJECT_NAME)
     add_subdirectory(sandbox)

@@ -552,6 +552,8 @@ bool GenerateSolution(const std::string& projectFile, std::string& outSolution, 
     cm += "        set(FETCHCONTENT_SOURCE_DIR_${_dep} \"" + engine + "/build/_deps/${_lower}-src\")\n";
     cm += "    endif()\n";
     cm += "endforeach()\n";
+    cm += "# 빌드 구성: Debug / Release(Development) / Shipping(출시용, 개발 도구 제외) — 엔진 cmake/BuildLevels.cmake\n";
+    cm += "set(CMAKE_CONFIGURATION_TYPES \"Debug;Release;Shipping\" CACHE STRING \"\" FORCE)\n";
     cm += "project(" + name + " LANGUAGES C CXX)\n";
     cm += "file(GLOB_RECURSE CE_PROJECT_MODULE_SOURCES CONFIGURE_DEPENDS \"${CE_PROJECT_DIR}/Source/*.cpp\" \"${CE_PROJECT_DIR}/Source/*.h\")\n";
     cm += "add_subdirectory(\"" + engine + "\" Engine)\n";

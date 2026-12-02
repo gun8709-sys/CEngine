@@ -99,6 +99,8 @@ try {
 
 "6) 에디터 UI"
 $s = M input_release_all
+M panel_focus @{ name = "Output Log" } | Out-Null # 다른 시험(test_undo)이 아래 탭을 Ensemble 로 바꿔 두면 콘솔 칸이 가려진다
+Wait 300
 $r = M editor_ui_rect @{ name = "console_input" }
 $cx = $r.center[0]; $cy = $r.center[1]
 M editor_input @{ action = "click"; x = $cx; y = $cy } | Out-Null

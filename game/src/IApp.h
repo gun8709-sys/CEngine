@@ -1,5 +1,12 @@
 #pragma once
 #include <SDL3/SDL.h>
+#if CE_WITH_DEV_TOOLS
+#include <string>
+#endif
+
+namespace ce {
+class World;
+}
 
 namespace ce::game {
 
@@ -12,6 +19,13 @@ public:
     virtual SDL_AppResult HandleEvent(const SDL_Event& event) = 0;
     virtual SDL_AppResult Tick() = 0;
     virtual void Shutdown() = 0;
+
+#if CE_WITH_DEV_TOOLS
+    // 개발 도구(게임 MCP, GameDevServer)용 — Shipping 빌드에는 없다
+    virtual World*      DevWorld() { return nullptr; }       // 씬 조회 (없는 모드면 nullptr)
+    virtual SDL_Window* DevWindow() { return nullptr; }
+    virtual bool        DevCapture(const std::string&) { return false; } // 지금 화면을 PNG 로
+#endif
 };
 
 } // namespace ce::game

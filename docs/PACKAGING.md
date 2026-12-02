@@ -1,12 +1,22 @@
 # 패키징 (4단계)
 
-에디터 **파일 > 프로젝트 패키징** 또는 MCP `project_package {platform}` / `project_package_status`.
-설정은 **파일 > 프로젝트 설정** (`<프로젝트>/<이름>.ceproject` — 게임 이름·회사·버전·번들 ID·시작 씬·창·VSync·Steam App ID).
+에디터 **파일 > 프로젝트 패키징** 또는 MCP `project_package {platform, level}` / `project_package_status`.
+설정은 **파일 > 프로젝트 설정** (`<프로젝트>/<이름>.ceproject` — 게임 이름·회사·버전·번들 ID·시작 씬·창·VSync·Steam App ID·패키징 단계).
+
+## 패키징 단계 (UE Build Configuration 대응) — 자세히는 [DEV_TOOLS.md](DEV_TOOLS.md)
+| 단계 | 빌드 구성 | 최적화 | 개발 도구 (게임 MCP·입력 재현) | 출력 폴더 |
+|---|---|---|---|---|
+| 디버그 (Debug) | Debug | 없음 | 포함 | `<게임 이름>-Debug/` (디버그 C 런타임이 있는 개발 PC 전용) |
+| 개발 (Development, 기본) | Release | 있음 | 포함 | `<게임 이름>-Development/` |
+| 출시 (Shipping) | Shipping | 있음 | **제외** (코드·링크 모두) | `<게임 이름>/` |
+
+메뉴 **프로젝트 패키징** 맨 위에서 단계를 고르면 프로젝트 설정 `packageLevel` 에 저장된다. MCP 는 `level` 로 한 번만 바꿔 줄 수도 있다.
+최종 출시용은 반드시 **Shipping** 으로 만든다.
 
 ## Windows — 완료
-`<프로젝트>/Packaged/Windows/<게임 이름>/` (C++ 프로젝트는 프로젝트 솔루션의 `<이름>.exe` 를 Release 로 빌드해 넣는다)
+`<프로젝트>/Packaged/Windows/<게임 이름>[-Debug|-Development]/` (C++ 프로젝트는 프로젝트 솔루션의 `<이름>.exe` 를 그 단계 구성으로 빌드해 넣는다)
 ```
-<게임 이름>.exe          Release 빌드 (ce_game)
+<게임 이름>.exe          단계별 빌드 (ce_game, Debug / Release / Shipping 구성)
 shaders/                 DXIL + SPIR-V (+ MSL)
 content/                 애셋·씬 (프로젝트 Content/, Content/source 의 원본 FBX·이미지는 제외) + manifest.json
 game.json                프로젝트 설정 (실행 시 패키지 모드 판단)

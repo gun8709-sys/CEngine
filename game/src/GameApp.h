@@ -27,6 +27,11 @@ public:
     SDL_AppResult HandleEvent(const SDL_Event& event) override;
     SDL_AppResult Tick() override;
     void Shutdown() override;
+#if CE_WITH_DEV_TOOLS
+    World*      DevWorld() override { return &m_world; }
+    SDL_Window* DevWindow() override { return m_window; }
+    bool        DevCapture(const std::string& pngPath) override;
+#endif
 
 private:
     void SetMouseCaptured(bool captured);

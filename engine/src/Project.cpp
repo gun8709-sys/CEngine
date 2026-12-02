@@ -10,6 +10,33 @@
 
 namespace ce {
 
+const char* PackageLevelName(PackageLevel l)
+{
+    switch (l) {
+    case PackageLevel::Debug: return "Debug";
+    case PackageLevel::Shipping: return "Shipping";
+    default: return "Development";
+    }
+}
+
+const char* PackageLevelConfig(PackageLevel l)
+{
+    switch (l) {
+    case PackageLevel::Debug: return "Debug";
+    case PackageLevel::Shipping: return "Shipping";
+    default: return "Release";
+    }
+}
+
+bool PackageLevelFromName(const std::string& s, PackageLevel& out)
+{
+    if (SDL_strcasecmp(s.c_str(), "debug") == 0) out = PackageLevel::Debug;
+    else if (SDL_strcasecmp(s.c_str(), "development") == 0 || SDL_strcasecmp(s.c_str(), "release") == 0) out = PackageLevel::Development;
+    else if (SDL_strcasecmp(s.c_str(), "shipping") == 0) out = PackageLevel::Shipping;
+    else return false;
+    return true;
+}
+
 CE_IMPLEMENT_CLASS(ProjectSettings, "프로젝트 설정")
 {
     type.hiddenInEditor = true;
@@ -26,6 +53,10 @@ CE_IMPLEMENT_CLASS(ProjectSettings, "프로젝트 설정")
     type.Property(&ProjectSettings::steamworksSdkDir, "steamworksSdkDir", "Steamworks SDK 폴더").Category("Steam").Tooltip("partner.steamgames.com 에서 받은 SDK 를 푼 폴더 (sdk). 비우면 엔진 tools/steam/steam_api64.dll");
     type.Property(&ProjectSettings::steamAppIdFileInPackage, "steamAppIdFileInPackage", "패키지에 steam_appid.txt").Category("Steam").Tooltip("Steam 클라이언트로 실행하지 않고 테스트할 때 필요. 출시 빌드에서는 끈다");
     type.Property(&ProjectSettings::engineAssociation, "engineAssociation", "엔진 폴더").Category("엔진").Tooltip("이 프로젝트를 여는 엔진 루트 (UE EngineAssociation). 비우면 연 엔진");
+    type.EnumProperty(&ProjectSettings::packageLevel, "packageLevel", "패키징 단계",
+                      { { 0, "Debug", "디버그 (개발 도구 포함)" }, { 1, "Development", "개발 (개발 도구 포함)" }, { 2, "Shipping", "출시 (개발 도구 제외)" } })
+        .Category("패키징")
+        .Tooltip("개발 도구 = 게임 내장 MCP 서버(입력 재현·화면 캡처·상태 조회). 최종 출시용은 Shipping");
 }
 
 namespace Project {

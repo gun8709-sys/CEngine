@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 
+#include "ce/Project.h"
+
 namespace ce::editor {
 
 // 게임 이름 → 패키지 폴더·실행 파일 이름 (경로 문자·끝의 점/공백·"."/".."·Windows 예약 이름은 "Game" 등으로 바꾼다)
@@ -32,14 +34,16 @@ struct VideoPackResult
 bool PackVideo(const std::string& src, const std::string& dst, const VideoPackSettings& s, VideoPackResult& r);
 
 // 프로젝트 패키징 (UE Package Project 대응). 백그라운드 스레드에서 진행하고 Output Log 로 경과를 남긴다.
-//   windows : Release 빌드 → Packaged/Windows/<게임 이름>/ 에 실행 파일·shaders·content·game.json·manifest·라이선스
+//   windows : 단계별 빌드(Debug·Release·Shipping 구성) → Packaged/Windows/<게임 이름>[-Debug|-Development]/ 에
+//             실행 파일·shaders·content·game.json·manifest·라이선스. Shipping(출시용)만 개발 도구(게임 MCP)가 빠진다
 //   android : tools/package/android/build_android.ps1 (Android SDK/NDK 필요)
 //   ios     : tools/package/ios/ 의 스크립트·안내 (macOS + Xcode 필요)
 class Packager
 {
 public:
     ~Packager();
-    bool Start(const std::string& platform); // 이미 진행 중이면 false
+    bool Start(const std::string& platform, PackageLevel level); // 이미 진행 중이면 false
+    PackageLevel Level() const { return m_level; }
     bool IsRunning() const { return m_running; }
     bool LastSucceeded() const { return m_succeeded; }
     std::string Status();
@@ -61,6 +65,7 @@ private:
     std::string       m_status;
     std::string       m_outputDir;
     // 시작 시 메인 스레드에서 확정해 두는 값
+    PackageLevel      m_level = PackageLevel::Development;
     std::string       m_gameName;
     std::string       m_gameJson;
     std::string       m_manifestTemp;

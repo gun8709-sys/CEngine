@@ -60,7 +60,7 @@
 - `tools/mcp/record_input_demo.ps1`: 시연 녹화. 자막은 `tools/2d/caption_video.ps1`로 입힌다.
 
 ## 한계
-- 게임 exe(Standalone·PIP·트레이)에는 MCP 서버가 없다. 그래서 MCP로 재현할 수 있는 것은 에디터 PIE뿐이다. `InputSim` API 자체는 게임 exe에도 들어 있다.
+- 개발 빌드(Debug·Development) 게임 exe 도 같은 `input_*` 도구를 게임 MCP(127.0.0.1:8766)로 연다 — [DEV_TOOLS.md](DEV_TOOLS.md). 출시용(Shipping) 빌드에는 없다.
 - 가상 키는 `SDL_GetKeyboardState`를 바꾸지 않는다. 게임 코드는 반드시 `ce::Input`으로 읽어야 한다.
 - `editor_input` 키 이벤트는 실제 키보드 상태를 바꾸지 않는다. 키를 누르고 있는지를 SDL에 직접 묻는 코드에는 보이지 않는다.
 - 실제 게임패드는 첫 번째 것 하나만 읽는다.

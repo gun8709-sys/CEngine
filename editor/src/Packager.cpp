@@ -331,7 +331,7 @@ bool Packager::RunProcess(const std::vector<std::string>& args, int& exitCode)
     return true;
 }
 
-bool Packager::Start(const std::string& platform)
+bool Packager::Start(const std::string& platform, PackageLevel level)
 {
     if (m_running) return false;
     if (m_thread.joinable()) m_thread.join();
@@ -341,6 +341,7 @@ bool Packager::Start(const std::string& platform)
     // 메인 스레드에서 설정·매니페스트를 확정
     const ProjectSettings& ps = Project::Settings();
     m_gameName = SafePackageName(ps.gameName);
+    m_level = level;
     m_steamAppId = ps.steamAppId;
     m_steamAppIdFile = ps.steamAppIdFileInPackage;
     m_steamDllDir = Project::SteamDllDir();
@@ -400,20 +401,31 @@ void Packager::RunWindows()
     const std::string engine = Project::EngineDir(); // 라이선스 등 엔진 파일
     const std::string gameExe = Project::GameExeName();
     const std::string gameStem = gameExe.substr(0, gameExe.size() - 4);
-    const std::string out = src + "/Packaged/Windows/" + m_gameName;
+    // 단계별 출력 폴더: 출시용(Shipping)은 <게임>, 개발용은 <게임>-Debug / <게임>-Development (서로 덮어쓰지 않게)
+    const bool shipping = m_level == PackageLevel::Shipping;
+    const std::string levelName = PackageLevelName(m_level);
+    const std::string config = PackageLevelConfig(m_level);
+    const std::string out = src + "/Packaged/Windows/" + m_gameName + (shipping ? "" : "-" + levelName);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_outputDir = out;
     }
-    // 1) Release 빌드 (게임 런타임 + 셰이더)
-    SetStatus("Release 빌드 중 (ce_game)...", 0.05f);
+    // 1) 빌드 (게임 런타임 + 셰이더). 구성 목록(Debug;Release;Shipping)이 바뀐 옛 빌드 폴더도 되도록 먼저 다시 구성한다
+    SetStatus(levelName + " 빌드 중 (ce_game, 구성 " + config + (shipping ? ", 개발 도구 제외" : ", 개발 도구 포함") + ")...", 0.05f);
     int code = -1;
-    if (!RunProcess({ CE_CMAKE_COMMAND, "--build", CE_BUILD_DIR, "--config", "Release", "--target", "ce_game" }, code) || code != 0) {
+    if (!RunProcess({ CE_CMAKE_COMMAND, CE_BUILD_DIR }, code) || code != 0) {
+        SetStatus("CMake 구성 실패 (코드 " + std::to_string(code) + ") — Output Log 의 오류 확인", 1.0f);
+        m_running = false;
+        return;
+    }
+    if (!RunProcess({ CE_CMAKE_COMMAND, "--build", CE_BUILD_DIR, "--config", config, "--target", "ce_game" }, code) || code != 0) {
         SetStatus("빌드 실패 (코드 " + std::to_string(code) + ") — Output Log 의 오류 확인", 1.0f);
         m_running = false;
         return;
     }
-    const std::string bin = std::string(CE_RUNTIME_DIR) + "/Release";
+    if (m_level == PackageLevel::Debug)
+        CE_LOGW(Package, "Debug 패키지는 디버그 C 런타임(VC++ 디버그 DLL)이 있는 개발 PC 에서만 실행됩니다 — 배포에는 Development·Shipping");
+    const std::string bin = std::string(CE_RUNTIME_DIR) + "/" + config;
     // 2) 출력 폴더 정리
     SetStatus("출력 폴더 준비: " + out, 0.6f);
     RemoveTree(out);
@@ -466,7 +478,7 @@ void Packager::RunWindows()
             CE_LOGW(Package, "Steam App ID 는 있지만 %s 가 없습니다 — Steam 없이 패키징 (Steamworks SDK 의 redistributable_bin/win64 에서 복사)", dll.c_str());
         }
     }
-    SetStatus("완료: " + out + " (콘텐츠 파일 " + std::to_string(files) + "개)", 1.0f);
+    SetStatus("완료 (" + levelName + (shipping ? ", 출시용" : ", 개발 도구 포함 — 게임 MCP 127.0.0.1:8766") + "): " + out + " (콘텐츠 파일 " + std::to_string(files) + "개)", 1.0f);
     m_succeeded = true;
     m_running = false;
 }
