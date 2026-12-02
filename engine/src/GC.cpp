@@ -658,6 +658,38 @@ void Unregister(Object* obj, uint32_t index)
     g.freeList.push_back(index);
 }
 
+bool Forget(const Object* obj)
+{
+    if (!obj) return false;
+    GcState& g = G();
+    std::lock_guard<std::recursive_mutex> lock(g.mutex);
+    const uint32_t n = g.count.load();
+    for (uint32_t i = 0; i < n; ++i) {
+        Slot* s = SlotAt(i);
+        if (!s || s->obj.load() != obj) continue;
+        Unregister(const_cast<Object*>(obj), i);
+        return true;
+    }
+    return false;
+}
+
+size_t ForgetBornAfter(uint64_t afterBirth, const std::function<bool(const Object*)>& stale)
+{
+    if (!stale) return 0;
+    GcState& g = G();
+    std::lock_guard<std::recursive_mutex> lock(g.mutex);
+    size_t forgotten = 0;
+    const uint32_t n = g.count.load();
+    for (uint32_t i = 0; i < n; ++i) {
+        Slot* s = SlotAt(i);
+        Object* obj = s ? s->obj.load() : nullptr;
+        if (!obj || s->birth.load(std::memory_order_relaxed) <= afterBirth || !stale(obj)) continue;
+        Unregister(obj, i);
+        ++forgotten;
+    }
+    return forgotten;
+}
+
 void SetOwnership(uint32_t index, GcOwnership o)
 {
     GcState& g = G();
@@ -820,6 +852,47 @@ bool SelfTest(std::string& report)
     wRoot->RemoveFromRoot();
     Collect(true);
     check(!wRoot, "루트 해제 후 정리");
+
+    // 5) Forget: 목록에서만 빼고 소멸하지 않는다 (핫 리로드 롤백용). 뺀 뒤 슬롯이 다른 객체에 다시 쓰여도 옛 객체 소멸이 건드리지 않는다
+    {
+        auto* kept = new GcTestNode(); // 외부 소유 (GC 가 지우지 않음)
+        const uint32_t keptIndex = kept->GcIndex();
+        ObjectPtr<GcTestNode> wKept = kept;
+        const size_t liveBefore = GetStats().liveObjects;
+        const bool forgot = detail::Forget(kept);
+        check(forgot && !wKept && GetStats().liveObjects + 1 == liveBefore, "Forget: 목록에서 빠지고 약한 참조 nullptr");
+        check(!detail::Forget(kept), "Forget: 두 번째는 찾지 못함");
+        auto* reuse = NewObject<GcTestNode>(); // 빈 슬롯 목록은 나중에 넣은 것부터 쓴다 → 같은 번호
+        ObjectPtr<GcTestNode> wReuse = reuse;
+        check(reuse->GcIndex() == keptIndex, "Forget 한 슬롯이 새 오브젝트에 다시 쓰임");
+        const size_t beforeDelete = GetStats().liveObjects;
+        delete kept; // 소멸자의 Unregister 는 슬롯 주인이 달라 아무것도 하지 않아야 한다
+        check(wReuse.Get() == reuse && GetStats().liveObjects == beforeDelete, "옛 객체 소멸이 같은 슬롯의 새 오브젝트를 건드리지 않음");
+        Collect(true);
+        check(!wReuse, "새 오브젝트는 평소대로 GC 가 정리");
+    }
+    // 6) ForgetBornAfter: 표시 뒤에 생긴 것 중 조건에 맞는 것만 한 번에 뺀다 (주기 도중에도)
+    {
+        auto* older = new GcTestNode();
+        const uint64_t mark = BirthMark();
+        auto* staleA = new GcTestNode();
+        auto* fresh = new GcTestNode();
+        ObjectPtr<GcTestNode> wOlder = older, wStaleA = staleA, wFresh = fresh;
+        Config ic = saved;
+        ic.enabled = true;
+        ic.budgetMs = 0.05f;
+        SetConfig(ic);
+        Collect(false); // 주기 도중 (외부 소유 = 루트로 회색에 들어감)
+        const size_t n = detail::ForgetBornAfter(mark, [&](const Object* o) { return o == staleA || o == older; });
+        uint32_t guard = 0;
+        while (IsCollecting() && guard++ < 100000) Tick(0.0f);
+        SetConfig(saved);
+        check(n == 1 && !wStaleA && wOlder && wFresh, "ForgetBornAfter: 표시 뒤 생긴 조건 맞는 것만 (1개)");
+        check(!IsCollecting(), "주기 도중 ForgetBornAfter 뒤 주기가 끝남");
+        delete staleA;
+        delete fresh;
+        delete older;
+    }
 
     SetConfig(saved);
     const Stats s = GetStats();

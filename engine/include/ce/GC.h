@@ -167,6 +167,13 @@ Object* NewTestObject();
 namespace detail {
 uint32_t Register(Object* obj);
 void     Unregister(Object* obj, uint32_t index);
+// obj 를 역참조하지 않고 포인터 값으로 찾아 목록에서만 뺀다 (소멸하지 않음). 핫 리로드 롤백 전용 — 내려간 DLL 의 CDO 처럼
+// vtable 이 사라진 객체용. 뺀 뒤에는 그 객체의 어떤 Object API(MarkPendingKill·AddToRoot·ObjectPtr 생성 등)도 부르면 안 된다
+// (슬롯이 다른 객체에 다시 쓰일 수 있음). 소멸자의 Unregister 는 포인터가 달라 아무것도 하지 않으므로 지워도 된다
+bool     Forget(const Object* obj);
+// afterBirth 보다 나중에 생긴 오브젝트 중 stale(obj) 이 true 인 것을 한 번에 Forget 한다 (GC 잠금 안에서 한 번 훑음).
+// stale 은 가상 함수를 부르면 안 된다 (메모리·vptr 값 확인만). 핫 리로드 롤백 전용. 뺀 개수를 돌려준다
+size_t   ForgetBornAfter(uint64_t afterBirth, const std::function<bool(const Object*)>& stale);
 void     SetOwnership(uint32_t index, GcOwnership o);
 void     SetRooted(uint32_t index, bool rooted);
 bool     IsRooted(uint32_t index);

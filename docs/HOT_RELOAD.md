@@ -53,7 +53,8 @@ C++ 프로젝트(`Source/<이름>/` 이 있는 프로젝트)에서 에디터를 
   - UE 는 기존 객체를 그대로 두고 vtable 포인터만 새 모듈 것으로 고쳐 쓰므로(vtable 헬퍼 생성자로 새 vtable 주소를 얻음) 레이아웃이 같아야 한다.
   - 여기서는 기존 객체를 새 DLL 의 factory 로 **다시 만들어** 바꿔 끼운다. 새 객체는 생성자가 새 vtable 을 넣으므로 가상 함수 추가·순서 변경·멤버 추가가 모두 안전하다.
   - CDO 는 `TypeInfo` 마다 따로 지연 생성된다. 새 DLL 의 TypeInfo 는 주소가 다르므로 첫 `DefaultObject()` 때 새 factory 로 만들어진다. 이전 CDO 는 이전 DLL 과 함께 그대로 남아 이전 타입 객체의 델타 비교에만 쓰인다.
-  - 로드에 실패해 내려간 DLL 의 CDO 항목은 표에서 지운다 (다음 DLL 이 같은 주소에 올라와 TypeInfo 주소가 겹쳐도 낡은 CDO 를 돌려주지 않게).
+  - 로드에 실패해 내려간 DLL 의 CDO 항목은 표에서 지운다 (다음 DLL 이 같은 주소에 올라와 TypeInfo 주소가 겹쳐도 낡은 CDO 를 돌려주지 않게). GC 목록에서도 포인터 값으로 찾아 뺀다 (`GC::detail::Forget`, 객체는 역참조·소멸하지 않음) — 남아 있으면 다음 GC 주기의 마크·`gc_objects` 집계가 사라진 vtable 의 가상 함수를 불러 죽는다.
+  - 같은 이유로, 로드 시작 뒤 생긴 오브젝트 중 메모리나 vptr 이 풀린 영역을 가리키는 것(실패한 DLL 정적 초기화가 만든 CDO 하위 객체 등)도 한 번에 GC 목록에서 뺀다 (`GC::detail::ForgetBornAfter`, 로그 `HotReload` 경고).
   - 적용 직후 `CheckVTables` 가 지금 모듈 클래스의 CDO·월드 컴포넌트의 vtable 포인터가 새 DLL 이미지 안에 있는지 확인하고, 아니면 오류 로그를 남긴다 (`hot_reload_status.vtables`, `hot_reload_verify`, 콘솔 `hotreload.verify`).
   - 남는 한계: 다른 객체가 교체 전 컴포넌트를 날 포인터로 들고 있으면 매달린다 (UE 의 참조 치환 없음). 컴포넌트 간 참조는 `BeginPlay` 에서 다시 찾는다.
 - **이미 배치된 컴포넌트의 실행 상태** (UE `UPROPERTY(Transient)` 대응):

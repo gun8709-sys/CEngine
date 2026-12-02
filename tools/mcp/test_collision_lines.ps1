@@ -45,6 +45,24 @@ try {
     Start-Sleep -Milliseconds 400
     $a = Screen 2 -0.2 0; $b = Screen 3 -0.2 0
     $pxPerM = [Math]::Abs($b[0] - $a[0])
+    # 뷰포트가 작으면(화면 배율 1.0 등) 카메라를 당겨 1m 를 약 150px 로 맞춘다. 뷰포트 크기(rect)로 직접 계산하고,
+    # 시험 지점(x -1~3, y -1.3~0)이 가로·세로 모두 화면 안에 남는 값 아래로는 줄이지 않는다
+    if ($pxPerM -gt 0 -and $pxPerM -lt 120) {
+        $rect = (M viewport_world_to_screen @{ points = @(, @(0, 0, 0)) }).rect
+        $vw = [double]$rect[2]; $vh = [double]$rect[3]
+        $half = [Math]::Min(3, [Math]::Max([Math]::Max(1.2, $vh / 300), 2.5 * $vh / $vw))
+        M viewport_set_camera @{ position = @(0.8, -0.4, 10); orthoHalfHeight = $half } | Out-Null
+        # 좌표는 마지막으로 그린 프레임의 카메라 기준이므로 바뀔 때까지 기다린다 (최대 2초)
+        $before = $pxPerM
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Milliseconds 200
+            $a = Screen 2 -0.2 0; $b = Screen 3 -0.2 0
+            $pxPerM = [Math]::Abs($b[0] - $a[0])
+            if ([Math]::Abs($pxPerM - $before) -gt 1) { break }
+        }
+        $in = { param($p) $p[0] -ge $rect[0] + 20 -and $p[0] -le $rect[0] + $vw - 20 -and $p[1] -ge $rect[1] + 20 -and $p[1] -le $rect[1] + $vh - 20 }
+        Check ((& $in (Screen 3 -0.2 0)) -and (& $in (Screen -1 -1.3 0))) ("당긴 카메라에서 시험 지점이 뷰포트 안 (반높이 {0:N2})" -f $half)
+    }
     Check ($pxPerM -gt 100) "시험 배율 확인 (1m = $([Math]::Round($pxPerM))px)"
     Check ((ClickAt $a) -eq "ColWall") "스프라이트 위에 걸친 충돌체 오른쪽 변 클릭 → ColWall"
     Check ((ClickAt (Screen 2.8 -0.2 0)) -eq "ColCover") "변에서 떨어진 스프라이트 안쪽 클릭 → ColCover"

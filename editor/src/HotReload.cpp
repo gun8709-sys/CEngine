@@ -3,6 +3,7 @@
 #include "EditorContext.h"
 #include "ProjectTools.h"
 
+#include "ce/GC.h"
 #include "ce/Log.h"
 #include "ce/Project.h"
 #include "ce/Reflection.h"
@@ -215,6 +216,7 @@ int LoadModuleCopy(std::string& err)
     // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 는 역슬래시 절대 경로가 필요하다
     fs::path native = dst;
     native.make_preferred();
+    const uint64_t birthMark = GC::BirthMark();
     TypeRegistry::BeginModuleLoad();
     HMODULE h = LoadLibraryExW(native.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     const DWORD loadErr = h ? 0 : GetLastError();
@@ -224,6 +226,16 @@ int LoadModuleCopy(std::string& err)
         return VirtualQuery(t, &mbi, sizeof(mbi)) == 0 || mbi.State == MEM_FREE;
     });
     if (!h) {
+        // 실패한 DLL 의 정적 초기화가 만든 오브젝트(CDO 의 하위 객체 등)도 vtable 이 사라졌다. GC 가 마크·집계 중 가상 함수를 부르지 않게
+        // 로드 뒤에 생긴 것 중 메모리가 풀렸거나 vptr 이 풀린 영역을 가리키는 것만 목록에서 뺀다 (소멸하지 않음)
+        auto freed = [](const void* p) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            return VirtualQuery(p, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT;
+        };
+        const size_t stale = GC::detail::ForgetBornAfter(birthMark, [&](const Object* o) {
+            return freed(o) || freed(*reinterpret_cast<const void* const*>(o));
+        });
+        if (stale) CE_LOGW(HotReload, "로드에 실패한 모듈이 남긴 오브젝트 %zu개를 GC 목록에서 뺐습니다", stale);
         err = "모듈 DLL 로드 실패: " + LastErrorText(loadErr);
         return -1;
     }

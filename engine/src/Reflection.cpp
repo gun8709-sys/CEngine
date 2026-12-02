@@ -99,10 +99,18 @@ TypeRegistry::ModuleLoadResult TypeRegistry::EndModuleLoad(bool commit, const st
         if (!owned(t)) continue;
         {
             // 내려간 DLL 의 CDO 는 vtable 이 사라진 메모리를 가리킨다. 다음 DLL 이 같은 주소에 올라와 TypeInfo 주소가 겹쳐도
-            // 낡은 CDO 를 돌려주지 않게 표에서만 뺀다 (객체는 역참조·소멸하지 않음)
-            DefaultTable& d = Defaults();
-            std::lock_guard<std::mutex> lock(d.mutex);
-            d.map.erase(t);
+            // 낡은 CDO 를 돌려주지 않게 표에서 뺀다. GC 목록에도 남아 있으면 마크·집계(Describe 등)가 가상 함수를 불러
+            // 죽으므로 포인터 값으로 찾아 목록에서만 뺀다 (객체는 역참조·소멸하지 않음 — 메모리는 의도적으로 남긴다)
+            Object* stale = nullptr;
+            {
+                DefaultTable& d = Defaults();
+                std::lock_guard<std::mutex> lock(d.mutex);
+                if (auto dit = d.map.find(t); dit != d.map.end()) {
+                    stale = dit->second;
+                    d.map.erase(dit);
+                }
+            }
+            if (stale) GC::detail::Forget(stale);
         }
         bool wasReplacement = false;
         for (const auto& p : r.replaced) wasReplacement = wasReplacement || p.second == t;
