@@ -8,6 +8,7 @@
 #include "ce/Components.h"
 #include "ce/Physics2D.h"
 #include "ce/Project.h"
+#include "ce/Sprite2D.h"
 #include "ce/Video.h"
 #include "ce/World.h"
 
@@ -218,6 +219,44 @@ bool DrawProperty(EditorContext& ctx, Object& obj, const PropertyInfo& p)
                 });
                 break;
             }
+        }
+        if (obj.GetType().IsA(PolygonCollider2D::StaticType()) && std::string(p.name) == "points") {
+            auto& pc = static_cast<PolygonCollider2D&>(obj);
+            // 맞추기 버튼은 Edit 밖에서 따로 실행 취소 한 단위로 (직전 타이핑 묶음에 섞이지 않게)
+            const bool hasSprite = pc.Owner() && pc.Owner()->GetComponent<SpriteRenderer>();
+            ImGui::BeginDisabled(!hasSprite);
+            if (ImGui::SmallButton("스프라이트 외곽에 맞추기")) {
+                const std::string before = pc.points;
+                if (pc.FitToSprite()) { // 플레이 중이면 모양도 다시 만든다
+                    const std::string after = pc.points;
+                    if (!g_assetMode) {
+                        pc.points = before;
+                        ctx.BeginChange("속성: 2D 다각형 외곽 맞추기");
+                        pc.points = after;
+                        ctx.SetActiveEditId(0);
+                        ctx.MarkDirty();
+                    } else {
+                        g_assetChanged = true;
+                    }
+                    changed = true;
+                }
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(hasSprite ? "현재 칸 그림의 불투명 외곽을 따라 점을 다시 만든다" : "같은 오브젝트에 SpriteRenderer 가 있어야 한다");
+            std::vector<std::vector<Vec2>> pieces;
+            bool simple = true;
+            const bool ok = pc.Pieces(pieces, &simple);
+            ImGui::SameLine();
+            if (!ok) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "점이 잘못됨 (\"x y; x y; ...\" 3점 이상)");
+            else if (!simple) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "변 교차 → 볼록 껍질 %zu조각", pieces.size());
+            else ImGui::TextDisabled("볼록 조각 %zu개", pieces.size());
+            const bool typed = Edit(ctx, p.Get<std::string>(&obj), [&](std::string& s) {
+                return ImGui::InputTextMultiline("##p", &s, ImVec2(-1, ImGui::GetTextLineHeight() * 4));
+            });
+            if (typed) pc.RebuildIfPlaying(); // PIE 중 직접 고친 점도 바로 반영
+            changed = changed || typed;
+            break;
         }
         changed = Edit(ctx, p.Get<std::string>(&obj), [&](std::string& s) {
             return p.multiline ? ImGui::InputTextMultiline("##p", &s, ImVec2(-1, ImGui::GetTextLineHeight() * 4)) : ImGui::InputText("##p", &s);

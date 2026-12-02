@@ -371,9 +371,11 @@ const std::vector<Tool>& Tools()
               const TypeInfo* type = TypeRegistry::Find(a.value("type", ""));
               if (!type || !type->IsA(Component::StaticType())) Fail("컴포넌트 타입이 아닙니다");
               t.ctx.BeginChange(std::string("컴포넌트 추가 (MCP): ") + type->displayName);
-              Component* c = o->AddComponentWithRequirements(*type);
+              // 초기 속성은 타입 초기화(onAdded) 전에 — 예: 다각형 충돌체에 points 를 주면 스프라이트 외곽 맞추기를 하지 않는다
+              Component* c = o->AddComponentWithRequirements(*type, [&](Component* added) {
+                  if (a.contains("properties")) detail::ReadProperties(*added, a["properties"]);
+              });
               if (!c) Fail("추가 실패");
-              if (a.contains("properties")) detail::ReadProperties(*c, a["properties"]);
               t.ctx.MarkDirty();
               return ObjectFull(*o);
           } },

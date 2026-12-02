@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ce/GameObject.h"
@@ -144,6 +145,56 @@ protected:
     void LocalOutline(std::vector<Vec2>& pts) const override;
 };
 
+// 다각형 (오목 가능). points = 오브젝트 로컬 꼭짓점 "x y; x y; ..." (m, offset 이 더해진다).
+// 오목하면 플레이 시작 때 볼록 조각(각 8점 이하) 여러 개로 나눠 붙인다. 변이 서로 교차하면 볼록 껍질로 대신하고 경고한다.
+// 붙일 때 스프라이트가 있으면 그림의 불투명 외곽을 따라 점을 만든다 (FitToSprite)
+class PolygonCollider2D : public Collider2D
+{
+    CE_CLASS(PolygonCollider2D, Collider2D)
+public:
+    static constexpr const char* kDefaultPoints = "-0.5 -0.5; 0.5 -0.5; 0.5 0.1; 0 0.5; -0.5 0.1"; // 집 모양 오각형
+    std::string points = kDefaultPoints;
+
+    void     BeginPlay() override;
+    void     EndPlay() override;
+    uint64_t CreateShape(uint64_t body, const Vec2& scale) override; // 여러 모양은 BeginPlay 에서 (0 반환)
+    void     DrawGizmos(DebugLines& lines, bool selected) const override;
+
+    // 플레이 중에 부르면 모양만 다시 만든다 (몸체·속도·조인트 유지)
+    // 정리한 꼭짓점 (반시계, 겹침·일직선 제거, offset 제외). 점이 3개 미만이거나 형식이 틀리면 false
+    bool Points(std::vector<Vec2>& out) const;
+    void SetPoints(const std::vector<Vec2>& pts);
+    // 플레이 중이면 지금 points 로 모양을 다시 만든다 (points 를 직접 바꾼 뒤)
+    void RebuildIfPlaying();
+    // 볼록 조각 (offset 포함 로컬). simple = 변이 교차하지 않았는가 (false 면 볼록 껍질 하나)
+    bool Pieces(std::vector<std::vector<Vec2>>& out, bool* simple = nullptr) const;
+    // 같은 오브젝트 SpriteRenderer 현재 칸의 불투명 외곽으로 점을 다시 만든다. tolerancePx = 단순화 허용 픽셀
+    bool FitToSprite(float tolerancePx = 1.5f, int alphaThreshold = 8, int maxPoints = 32);
+    size_t ShapeCount() const { return m_shapes.size(); }
+    // 조각별 월드 XY 경계 (플랫포머 이동용 — 경사는 상자로 근사)
+    void WorldPieceBounds(std::vector<std::pair<Vec2, Vec2>>& out) const;
+
+protected:
+    void LocalOutline(std::vector<Vec2>& pts) const override;
+
+private:
+    struct Parsed
+    {
+        bool        valid = false;
+        bool        simple = true;
+        bool        truncated = false;             // 256점을 넘어 뒤를 버렸다
+        std::string source;                    // 이 결과를 만든 points
+        std::vector<Vec2> points;              // 정리한 꼭짓점 (offset 제외)
+        std::vector<std::vector<Vec2>> pieces; // 볼록 조각 (offset 제외)
+    };
+    const Parsed& Cached() const;
+    void BuildShapes();
+    void RemoveShapes(bool rebuilding);
+    std::vector<uint64_t> m_shapes;
+    bool m_inPlay = false;
+    mutable Parsed m_parsed;
+};
+
 // ─── 조인트 (두 몸체를 잇는다. connectedObject 를 비우면 월드의 고정점에 잇는다) ──────────────
 // 몸체는 플레이 시작 후 첫 물리 계산 전에 연결된다 (상대 오브젝트가 계층 어디에 있든). 붙이면 2D 강체가 자동으로 붙는다
 class Joint2D : public Component
@@ -265,6 +316,8 @@ public:
     void     OnRigidbodyChanged(GameObject& obj); // Rigidbody2D 추가·제거
     uint64_t BodyOf(const GameObject& obj) const;
     void     ShapeAdded(GameObject& obj, int delta);
+    // 충돌체 모양을 모두 지울 때 접촉 기록 정리. rebuilding = 곧바로 다시 만든다 (계속 닿아 있으면 Exit·Enter 를 보내지 않음)
+    void     ForgetColliderTouches(Collider2D* collider, bool rebuilding);
     // 조인트: 첫 계산 전에 연결 (상대 몸체가 준비될 때까지 기다린다)
     void     AddPendingJoint(Joint2D* joint);
     void     RemovePendingJoint(Joint2D* joint);

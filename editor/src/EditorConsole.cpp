@@ -9,12 +9,14 @@
 #include "ce/Console.h"
 #include "ce/GameObject.h"
 #include "ce/MediaComponents.h"
+#include "ce/Physics2D.h"
 #include "ce/Project.h"
 #include "ce/Reflection.h"
 #include "ce/World.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 
@@ -462,6 +464,68 @@ void InstallCommands()
                  const Vec3 s{ clampScale(x), clampScale(a.Float("y", x)), clampScale(a.Float("z", x)) };
                  mr->SetBoneScale(index, s);
                  out.Print("%s.%s 크기 = %.3f %.3f %.3f (덮어쓰기 %zu개)", o->name.c_str(), bone.c_str(), s.x, s.y, s.z, mr->BoneScaleCount());
+             });
+    Register("collider2d.info", "<name:object>", "2D 다각형 충돌체 상태 (꼭짓점·볼록 조각·교차 여부·플레이 중 모양 수)", [](const Args& a, Output& out) {
+        GameObject* o = Need(a, out);
+        if (!o) return;
+        auto* pc = o->GetComponent<PolygonCollider2D>();
+        if (!pc) {
+            out.Error("%s 에 PolygonCollider2D 가 없습니다", o->name.c_str());
+            return;
+        }
+        std::vector<Vec2> pts;
+        std::vector<std::vector<Vec2>> pieces;
+        bool simple = true;
+        const bool okPts = pc->Points(pts);
+        const bool okPieces = pc->Pieces(pieces, &simple);
+        size_t maxVerts = 0;
+        for (const auto& p : pieces) maxVerts = std::max(maxVerts, p.size());
+        out.Print("points=%zu pieces=%zu maxPieceVerts=%zu simple=%d valid=%d shapes=%zu", pts.size(), pieces.size(), maxVerts,
+                  simple ? 1 : 0, (okPts && okPieces) ? 1 : 0, pc->ShapeCount());
+    });
+    Register("collider2d.set", "<name:object> <points:string...>",
+             "2D 다각형 충돌체 점 바꾸기 (\"x y; x y; ...\", 실행 취소 가능). 플레이 중이면 모양을 바로 다시 만든다", [](const Args& a, Output& out) {
+                 GameObject* o = Need(a, out);
+                 if (!o) return;
+                 auto* pc = o->GetComponent<PolygonCollider2D>();
+                 if (!pc) {
+                     out.Error("%s 에 PolygonCollider2D 가 없습니다", o->name.c_str());
+                     return;
+                 }
+                 g_ctx->BeginChange("2D 다각형 점");
+                 pc->points = a.Str("points");
+                 pc->RebuildIfPlaying();
+                 g_ctx->MarkDirty();
+                 std::vector<std::vector<Vec2>> pieces;
+                 const bool ok = pc->Pieces(pieces);
+                 if (!ok) out.Error("점이 잘못됐습니다 (\"x y; x y; ...\" 3점 이상)");
+                 else out.Print("%s: 볼록 조각 %zu개, 모양 %zu개", o->name.c_str(), pieces.size(), pc->ShapeCount());
+             });
+    Register("collider2d.fit", "<name:object> [tolerance:float] [maxPoints:int]",
+             "2D 다각형 충돌체를 스프라이트 현재 칸의 불투명 외곽에 맞춘다 (실행 취소 가능). tolerance = 단순화 허용 픽셀(기본 1.5)",
+             [](const Args& a, Output& out) {
+                 GameObject* o = Need(a, out);
+                 if (!o) return;
+                 auto* pc = o->GetComponent<PolygonCollider2D>();
+                 if (!pc) {
+                     out.Error("%s 에 PolygonCollider2D 가 없습니다", o->name.c_str());
+                     return;
+                 }
+                 const std::string before = pc->points;
+                 if (!pc->FitToSprite(a.Float("tolerance", 1.5f), 8, a.Int("maxPoints", 32))) {
+                     out.Error("맞추지 못했습니다 (SpriteRenderer·텍스처·불투명 픽셀 확인, 반복 타일 스프라이트는 안 됨)");
+                     return;
+                 }
+                 const std::string after = pc->points;
+                 pc->points = before; // 실행 취소 스냅샷은 바뀌기 전 값으로
+                 g_ctx->BeginChange("2D 다각형 외곽 맞추기");
+                 pc->points = after;
+                 g_ctx->MarkDirty();
+                 std::vector<std::vector<Vec2>> pieces;
+                 std::vector<Vec2> pts;
+                 pc->Points(pts);
+                 pc->Pieces(pieces);
+                 out.Print("%s: 꼭짓점 %zu개, 볼록 조각 %zu개", o->name.c_str(), pts.size(), pieces.size());
              });
     // ── 편집 ──
     Register("undo", "", "실행 취소", [](const Args&, Output& out) {

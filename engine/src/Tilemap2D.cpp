@@ -268,7 +268,7 @@ void TilemapCollider2D::BeginPlay()
     Build();
 }
 
-void TilemapCollider2D::EndPlay() { Release(); }
+void TilemapCollider2D::EndPlay() { Release(false); }
 
 void TilemapCollider2D::Tick(float /*dt*/)
 {
@@ -276,17 +276,18 @@ void TilemapCollider2D::Tick(float /*dt*/)
     if (tm && tm->Version() != m_builtVersion) Build(); // 실행 중 칸이 바뀜 (스크립트가 SetTile)
 }
 
-void TilemapCollider2D::Release()
+void TilemapCollider2D::Release(bool rebuilding)
 {
     PhysicsWorld2D* p = PhysicsFor(*this);
     if (p) {
+        p->ForgetColliderTouches(this, rebuilding); // 칸이 바뀌어 다시 만들 때는 계속 닿아 있으면 알림 없음
         for (uint64_t s : m_shapes) {
             const b2ShapeId id = b2LoadShapeId(s);
             if (b2Shape_IsValid(id)) b2DestroyShape(id, true);
         }
         if (!m_shapes.empty()) {
             p->ShapeAdded(*Owner(), -static_cast<int>(m_shapes.size()));
-            p->ReleaseBodyIfUnused(*Owner());
+            if (!rebuilding) p->ReleaseBodyIfUnused(*Owner()); // 다시 만들 때는 몸체 유지
         }
     }
     m_shapes.clear();
@@ -295,13 +296,16 @@ void TilemapCollider2D::Release()
 
 void TilemapCollider2D::Build()
 {
-    Release();
+    Release(true);
     const auto* tm = Owner()->GetComponent<Tilemap>();
     PhysicsWorld2D* p = PhysicsFor(*this);
     if (!tm || !p) return;
     m_builtVersion = tm->Version();
     const auto& rects = tm->SolidRects();
-    if (rects.empty()) return;
+    if (rects.empty()) {
+        p->ReleaseBodyIfUnused(*Owner());
+        return;
+    }
     const uint64_t body = p->AcquireBody(*Owner());
     if (!body) return;
     const Mat4 m = Owner()->WorldMatrix();

@@ -17,6 +17,8 @@
 #include "ce/Input.h"
 #include "ce/Log.h"
 #include "ce/Serialization.h"
+#include "ce/Console.h"
+#include "ce/Physics2D.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // DockBuilder API
@@ -637,10 +639,24 @@ void EditorApp::FocusSelected()
     }
 }
 
+// UE "show collision" 대응: PIE 게임 카메라 화면에도 2D 충돌체 외곽을 그린다 (시연·디버그)
+CE_CONSOLE_VAR(bool, g_showCollision, "show.collision", false, "PIE 게임 화면에 2D 충돌체 외곽선 표시");
+
 void EditorApp::BuildEditorLines()
 {
     m_lines.Clear();
-    if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) return; // 게임 화면에는 에디터 보조선 없음
+    if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) { // 게임 화면에는 에디터 보조선 없음 (show.collision 이면 2D 충돌체만)
+        if (g_showCollision) {
+            const uint64_t sel = m_ctx.SelectedId();
+            m_ctx.ActiveWorld().ForEach([&](GameObject& o) {
+                if (!o.active) return false;
+                for (const auto& c : o.Components())
+                    if (c->enabled && c->IsA<Collider2D>()) c->DrawGizmos(m_lines, o.Id() == sel);
+                return true;
+            });
+        }
+        return;
+    }
     World& world = m_ctx.ActiveWorld();
     const uint64_t selId = m_ctx.SelectedId();
     if (m_viewportClient.Is2D() && m_ctx.showGrid) m_viewportClient.Draw2DGrid(m_lines);

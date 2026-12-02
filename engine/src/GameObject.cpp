@@ -67,13 +67,21 @@ Component* GameObject::AddComponent(const TypeInfo& type)
     return raw;
 }
 
-Component* GameObject::AddComponentWithRequirements(const TypeInfo& type)
+Component* GameObject::AddComponentWithRequirements(const TypeInfo& type, const std::function<void(Component*)>& configure)
 {
     // 필수 컴포넌트를 다 붙일 때까지 이 오브젝트가 해제되지 않게 정리를 미룬다
     std::optional<World::DeferScope> defer;
     if (m_world && m_world->IsPlaying()) defer.emplace(*m_world);
     Component* c = AddComponent(type);
-    if (c) AddRequiredComponents(type);
+    if (c) {
+        AddRequiredComponents(type);
+        if (configure) configure(c);
+        for (const TypeInfo* t = &type; t; t = t->super) // 가장 구체적인 타입의 초기화 하나만
+            if (t->onAdded) {
+                t->onAdded(c);
+                break;
+            }
+    }
     return c;
 }
 

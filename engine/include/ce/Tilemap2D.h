@@ -92,7 +92,7 @@ protected:
 
 private:
     void Build();
-    void Release();
+    void Release(bool rebuilding);
     std::vector<uint64_t> m_shapes;
     uint64_t m_builtVersion = ~0ull;
 };

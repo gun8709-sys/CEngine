@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <unordered_map>
 
 #include <box2d/box2d.h>
 
+#include "ce/Asset.h"
 #include "ce/DebugDraw.h"
 #include "ce/Events.h"
+#include "ce/Geometry2D.h"
 #include "ce/Log.h"
 #include "ce/Sprite2D.h"
 #include "ce/UI.h"
@@ -81,6 +84,18 @@ CE_IMPLEMENT_CLASS(CircleCollider2D, "2D 원 충돌체")
 CE_IMPLEMENT_CLASS(CapsuleCollider2D, "2D 캡슐 충돌체")
 {
     type.Property(&CapsuleCollider2D::size, "size", "크기(m)").Range(0.001f, 100000.0f).Speed(0.01f).Tooltip("전체 너비·높이 (세로 캡슐)");
+}
+
+CE_IMPLEMENT_CLASS(PolygonCollider2D, "2D 다각형 충돌체")
+{
+    // 붙일 때 스프라이트가 있으면 그림 외곽으로 (초기 points 를 받았으면 그대로)
+    type.OnAdded([](Object* added) {
+        auto* pc = static_cast<PolygonCollider2D*>(added);
+        if (pc->points == PolygonCollider2D::kDefaultPoints) pc->FitToSprite();
+    });
+    type.Property(&PolygonCollider2D::points, "points", "꼭짓점(m)")
+        .Multiline()
+        .Tooltip("로컬 꼭짓점 \"x y; x y; ...\" (3점 이상, 순서대로 이은 외곽). 오목하면 볼록 조각으로 나눠 붙인다");
 }
 
 CE_IMPLEMENT_CLASS(Joint2D, "2D 조인트")
@@ -295,6 +310,82 @@ struct PhysicsWorld2D::Impl
         if (rb->bullet != b.bullet) b2Body_SetBullet(b.id, b.bullet = rb->bullet);
     }
 
+    // 한 충돌체가 모양 여러 개(다각형 조각·타일맵 사각형)를 가질 수 있으므로 충돌체 쌍마다 닿은 모양 수를 센다.
+    // 0→1 일 때만 Enter, 1→0 일 때만 Exit 를 보낸다 (조각 경계를 넘을 때 Exit→Enter 가 끼지 않게)
+    struct TouchKey
+    {
+        Collider2D* a;
+        Collider2D* b;
+        bool        trigger;
+        bool operator==(const TouchKey& o) const { return a == o.a && b == o.b && trigger == o.trigger; }
+    };
+    struct TouchKeyHash
+    {
+        size_t operator()(const TouchKey& k) const
+        {
+            const size_t h1 = std::hash<const void*>()(k.a), h2 = std::hash<const void*>()(k.b);
+            return h1 ^ (h2 * 0x9E3779B97F4A7C15ull) ^ (k.trigger ? 0x5bd1e995u : 0u);
+        }
+    };
+    struct Touch
+    {
+        int  count = 0;
+        bool rebuilding = false; // 모양을 다시 만드는 중 (새 모양이 닿으면 Enter 없이 이어 간다)
+    };
+    std::unordered_map<TouchKey, Touch, TouchKeyHash> touching;
+    // 접촉은 방향이 없으므로 주소 순으로 (모양 쌍마다 A·B 순서가 다를 수 있다). 트리거는 (센서, 방문자) 그대로
+    static TouchKey Key(Collider2D* a, Collider2D* b, bool trigger)
+    {
+        if (!trigger && std::less<Collider2D*>()(b, a)) std::swap(a, b);
+        return { a, b, trigger };
+    }
+
+    void TouchBegin(EventKind kind, Collider2D* a, Collider2D* b, const Vec2& n)
+    {
+        const bool trigger = kind == EventKind::TriggerBegin;
+        Touch& t = touching[Key(a, b, trigger)];
+        if (++t.count == 1 && !t.rebuilding) events.push_back({ kind, a, b, n });
+        t.rebuilding = false;
+    }
+    void TouchEnd(EventKind kind, Collider2D* a, Collider2D* b)
+    {
+        const bool trigger = kind == EventKind::TriggerEnd;
+        const auto it = touching.find(Key(a, b, trigger));
+        if (it == touching.end()) return;
+        if (--it->second.count > 0) return;
+        if (!it->second.rebuilding) events.push_back({ kind, a, b, { 0, 0 } });
+        touching.erase(it);
+    }
+    // 다시 만들기 뒤 첫 계산에서 새 모양이 닿지 않은 쌍은 이제 끝난 것
+    void FinishRebuilds()
+    {
+        for (auto it = touching.begin(); it != touching.end();) {
+            if (it->second.rebuilding && it->second.count <= 0) {
+                events.push_back({ it->first.trigger ? EventKind::TriggerEnd : EventKind::ContactEnd, it->first.a, it->first.b, { 0, 0 } });
+                it = touching.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    // 충돌체의 모양을 모두 지울 때. rebuilding 이면 쌍을 남겨 두고 수만 0 으로 (바로 다시 만든다)
+    void ForgetCollider(Collider2D* c, bool rebuilding)
+    {
+        for (auto it = touching.begin(); it != touching.end();) {
+            if (it->first.a != c && it->first.b != c) {
+                ++it;
+            } else if (rebuilding) {
+                it->second.count = 0;
+                it->second.rebuilding = true;
+                ++it;
+            } else {
+                it = touching.erase(it);
+            }
+        }
+        if (!rebuilding) // 아직 보내지 않은 알림도 버린다 (해제된 충돌체를 가리키지 않게)
+            events.erase(std::remove_if(events.begin(), events.end(), [c](const Event& e) { return e.a == c || e.b == c; }), events.end());
+    }
+
     void CollectEvents()
     {
         const b2ContactEvents ce = b2World_GetContactEvents(id);
@@ -310,23 +401,23 @@ struct PhysicsWorld2D::Impl
             }
             Collider2D* a = ColliderOf(sa);
             Collider2D* b = ColliderOf(sb);
-            if (a && b) events.push_back({ EventKind::ContactBegin, a, b, n });
+            if (a && b) TouchBegin(EventKind::ContactBegin, a, b, n);
         }
         for (int i = 0; i < ce.endCount; ++i) {
             Collider2D* a = ColliderOf(ce.endEvents[i].shapeIdA);
             Collider2D* b = ColliderOf(ce.endEvents[i].shapeIdB);
-            if (a && b) events.push_back({ EventKind::ContactEnd, a, b, { 0, 0 } });
+            if (a && b) TouchEnd(EventKind::ContactEnd, a, b);
         }
         const b2SensorEvents se = b2World_GetSensorEvents(id);
         for (int i = 0; i < se.beginCount; ++i) {
             Collider2D* s = ColliderOf(se.beginEvents[i].sensorShapeId);
             Collider2D* v = ColliderOf(se.beginEvents[i].visitorShapeId);
-            if (s && v) events.push_back({ EventKind::TriggerBegin, s, v, { 0, 0 } });
+            if (s && v) TouchBegin(EventKind::TriggerBegin, s, v, { 0, 0 });
         }
         for (int i = 0; i < se.endCount; ++i) {
             Collider2D* s = ColliderOf(se.endEvents[i].sensorShapeId);
             Collider2D* v = ColliderOf(se.endEvents[i].visitorShapeId);
-            if (s && v) events.push_back({ EventKind::TriggerEnd, s, v, { 0, 0 } });
+            if (s && v) TouchEnd(EventKind::TriggerEnd, s, v);
         }
     }
 
@@ -473,6 +564,8 @@ void PhysicsWorld2D::ShapeAdded(GameObject& obj, int delta)
     if (auto it = m->bodies.find(&obj); it != m->bodies.end()) it->second.shapes = std::max(0, it->second.shapes + delta);
 }
 
+void PhysicsWorld2D::ForgetColliderTouches(Collider2D* collider, bool rebuilding) { m->ForgetCollider(collider, rebuilding); }
+
 void PhysicsWorld2D::ReleaseBodyIfUnused(GameObject& obj)
 {
     auto it = m->bodies.find(&obj);
@@ -572,6 +665,7 @@ void PhysicsWorld2D::Step(float dt)
         for (auto& [obj, b] : m->bodies)
             if (b.enabled && b.type != BodyType2D::Static) b.cur = BodyPose(b.id);
         m->CollectEvents();
+        m->FinishRebuilds();
     }
     m_stepsLastFrame = n;
     if (n > 0) // 목표에 도달한 키네마틱은 멈춘다 (다음 계산에서 계속 미끄러지지 않게)
@@ -740,6 +834,7 @@ void Collider2D::EndPlay()
 {
     if (!m_shape) return;
     if (PhysicsWorld2D* p = PhysicsOf(*this)) {
+        p->ForgetColliderTouches(this, false);
         const b2ShapeId s = LoadShape(m_shape);
         if (b2Shape_IsValid(s)) b2DestroyShape(s, true);
         p->ShapeAdded(*Owner(), -1);
@@ -861,6 +956,223 @@ void CapsuleCollider2D::LocalOutline(std::vector<Vec2>& pts) const
         const float a = kPhysPi + kPhysPi * static_cast<float>(i) / kHalf;
         pts.push_back({ offset.x + std::cos(a) * r, offset.y - hs + std::sin(a) * r });
     }
+}
+
+// ─── PolygonCollider2D ──────────────────────────────────────────────────────
+
+// points 문자열이 바뀔 때만 다시 읽고 나눈다 (플랫포머 이동·기즈모가 매 프레임 묻는다). 메인 스레드 전용
+const PolygonCollider2D::Parsed& PolygonCollider2D::Cached() const
+{
+    if (m_parsed.valid && m_parsed.source == points) return m_parsed;
+    Parsed& c = m_parsed;
+    c = Parsed{};
+    c.valid = true;
+    c.source = points;
+    if (!geom2d::ParsePoints(points, c.points)) {
+        c.points.clear();
+        return c;
+    }
+    if (c.points.size() > 256) { // 분해 비용 상한 (n²)
+        c.points.resize(256);
+        c.truncated = true;
+    }
+    if (!geom2d::Normalize(c.points)) {
+        c.points.clear();
+        return c;
+    }
+    c.simple = geom2d::IsSimple(c.points);
+    if (!c.simple || !geom2d::DecomposeConvex(c.points, c.pieces, B2_MAX_POLYGON_VERTICES)) {
+        // 변이 교차하면 (또는 분해 실패) 볼록 껍질. 8점이 넘으면 다시 나눈다
+        c.simple = false;
+        const std::vector<Vec2> hull = geom2d::ConvexHull(c.points);
+        if (hull.size() < 3 || !geom2d::DecomposeConvex(hull, c.pieces, B2_MAX_POLYGON_VERTICES)) c.pieces.clear();
+    }
+    return c;
+}
+
+bool PolygonCollider2D::Points(std::vector<Vec2>& out) const
+{
+    out = Cached().points;
+    return out.size() >= 3;
+}
+
+void PolygonCollider2D::SetPoints(const std::vector<Vec2>& pts)
+{
+    points = geom2d::FormatPoints(pts);
+    RebuildIfPlaying();
+}
+
+void PolygonCollider2D::RebuildIfPlaying()
+{
+    if (!m_inPlay) return;
+    // 모양만 다시 만든다 (몸체·속도·조인트 유지, 계속 닿아 있으면 알림 없음)
+    RemoveShapes(true);
+    BuildShapes();
+}
+
+bool PolygonCollider2D::Pieces(std::vector<std::vector<Vec2>>& out, bool* simple) const
+{
+    const Parsed& c = Cached();
+    out = c.pieces;
+    if (simple) *simple = c.simple;
+    for (auto& piece : out)
+        for (Vec2& p : piece) p = { p.x + offset.x, p.y + offset.y };
+    return !out.empty();
+}
+
+uint64_t PolygonCollider2D::CreateShape(uint64_t /*body*/, const Vec2& /*scale*/) { return 0; } // 여러 모양은 BeginPlay 에서
+
+void PolygonCollider2D::BeginPlay()
+{
+    if (!PhysicsOf(*this) || m_inPlay) return;
+    m_inPlay = true;
+    BuildShapes();
+}
+
+void PolygonCollider2D::EndPlay()
+{
+    RemoveShapes(false);
+    m_inPlay = false;
+}
+
+void PolygonCollider2D::BuildShapes()
+{
+    PhysicsWorld2D* p = PhysicsOf(*this);
+    if (!p || !m_shapes.empty()) return;
+    const Parsed& c = Cached();
+    if (c.pieces.empty()) {
+        CE_LOGW(Physics, "%s: 2D 다각형 충돌체 점이 잘못됐습니다 (\"x y; x y; ...\" 3점 이상)", Owner()->name.c_str());
+        p->ReleaseBodyIfUnused(*Owner());
+        return;
+    }
+    if (!c.simple) CE_LOGW(Physics, "%s: 2D 다각형 충돌체 변이 서로 교차해 볼록 껍질로 대신합니다", Owner()->name.c_str());
+    if (c.truncated) CE_LOGW(Physics, "%s: 2D 다각형 충돌체 꼭짓점이 256개를 넘어 뒤를 버렸습니다", Owner()->name.c_str());
+    const uint64_t body = p->AcquireBody(*Owner());
+    if (!body) return;
+    const Vec2 scale = WorldScale2D(*Owner());
+    const b2ShapeDef def = MakeShapeDef(*this);
+    const b2BodyId bid = LoadBody(body);
+    b2Vec2 v[B2_MAX_POLYGON_VERTICES];
+    size_t dropped = 0;
+    for (const auto& piece : c.pieces) {
+        int n = 0;
+        for (const Vec2& q : piece)
+            if (n < B2_MAX_POLYGON_VERTICES) v[n++] = { (q.x + offset.x) * scale.x, (q.y + offset.y) * scale.y };
+        const b2Hull hull = b2ComputeHull(v, n);
+        if (hull.count < 3) { // 너무 작거나 납작한 조각 (Box2D 용접 거리 0.005m 미만)
+            ++dropped;
+            continue;
+        }
+        const b2Polygon poly = b2MakePolygon(&hull, 0.0f);
+        m_shapes.push_back(b2StoreShapeId(b2CreatePolygonShape(bid, &def, &poly)));
+    }
+    if (dropped)
+        CE_LOGW(Physics, "%s: 2D 다각형 충돌체 조각 %zu/%zu 개가 너무 작아(0.005m 미만) 빠졌습니다", Owner()->name.c_str(), dropped,
+                c.pieces.size());
+    if (m_shapes.empty()) {
+        p->ReleaseBodyIfUnused(*Owner());
+        return;
+    }
+    m_shape = m_shapes.front();
+    p->ShapeAdded(*Owner(), static_cast<int>(m_shapes.size()));
+}
+
+void PolygonCollider2D::RemoveShapes(bool rebuilding)
+{
+    if (PhysicsWorld2D* p = PhysicsOf(*this)) {
+        p->ForgetColliderTouches(this, rebuilding);
+        for (uint64_t s : m_shapes) {
+            const b2ShapeId id = LoadShape(s);
+            if (b2Shape_IsValid(id)) b2DestroyShape(id, true);
+        }
+        if (!m_shapes.empty()) p->ShapeAdded(*Owner(), -static_cast<int>(m_shapes.size()));
+        if (!rebuilding) p->ReleaseBodyIfUnused(*Owner()); // 다시 만들 때는 몸체(속도·조인트)를 유지
+    }
+    m_shapes.clear();
+    m_shape = 0;
+}
+
+void PolygonCollider2D::LocalOutline(std::vector<Vec2>& pts) const
+{
+    std::vector<Vec2> raw;
+    if (!Points(raw)) return;
+    for (const Vec2& p : raw) pts.push_back({ p.x + offset.x, p.y + offset.y });
+}
+
+void PolygonCollider2D::WorldPieceBounds(std::vector<std::pair<Vec2, Vec2>>& out) const
+{
+    const Mat4 m = Owner()->WorldMatrix();
+    for (const auto& piece : Cached().pieces) { // 매 프레임 불리므로 복사 없이
+        Vec2 mn{ 1e30f, 1e30f }, mx{ -1e30f, -1e30f };
+        for (const Vec2& q : piece) {
+            const Vec2 p{ q.x + offset.x, q.y + offset.y };
+            const float x = m.m[0] * p.x + m.m[4] * p.y + m.m[12];
+            const float y = m.m[1] * p.x + m.m[5] * p.y + m.m[13];
+            mn = { std::min(mn.x, x), std::min(mn.y, y) };
+            mx = { std::max(mx.x, x), std::max(mx.y, y) };
+        }
+        out.push_back({ mn, mx });
+    }
+}
+
+void PolygonCollider2D::DrawGizmos(DebugLines& lines, bool selected) const
+{
+    Collider2D::DrawGizmos(lines, selected); // 외곽선
+    if (!selected) return;
+    // 선택하면 볼록 조각 나눔선도 (흐리게)
+    std::vector<std::vector<Vec2>> pieces;
+    if (!Pieces(pieces) || pieces.size() < 2) return;
+    const Mat4 m = Owner()->WorldMatrix();
+    const Color col{ 0.35f, 0.85f, 0.45f, 0.35f };
+    for (const auto& piece : pieces)
+        for (size_t i = 0; i < piece.size(); ++i) {
+            const Vec2& a = piece[i];
+            const Vec2& b = piece[(i + 1) % piece.size()];
+            lines.Line(m.TransformPoint({ a.x, a.y, 0.0f }), m.TransformPoint({ b.x, b.y, 0.0f }), col, false);
+        }
+}
+
+bool PolygonCollider2D::FitToSprite(float tolerancePx, int alphaThreshold, int maxPoints)
+{
+    const auto* sr = Owner()->GetComponent<SpriteRenderer>();
+    if (!sr || sr->IsTiling()) return false;
+    auto tex = AssetManager::Get<TextureAsset>(sr->texture);
+    if (!tex || !tex->width || !tex->height || tex->pixels.size() < static_cast<size_t>(tex->width) * tex->height * 4) return false;
+    float u0, v0, u1, v1, x0, y0, x1, y1;
+    sr->FrameUV(u0, v0, u1, v1);
+    sr->LocalRect(x0, y0, x1, y1);
+    const float W = static_cast<float>(tex->width), H = static_cast<float>(tex->height);
+    if (std::fabs(u1 - u0) * W < 1.0f || std::fabs(v1 - v0) * H < 1.0f) return false;
+    const int px0 = static_cast<int>(std::floor(std::min(u0, u1) * W + 0.5f)), px1 = static_cast<int>(std::floor(std::max(u0, u1) * W + 0.5f));
+    const int py0 = static_cast<int>(std::floor(std::min(v0, v1) * H + 0.5f)), py1 = static_cast<int>(std::floor(std::max(v0, v1) * H + 0.5f));
+    const std::vector<Vec2> outline =
+        geom2d::TraceAlphaOutline(tex->pixels.data(), static_cast<int>(tex->width), static_cast<int>(tex->height), px0, py0, px1, py1, alphaThreshold);
+    if (outline.size() < 3) return false;
+    // 픽셀 → 로컬 (m). UV 가 뒤집혀 있으면 (flipX/flipY) 나눗셈 부호가 알아서 뒤집는다. v=0 이 위 = y1
+    const auto toLocal = [&](const std::vector<Vec2>& px) {
+        std::vector<Vec2> local;
+        local.reserve(px.size());
+        for (const Vec2& q : px) {
+            const float tx = (q.x / W - u0) / (u1 - u0);
+            const float ty = (q.y / H - v0) / (v1 - v0);
+            local.push_back({ x0 + tx * (x1 - x0), y1 - ty * (y1 - y0) });
+        }
+        return local;
+    };
+    // 단순화는 픽셀 공간에서 (가로·세로 픽셀 크기가 달라도 허용 거리가 같다).
+    // 허용 거리를 키워 가며 maxPoints 이하 + 단순 다각형인 결과를 찾는다 (단순화가 변을 교차시키면 그 허용은 건너뜀)
+    std::vector<Vec2> best;
+    for (float tol = std::max(tolerancePx, 0.5f); tol < 4096.0f; tol *= 1.5f) {
+        std::vector<Vec2> s = toLocal(geom2d::SimplifyClosed(outline, tol));
+        if (!geom2d::Normalize(s) || !geom2d::IsSimple(s)) continue;
+        best = std::move(s);
+        if (static_cast<int>(best.size()) <= std::max(maxPoints, 3)) break;
+    }
+    if (best.size() < 3 || static_cast<int>(best.size()) > std::max(maxPoints, 3)) best = geom2d::ConvexHull(toLocal(outline));
+    if (best.size() < 3) return false;
+    for (Vec2& p : best) p = { p.x - offset.x, p.y - offset.y }; // points 는 offset 제외
+    SetPoints(best);
+    return true;
 }
 
 // ─── Collectible2D ──────────────────────────────────────────────────────────

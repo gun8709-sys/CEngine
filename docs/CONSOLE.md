@@ -71,6 +71,8 @@ CE_CONSOLE_VAR(float, g_enemySpeed, "enemy.speed", 1.0f, "적 이동 속도 배�
 | `obj.spawn <kind> [name]` · `obj.set <obj> <name\|active\|position\|rotation\|scale> <값>` | 생성·트랜스폼 (`position 1 2 3`) |
 | `comp.add <obj> <type>` · `comp.remove <obj> <comp>` · `comp.set <obj> <comp> <prop> <값>` | 컴포넌트 (속성 후보에 현재 값) |
 | `types [filter]` | 컴포넌트 추가 메뉴의 타입 |
+| `collider2d.fit <obj> [tolerance] [maxPoints]` · `collider2d.set <obj> <점...>` · `collider2d.info <obj>` | 2D 다각형 충돌체: 스프라이트 외곽에 맞추기 · 점 바꾸기(플레이 중이면 모양 즉시 재생성) · 상태. 모두 실행 취소 가능 |
+| `show.collision [bool]` | PIE 게임 화면에도 2D 충돌체 외곽선 표시 (UE `show collision` 대응) |
 | `model.bonescale <obj> <뼈\|clear> [x] [y] [z]` | 개발 도구: 뼈에 축별 크기를 곱한다 (저장·실행 취소 없음, 자식도 따라감, 메시를 바꾸면 해제). 비균등 스케일 스키닝 법선 확인용 — 컬링 경계·뼈 보조선은 반영 안 함 |
 | `undo` · `redo` | 실행 취소 |
 | `hotreload` · `livecoding <bool>` | C++ 모듈 핫 리로드 |

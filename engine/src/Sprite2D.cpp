@@ -362,6 +362,16 @@ void PlatformerController2D::Tick(float dt)
                 rects.clear();
                 tc->WorldRects(rects);
                 for (const TileRect& r : rects) boxes.push_back({ r.x0, r.y0, r.x1, r.y1, false, nullptr });
+            } else if (c->enabled && c->IsA<PolygonCollider2D>()) {
+                // 오목 다각형은 볼록 조각마다 상자 (L자 발판의 빈 곳에 서지 않게). 경사는 상자로 근사
+                const auto* pc = static_cast<const PolygonCollider2D*>(c.get());
+                if (pc->isTrigger || (selfCol && !selfCol->LayersCollide(*pc))) continue;
+                static thread_local std::vector<std::pair<Vec2, Vec2>> pieces;
+                pieces.clear();
+                pc->WorldPieceBounds(pieces);
+                auto* rb = g.GetComponent<Rigidbody2D>();
+                const bool dyn = rb && rb->enabled && rb->bodyType == BodyType2D::Dynamic;
+                for (const auto& [mn, mx] : pieces) boxes.push_back({ mn.x, mn.y, mx.x, mx.y, dyn, dyn ? rb : nullptr });
             } else if (c->enabled && c->IsA<Collider2D>()) {
                 const auto* col = static_cast<const Collider2D*>(c.get());
                 if (col->isTrigger || (selfCol && !selfCol->LayersCollide(*col))) continue;

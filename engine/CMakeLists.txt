@@ -11,6 +11,7 @@ add_library(ce_engine STATIC
     src/Components.cpp
     src/Sprite2D.cpp
     src/Physics2D.cpp
+    src/Geometry2D.cpp
     src/Tilemap2D.cpp
     src/Events.cpp
     src/Console.cpp

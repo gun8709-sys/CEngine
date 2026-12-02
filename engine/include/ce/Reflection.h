@@ -108,12 +108,19 @@ struct TypeInfo
     std::vector<PropertyInfo> properties;    // 이 클래스가 선언한 것만 (부모 것은 super 로)
     bool                   hiddenInEditor = false; // "컴포넌트 추가" 목록에서 숨김
     std::vector<ComponentRequirement> requirements; // 이 클래스가 선언한 것만 (부모 것은 super 로)
+    void (*onAdded)(Object* added) = nullptr; // 에디터·MCP·AddComponentWithRequirements 로 붙인 직후 (씬 읽기는 제외) — Unity Reset 대응
 
     // 클래스 기본 오브젝트 (UE CDO 대응): factory 로 한 번 만들어(처음 부를 때) 프로그램 끝까지 둔다.
     // 델타 직렬화가 "기본값과 같은 속성은 쓰지 않는다" 를 판단하는 기준. 추상 타입이면 nullptr. 메인 스레드에서 부른다
     const Object* DefaultObject() const;
     // CDO 가 이미 만들어졌는지 (만들지 않고 확인, 핫 리로드 vtable 점검용)
     bool          HasDefaultObject() const;
+
+    TypeInfo& OnAdded(void (*fn)(Object*))
+    {
+        onAdded = fn;
+        return *this;
+    }
 
     TypeInfo& Require(const TypeInfo& base, const TypeInfo* defaultType = nullptr, void (*init)(Object*) = nullptr)
     {
