@@ -16,7 +16,7 @@ CE_IMPLEMENT_CLASS(EngineSettings, "엔진 설정")
     type.Property(&EngineSettings::collisionLineWidth, "collisionLineWidth", "충돌체 선 굵기")
         .Range(EngineSettings::kMinCollisionWidth, EngineSettings::kMaxCollisionWidth)
         .Category("뷰포트")
-        .Tooltip("2D·3D 충돌체 외곽선 굵기 (화면 픽셀). 선을 클릭해 오브젝트를 고를 수 있다");
+        .Tooltip("2D·3D 충돌체 외곽선 굵기 (화면 픽셀, 100% 배율 기준). 선을 클릭해 오브젝트를 고를 수 있다");
     type.Property(&EngineSettings::showMeshColliders, "showMeshColliders", "메시 충돌체 항상 표시")
         .Category("뷰포트")
         .Tooltip("끄면 메시(큐브 등)에 붙은 3D 상자 충돌체는 선택했을 때만 그린다. 메시 없는 충돌체(보이지 않는 벽·영역)와 2D 충돌체는 항상 그린다");

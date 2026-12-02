@@ -195,6 +195,8 @@ void FirstPersonController::BeginPlay()
     m_spawnYaw = m_yaw;
     m_velY = 0.0f;
     m_onGround = false;
+    m_jumpBuffer = 0.0f;
+    m_sinceGround = 1.0f;
     m_cameraId = 0;
     if (auto* cam = o->GetComponentInChildren<CameraComponent>()) {
         GameObject* camObj = cam->Owner();
@@ -214,10 +216,22 @@ GameObject* FindInSubtree(GameObject& root, uint64_t id)
 }
 } // namespace
 
-bool FirstPersonController::Overlaps(const Vec3& mn, const Vec3& mx) const
+bool FirstPersonController::OverlapsXZ(const Box& b) const
 {
-    return m_pos.x + radius > mn.x && m_pos.x - radius < mx.x && m_pos.y + height > mn.y && m_pos.y < mx.y &&
-           m_pos.z + radius > mn.z && m_pos.z - radius < mx.z;
+    return m_pos.x + radius > b.mn.x && m_pos.x - radius < b.mx.x && m_pos.z + radius > b.mn.z && m_pos.z - radius < b.mx.z;
+}
+
+bool FirstPersonController::Overlaps(const Box& b) const { return OverlapsXZ(b) && m_pos.y + height > b.mn.y && m_pos.y < b.mx.y; }
+
+bool FirstPersonController::GroundBelow(float gap, float& outTop) const
+{
+    bool found = false;
+    for (const Box& b : m_boxes)
+        if (OverlapsXZ(b) && b.mx.y <= m_pos.y + 1e-5f && b.mx.y >= m_pos.y - gap && (!found || b.mx.y > outTop)) {
+            outTop = b.mx.y;
+            found = true;
+        }
+    return found;
 }
 
 // 축 하나씩 움직이고 겹친 상자 면에 붙인다 (축 분리 AABB 충돌)
@@ -228,15 +242,13 @@ void FirstPersonController::MoveAxis(int axis, float delta)
     p += delta;
     const float extentMin = axis == 1 ? 0.0f : radius;
     const float extentMax = axis == 1 ? height : radius;
-    for (const BoxCollider* b : m_colliders) {
-        Vec3 mn, mx;
-        b->WorldAabb(mn, mx);
-        if (!Overlaps(mn, mx)) continue;
+    for (const Box& b : m_boxes) {
+        if (!Overlaps(b)) continue;
         if (delta > 0.0f) {
-            p = mn[axis] - extentMax - kSkin;
+            p = b.mn[axis] - extentMax - kSkin;
             if (axis == 1) m_velY = 0.0f; // 머리 부딪힘
         } else {
-            p = mx[axis] + extentMin + kSkin;
+            p = b.mx[axis] + extentMin + kSkin;
             if (axis == 1) { m_velY = 0.0f; m_onGround = true; } // 착지
         }
     }
@@ -247,13 +259,17 @@ void FirstPersonController::Tick(float dt)
     GameObject* o = Owner();
     World* world = o->GetWorld();
 
-    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider
-    m_colliders.clear();
+    // 충돌 대상: 자기 자신·자식을 제외한 활성 BoxCollider. 월드 AABB 는 이 Tick 동안 변하지 않으므로 한 번만 계산
+    m_boxes.clear();
     world->ForEach([&](GameObject& g) {
         if (!g.active) return false;
         if (&g == o || g.IsDescendantOf(o)) return true;
         for (const auto& c : g.Components())
-            if (c->enabled && c->IsA<BoxCollider>()) m_colliders.push_back(static_cast<const BoxCollider*>(c.get()));
+            if (c->enabled && c->IsA<BoxCollider>()) {
+                Box b;
+                static_cast<const BoxCollider*>(c.get())->WorldAabb(b.mn, b.mx);
+                m_boxes.push_back(b);
+            }
         return true;
     });
 
@@ -271,9 +287,16 @@ void FirstPersonController::Tick(float dt)
     const bool run = Input::KeyDown(SDL_SCANCODE_LSHIFT) || Input::KeyDown(SDL_SCANCODE_RSHIFT);
     const float speed = walkSpeed * (run ? runMultiplier : 1.0f);
 
-    if (Input::JumpPressed() && m_onGround) {
+    // 점프: 눌림은 한 프레임뿐이라 착지 직전에 누른 것도 잠깐 기억하고(버퍼), 발판에서 막 떨어진 직후도 허용(코요테).
+    // 둘 다 시간 기준이라 프레임률과 무관하다 (2D PlatformerController2D 와 같은 방식)
+    constexpr float kJumpBuffer = 0.1f, kCoyote = 0.1f;
+    m_jumpBuffer = Input::JumpPressed() ? kJumpBuffer : std::max(m_jumpBuffer - dt, 0.0f);
+    m_sinceGround = m_onGround ? 0.0f : m_sinceGround + dt;
+    if (m_jumpBuffer > 0.0f && m_sinceGround <= kCoyote && m_velY <= 0.0f) {
         m_velY = jumpSpeed;
         m_onGround = false;
+        m_jumpBuffer = 0.0f;
+        m_sinceGround = kCoyote + 1.0f; // 같은 체공 중 다시 뛰지 않게
     }
 
     m_pos = o->WorldPosition(); // 에디터(Details)나 다른 컴포넌트가 옮겼으면 반영
@@ -282,6 +305,13 @@ void FirstPersonController::Tick(float dt)
     m_velY -= gravity * dt;
     m_onGround = false;
     MoveAxis(1, m_velY * dt);
+    // 바닥 붙임: 착지하면 kSkin 만큼 떠서 멈추므로, 프레임이 빠르면(dt 작음) 몇 프레임 동안 바닥에 닿지 않은 것으로 나왔다.
+    // 발밑 2*kSkin 안에 윗면이 있으면 그 위(kSkin)에 붙여 서 있게 한다
+    if (float top = 0.0f; !m_onGround && m_velY <= 0.0f && GroundBelow(2.0f * kSkin, top)) {
+        m_pos.y = top + kSkin;
+        m_velY = 0.0f;
+        m_onGround = true;
+    }
 
     if (m_pos.y < world->settings.killZ) { // 떨어지면 시작 위치로
         m_pos = m_spawn;

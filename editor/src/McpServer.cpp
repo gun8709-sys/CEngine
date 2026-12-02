@@ -28,6 +28,8 @@
 #include "ce/dev/InputTools.h"
 #include "ce/dev/McpServer.h"
 #include "ce/dev/SceneTools.h"
+#include "imgui.h"
+#include "imgui_internal.h" // GImGui->NavWindow (editor_get_state 진단)
 
 #include <algorithm>
 #include <cctype>
@@ -268,7 +270,11 @@ const std::vector<Tool>& Tools()
                            { "playingInEditor", c.IsPlayingInEditor() }, { "paused", c.IsPaused() },
                            { "externalProcesses", c.ExternalProcessCount() }, { "playMode", PlayModeName(c.play.mode) },
                            { "selected", sel ? IdStr(sel->Id()) : "" }, { "selectedAsset", c.selectedAsset },
-                           { "objectCount", c.ActiveWorld().ObjectCount() }, { "contentDir", AssetManager::ContentDir() } };
+                           { "objectCount", c.ActiveWorld().ObjectCount() }, { "contentDir", AssetManager::ContentDir() },
+                           // 입력 재현 진단: 텍스트 칸이 키보드를 잡고 있으면 단축키(Ctrl+Z 등)가 막힌다
+                           { "viewportPixelScale", t.app.Frame().pixelScale }, // 보조선 굵기 배율 (화면 배율)
+                           { "uiTextInput", ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput },
+                           { "uiFocusedWindow", (ImGui::GetCurrentContext() && GImGui->NavWindow) ? std::string(GImGui->NavWindow->RootWindow->Name) : std::string() } };
           } },
         { "list_types", "리플렉션에 등록된 컴포넌트·앙상블 태스크·애셋 타입과 속성 목록 (속성 이름·종류·범위·열거값)",
           R"({"kind":{"type":"string","enum":["component","task","asset","all"]}})",

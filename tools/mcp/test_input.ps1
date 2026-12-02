@@ -116,8 +116,14 @@ $n0 = (M scene_list_objects).Count
 M object_create @{ kind = "cube"; name = "InputTest_Cube" } | Out-Null
 Wait 100
 Check ((M scene_list_objects).Count -eq $n0 + 1) "큐브 생성됨"
-M editor_input @{ action = "click"; x = $cx; y = ($cy - 200) } | Out-Null # 콘솔 칸 밖 (텍스트 입력 포커스 해제)
+$st0 = M editor_get_state
+Check ($st0.PSObject.Properties.Name -contains 'uiTextInput' -and $st0.uiTextInput -eq $true) "Enter 뒤에도 콘솔 칸이 입력 중"
+# 콘솔 칸 밖 = 뷰포트 왼쪽 위 빈 곳 (텍스트 입력 포커스 해제). 고정 픽셀 오프셋은 창 크기에 따라 로그 검색 칸을 눌러 버린다
+$vr = (M viewport_world_to_screen @{ points = @(, @(0, 0, 0)) }).rect
+M editor_input @{ action = "click"; x = ($vr[0] + 40); y = ($vr[1] + 60) } | Out-Null
 Wait 300
+$st1 = M editor_get_state
+Check ($st1.uiTextInput -eq $false) "바깥 클릭 → 텍스트 입력 해제 (포커스 창: $($st1.uiFocusedWindow))"
 M editor_input @{ action = "key"; key = "Z"; mods = "ctrl" } | Out-Null
 Wait 400
 $n1 = (M scene_list_objects).Count

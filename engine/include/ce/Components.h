@@ -106,8 +106,11 @@ public:
     bool  OnGround() const { return m_onGround; }
 
 private:
+    struct Box { Vec3 mn, mx; }; // 충돌 상자 월드 AABB (Tick 마다 한 번 계산)
     void MoveAxis(int axis, float delta);
-    bool Overlaps(const Vec3& mn, const Vec3& mx) const;
+    bool OverlapsXZ(const Box& b) const;
+    bool Overlaps(const Box& b) const;
+    bool GroundBelow(float gap, float& outTop) const; // 발밑 gap 안의 가장 높은 충돌 상자 윗면
 
     Vec3  m_pos;
     Vec3  m_spawn;
@@ -117,7 +120,9 @@ private:
     float m_velY = 0.0f;
     bool  m_onGround = false;
     uint64_t m_cameraId = 0; // 시점 카메라 오브젝트 ID (포인터는 카메라가 Destroy 되면 무효 → 매 Tick 다시 찾는다)
-    std::vector<const BoxCollider*> m_colliders; // 프레임마다 갱신
+    float m_jumpBuffer = 0.0f;  // 점프 눌림 기억 (초)
+    float m_sinceGround = 1.0f; // 땅을 떠난 뒤 지난 시간 (초)
+    std::vector<Box> m_boxes;   // 프레임마다 갱신
 };
 
 // 일정 속도로 회전 (데모용 게임 로직)

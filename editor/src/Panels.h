@@ -48,6 +48,7 @@ struct ViewportFrame
     Camera                camera;
     bool                  visible = false;
     bool                  usingGameCamera = false; // PIE 에서 씬 카메라로 그리는 중
+    float                 pixelScale = 1.0f;       // 렌더 픽셀 / 화면(논리) 픽셀 (HiDPI 배율). 보조선 굵기에 곱한다
 };
 
 // Viewport (UE Level Viewport / Unity Scene+Game View):

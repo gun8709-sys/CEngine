@@ -122,10 +122,11 @@ struct LineHit
     float       dist = 1e30f; // 선 중심까지 렌더 픽셀
     float       ndcZ = 1.0f;  // 가장 가까운 점의 깊이
 };
-LineHit PickCollisionLine(World& world, const Camera& cam, float px, float py, float rw, float rh, float widthPx, bool showMeshColliders)
+LineHit PickCollisionLine(World& world, const Camera& cam, float px, float py, float rw, float rh, float widthPx, bool showMeshColliders,
+                          float pixelScale)
 {
     const Mat4 viewProj = cam.ViewProjMatrix(rw / rh); // 렌더와 같은 가로세로 비
-    const float tolerance = std::max(widthPx * 0.5f + 3.0f, 5.0f); // 렌더 픽셀
+    const float tolerance = std::max(widthPx * 0.5f + 3.0f * pixelScale, 5.0f * pixelScale); // 렌더 픽셀 (여유는 화면 픽셀 기준)
     static DebugLines s_tmp;
     LineHit best;
     best.dist = tolerance;
@@ -508,6 +509,14 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     // 렌더 타깃은 프레임버퍼 픽셀 기준 (고DPI 화면에서 흐려지지 않게)
     const ImVec2 fb = ImGui::GetWindowViewport()->FramebufferScale;
+    {
+        // 보조선 굵기 배율 = 창의 표시 배율 (픽셀 밀도 × 콘텐츠 배율). Windows 150% → 1.5, macOS Retina → 2.
+        // FramebufferScale 은 Windows 에서 항상 1 이라 쓰지 않는다 (UI 도 콘텐츠 배율로 키운다)
+        const ImGuiViewport* wvp = ImGui::GetWindowViewport();
+        SDL_Window* win = SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(wvp->PlatformHandle)));
+        const float ds = win ? SDL_GetWindowDisplayScale(win) : 0.0f;
+        frame.pixelScale = ds > 0.0f ? ds : (fb.x > 0.0f ? fb.x : 1.0f);
+    }
     frame.wantW = static_cast<uint32_t>(std::lround(std::max(avail.x, 1.0f) * (fb.x > 0 ? fb.x : 1.0f)));
     frame.wantH = static_cast<uint32_t>(std::lround(std::max(avail.y, 1.0f) * (fb.y > 0 ? fb.y : 1.0f)));
     const float aspect = avail.y > 0 ? avail.x / avail.y : 1.0f;
@@ -667,7 +676,8 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
             GameObject* lineHit = nullptr;
             if (!uiHit && ctx.showGizmoIcons) {
                 const EngineSettings& es = EngineSettings::Get();
-                const LineHit lh = PickCollisionLine(world, frame.camera, px, py, rw, rh, es.collisionLineWidth, es.showMeshColliders);
+                const float widthPx = es.collisionLineWidth * frame.pixelScale; // 설정은 화면(논리) 픽셀, 판정은 렌더 픽셀
+                const LineHit lh = PickCollisionLine(world, frame.camera, px, py, rw, rh, widthPx, es.showMeshColliders, frame.pixelScale);
                 lineHit = lh.obj;
                 if (lineHit && boundsHit && boundsHit != lineHit) {
                     // 앞 물체에 가려진 선은 고르지 않는다 (카메라 앞쪽 거리 비교, 5cm 여유 — 2D 같은 평면은 통과)
@@ -676,7 +686,7 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
                     const Vec3 camPos = frame.camera.Position(), fwd = frame.camera.ForwardVec();
                     const bool occluded = Dot(lineAt - camPos, fwd) > Dot(boundsAt - camPos, fwd) + 0.05f;
                     // 다른 물체 위에서는 여유 없이 선 굵기 안을 눌렀을 때만 (바닥·타일맵 선이 위 물체 클릭을 가로채지 않게)
-                    const bool loose = lh.dist > es.collisionLineWidth * 0.5f + 1.0f;
+                    const bool loose = lh.dist > widthPx * 0.5f + frame.pixelScale;
                     if (occluded || loose) lineHit = nullptr;
                 }
             }

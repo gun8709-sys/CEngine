@@ -648,7 +648,7 @@ CE_CONSOLE_VAR(bool, g_showCollision, "show.collision", false, "PIE 게임 화�
 void EditorApp::BuildEditorLines()
 {
     m_lines.Clear();
-    m_lines.collisionWidth = EngineSettings::Get().collisionLineWidth;
+    m_lines.collisionWidth = EngineSettings::Get().collisionLineWidth * m_frame.pixelScale; // 설정은 화면(논리) 픽셀, 그리기는 렌더 픽셀
     m_lines.showMeshColliders = EngineSettings::Get().showMeshColliders;
     if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) { // 게임 화면에는 에디터 보조선 없음 (show.collision 이면 충돌체만)
         if (g_showCollision) {
@@ -691,10 +691,10 @@ void EditorApp::BuildEditorLines()
         const Color orange{ 1.0f, 0.6f, 0.1f, 1.0f };
         Vec3 mn, mx;
         if (DrawableLocalBounds(*sel, mn, mx)) {
-            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true, 2.0f); // 2px: 같은 자리 굵은 충돌선 위에서도 주황 심이 보이게 (굵은 위 선 중 마지막)
+            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true, 2.0f * m_frame.pixelScale); // 2px: 같은 자리 굵은 충돌선 위에서도 주황 심이 보이게 (굵은 위 선 중 마지막)
         } else {
             const Vec3 p = sel->WorldPosition();
-            m_lines.Box(Mat4::Identity(), p - Vec3{ 0.2f, 0.2f, 0.2f }, p + Vec3{ 0.2f, 0.2f, 0.2f }, orange, true, 2.0f);
+            m_lines.Box(Mat4::Identity(), p - Vec3{ 0.2f, 0.2f, 0.2f }, p + Vec3{ 0.2f, 0.2f, 0.2f }, orange, true, 2.0f * m_frame.pixelScale);
         }
         // 자식들은 옅게
         const Color childCol{ 1.0f, 0.6f, 0.1f, 0.35f };

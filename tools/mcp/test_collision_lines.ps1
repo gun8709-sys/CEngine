@@ -48,12 +48,15 @@ try {
     Check ($pxPerM -gt 100) "시험 배율 확인 (1m = $([Math]::Round($pxPerM))px)"
     Check ((ClickAt $a) -eq "ColWall") "스프라이트 위에 걸친 충돌체 오른쪽 변 클릭 → ColWall"
     Check ((ClickAt (Screen 2.8 -0.2 0)) -eq "ColCover") "변에서 떨어진 스프라이트 안쪽 클릭 → ColCover"
-    # 스프라이트 위에서는 선 굵기(반 2px) 안만 선 우선 — 4.5px 옆은 스프라이트
-    Check ((ClickAt @(($a[0] + 4.5), $a[1])) -eq "ColCover") "스프라이트 위 선에서 4.5px 옆 → ColCover (선이 가로채지 않음)"
+    # 굵기 4 기준(렌더 픽셀 = 화면 배율 s 배): 다른 물체 위에서는 반 굵기+1 = 3s 안만 선 우선, 빈 곳 여유는 반 굵기+3 = 5s
+    $s = [double](M editor_get_state).viewportPixelScale
+    if ($s -le 0) { $s = 1 }
+    $o1 = 4 * $s; $o2 = 8 * $s
+    Check ((ClickAt @(($a[0] + $o1), $a[1])) -eq "ColCover") ("스프라이트 위 선에서 {0:N1}px 옆 → ColCover (선이 가로채지 않음, 배율 {1})" -f $o1, $s)
     # 빈 곳: 여유(반 굵기 + 3px) 안이면 선, 밖이면 아무것도 아님
     $e = Screen -1 -1 0
-    Check ((ClickAt @($e[0], ($e[1] + 4))) -eq "ColWall") "빈 곳 아래 변 4px 바깥 → ColWall (여유 안)"
-    Check ((ClickAt @($e[0], ($e[1] + 12))) -eq "") "빈 곳 아래 변 12px 바깥 → 선택 없음 (여유 밖)"
+    Check ((ClickAt @($e[0], ($e[1] + $o1))) -eq "ColWall") ("빈 곳 아래 변 {0:N1}px 바깥 → ColWall (여유 안)" -f $o1)
+    Check ((ClickAt @($e[0], ($e[1] + $o2))) -eq "") ("빈 곳 아래 변 {0:N1}px 바깥 → 선택 없음 (여유 밖)" -f $o2)
 
     # 3) 3D: BoxCollider 만 있는 오브젝트 (원근 카메라)
     M scene_new @{ force = $true } | Out-Null
