@@ -8,12 +8,14 @@
 #include "ce/Components.h"
 #include "ce/Console.h"
 #include "ce/GameObject.h"
+#include "ce/MediaComponents.h"
 #include "ce/Project.h"
 #include "ce/Reflection.h"
 #include "ce/World.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <filesystem>
 
 namespace ce::editor {
@@ -193,6 +195,17 @@ void InstallCandidates()
         }
         return v;
     }, "Content/ 기준 씬 경로");
+    Console::RegisterCandidates("bone", [](const std::string&, const std::vector<std::string>& previous) {
+        Cands v{ { "clear", "모든 뼈 크기 해제" } };
+        GameObject* o = previous.empty() ? nullptr : FindObj(previous[0]);
+        auto* mr = o ? o->GetComponent<ModelRenderer>() : nullptr;
+        if (auto skel = mr ? mr->Skeleton() : nullptr)
+            for (const auto& b : skel->bones) {
+                v.emplace_back(b.name, b.parent >= 0 ? skel->bones[b.parent].name : std::string("(루트)"));
+                if (v.size() >= 500) break;
+            }
+        return v;
+    }, "앞 인자 오브젝트 ModelRenderer 스켈레톤의 뼈 이름");
     Console::RegisterCandidates("component", [](const std::string&, const std::vector<std::string>&) {
         Cands v;
         for (const TypeInfo* t : ComponentTypes()) v.emplace_back(t->name, t->displayName);
@@ -414,6 +427,42 @@ void InstallCommands()
             if (f.empty() || Lower(t->name).find(f) != std::string::npos || Lower(t->displayName).find(f) != std::string::npos)
                 out.Print("%-28s %s", t->name, t->displayName);
     });
+    // ── 스키닝 (개발 도구) ──
+    Register("model.bonescale", "<name:object> <bone:bone> [x:float] [y:float] [z:float]",
+             "뼈에 축별 크기를 곱한다 (저장·실행 취소 없음, 자식 뼈도 따라감, y·z 생략 = x). bone 을 clear 로 주면 모두 해제. 비균등 스케일 스키닝 법선 확인용 — 컬링 경계·뼈 보조선은 반영 안 함",
+             [](const Args& a, Output& out) {
+                 GameObject* o = Need(a, out);
+                 if (!o) return;
+                 auto* mr = o->GetComponent<ModelRenderer>();
+                 if (!mr) {
+                     out.Error("%s 에 ModelRenderer 가 없습니다", o->name.c_str());
+                     return;
+                 }
+                 const std::string bone = a.Str("bone");
+                 if (Lower(bone) == "clear") {
+                     mr->ClearBoneScales();
+                     out.Print("%s 뼈 크기 해제", o->name.c_str());
+                     return;
+                 }
+                 auto skel = mr->Skeleton();
+                 int index = -1;
+                 if (skel)
+                     for (size_t i = 0; i < skel->bones.size(); ++i)
+                         if (skel->bones[i].name == bone) {
+                             index = static_cast<int>(i); // 같은 이름이 여럿이면 첫 뼈
+                             break;
+                         }
+                 if (index < 0) {
+                     out.Error("뼈가 없습니다: %s", bone.c_str());
+                     return;
+                 }
+                 // 0 이면 뼈 행렬이 특이해져 역행렬·법선이 깨지므로 절댓값 하한 0.001 (부호는 유지 — 음수 = 거울)
+                 auto clampScale = [](float v) { return std::fabs(v) < 0.001f ? (v < 0.0f ? -0.001f : 0.001f) : v; };
+                 const float x = a.Float("x", 1.0f);
+                 const Vec3 s{ clampScale(x), clampScale(a.Float("y", x)), clampScale(a.Float("z", x)) };
+                 mr->SetBoneScale(index, s);
+                 out.Print("%s.%s 크기 = %.3f %.3f %.3f (덮어쓰기 %zu개)", o->name.c_str(), bone.c_str(), s.x, s.y, s.z, mr->BoneScaleCount());
+             });
     // ── 편집 ──
     Register("undo", "", "실행 취소", [](const Args&, Output& out) {
         g_ctx->Undo();

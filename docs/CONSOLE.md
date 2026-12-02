@@ -48,7 +48,7 @@ CE_CONSOLE_VAR(float, g_enemySpeed, "enemy.speed", 1.0f, "적 이동 속도 배�
 | `...` (예: `[text:string...]`) | 마지막 인자가 공백을 포함한 나머지 전부 |
 | `int` `float` `bool` `string` | 기본 형식 (bool 은 on/off · 1/0 · true/false · 켬/끔) |
 | `enum(a\|b\|c)` | 정해진 값 중 하나 (대소문자 무시, 후보로 표시) |
-| 그 밖의 이름 | 후보 형식: `command` · `logcat` (엔진), `object` · `scene` · `component` · `objcomponent` · `compprop` · `mcptool` · `mcpargs` (에디터) |
+| 그 밖의 이름 | 후보 형식: `command` · `logcat` (엔진), `object` · `scene` · `component` · `objcomponent` · `compprop` · `mcptool` · `mcpargs` · `bone`(앞 인자 오브젝트의 뼈 이름) (에디터) |
 
 - 함수로 등록: `Console::Register(이름, 사용법, 설명, [](const Args&, Output&){...})`, `Console::RegisterVar(이름, &변수, 설명, onChange)`
 - 새 후보 형식: `Console::RegisterCandidates("item", [](const std::string& prefix, const std::vector<std::string>& previous) { return {{"값", "설명"}}; }, "아이템 ID")`
@@ -71,6 +71,7 @@ CE_CONSOLE_VAR(float, g_enemySpeed, "enemy.speed", 1.0f, "적 이동 속도 배�
 | `obj.spawn <kind> [name]` · `obj.set <obj> <name\|active\|position\|rotation\|scale> <값>` | 생성·트랜스폼 (`position 1 2 3`) |
 | `comp.add <obj> <type>` · `comp.remove <obj> <comp>` · `comp.set <obj> <comp> <prop> <값>` | 컴포넌트 (속성 후보에 현재 값) |
 | `types [filter]` | 컴포넌트 추가 메뉴의 타입 |
+| `model.bonescale <obj> <뼈\|clear> [x] [y] [z]` | 개발 도구: 뼈에 축별 크기를 곱한다 (저장·실행 취소 없음, 자식도 따라감, 메시를 바꾸면 해제). 비균등 스케일 스키닝 법선 확인용 — 컬링 경계·뼈 보조선은 반영 안 함 |
 | `undo` · `redo` | 실행 취소 |
 | `hotreload` · `livecoding <bool>` | C++ 모듈 핫 리로드 |
 | `mcp <도구> [JSON]` | **모든 MCP 도구**를 직접 호출. 도구를 고른 뒤 `Tab` 을 누르면 스키마로 만든 JSON 틀이 들어간다 |

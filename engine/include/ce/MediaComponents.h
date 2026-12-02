@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "ce/Asset.h"
@@ -29,6 +30,10 @@ public:
     const std::vector<Mat4>& SkinMatrices();
     // Animator 가 계산한 모델 공간 뼈 행렬을 넣는다
     void SetPose(const std::vector<Mat4>& modelBones);
+    // 개발 도구: 뼈에 축별 크기를 곱한다 (저장 안 함, 자식 뼈도 따라감). 비균등 스케일 스키닝 확인용 — 콘솔 model.bonescale
+    void SetBoneScale(int bone, const Vec3& scale);
+    void ClearBoneScales();
+    size_t BoneScaleCount() const { return m_boneScale.size(); }
     void LocalBounds(Vec3& mn, Vec3& mx) const;
     void DrawGizmos(DebugLines& lines, bool selected) const override;
 
@@ -38,6 +43,8 @@ private:
     std::vector<Mat4> m_modelBones;
     std::string       m_poseMeshGuid; // 포즈가 계산된 메시 (메시가 바뀌면 바인드 포즈로 다시)
     std::weak_ptr<MeshAsset> m_poseMesh; // 같은 GUID 를 다시 임포트하면 새 인스턴스 — 뼈 수가 바뀔 수 있어 다시 계산
+    std::vector<std::pair<int, Vec3>> m_boneScale; // SetBoneScale (뼈 번호, 크기)
+    std::weak_ptr<MeshAsset> m_boneScaleMesh; // 덮어쓰기를 건 메시 — 메시를 바꾸거나 다시 임포트하면 뼈 번호가 어긋나므로 해제
 };
 
 // 애니메이션 재생기 (UE AnimSingleNode / Unity Animation 대응). 같은 오브젝트의 ModelRenderer 에 포즈를 넣는다.

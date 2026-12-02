@@ -84,18 +84,65 @@ void ModelRenderer::SetPose(const std::vector<Mat4>& modelBones)
     m_skin.clear();
 }
 
+void ModelRenderer::SetBoneScale(int bone, const Vec3& scale)
+{
+    if (bone < 0) return;
+    if (m_boneScaleMesh.lock() != Mesh()) m_boneScale.clear(); // 다른 메시에 걸었던 번호는 버린다
+    m_boneScaleMesh = Mesh();
+    for (auto& [b, s] : m_boneScale)
+        if (b == bone) {
+            s = scale;
+            m_skin.clear();
+            return;
+        }
+    m_boneScale.emplace_back(bone, scale);
+    m_skin.clear();
+}
+
+void ModelRenderer::ClearBoneScales()
+{
+    m_boneScale.clear();
+    m_skin.clear();
+}
+
 const std::vector<Mat4>& ModelRenderer::SkinMatrices()
 {
     EnsureBindPose();
     if (!m_modelBones.empty()) {
         auto m = Mesh();
+        if (!m_boneScale.empty() && m_boneScaleMesh.lock() != m) {
+            m_boneScale.clear();
+            m_skin.clear();
+        }
         // 다시 임포트로 역바인드 수가 바뀌면 캐시가 낡았으므로 다시 채운다
         if (m && (m_skin.empty() || m_skin.size() != m->inverseBind.size())) {
+            // 뼈 크기 덮어쓰기: 뼈 i 의 모델 행렬 M 에 대해 D = M * S * M^-1 을 i 와 그 자손 모두에 곱한다
+            // (자기 축 기준 크기. 자식은 위치와 크기를 함께 물려받아 회전된 자식에는 전단이 생긴다). 부모 번호가 항상 자기보다 앞이라 앞에서부터 한 번 돌면 된다
+            const std::vector<Mat4>* bones = &m_modelBones;
+            std::vector<Mat4> scaled;
+            auto skel = m_boneScale.empty() ? nullptr : Skeleton();
+            if (skel && skel->bones.size() == m_modelBones.size()) {
+                scaled = m_modelBones;
+                const size_t nb = scaled.size();
+                std::vector<char> inSub(nb, 0); // 이번 덮어쓰기 뼈의 서브트리 소속
+                for (const auto& [bone, s] : m_boneScale) {
+                    if (bone < 0 || static_cast<size_t>(bone) >= nb) continue;
+                    const Mat4 d = scaled[bone] * Mat4::Scale(s) * scaled[bone].Inverse();
+                    std::fill(inSub.begin(), inSub.end(), char(0));
+                    for (size_t b = static_cast<size_t>(bone); b < nb; ++b) {
+                        const int p = skel->bones[b].parent;
+                        if (b != static_cast<size_t>(bone) && (p < 0 || !inSub[p])) continue;
+                        inSub[b] = 1;
+                        scaled[b] = d * scaled[b];
+                    }
+                }
+                bones = &scaled;
+            }
             // 스켈레톤 뼈 수와 역바인드 수가 다를 수 있다 (다른 스켈레톤 연결·손상). 정점 뼈 인덱스는
             // 역바인드 수 미만으로 검증돼 있으므로 그 수만큼 채우고, 포즈가 없는 뼈는 바인드 포즈(단위 행렬)로
-            const size_t n = std::min(m_modelBones.size(), m->inverseBind.size());
+            const size_t n = std::min(bones->size(), m->inverseBind.size());
             m_skin.assign(m->inverseBind.size(), Mat4::Identity());
-            for (size_t i = 0; i < n; ++i) m_skin[i] = m_modelBones[i] * m->inverseBind[i];
+            for (size_t i = 0; i < n; ++i) m_skin[i] = (*bones)[i] * m->inverseBind[i];
         }
     }
     return m_skin;
