@@ -378,8 +378,8 @@ void PlatformerController2D::Tick(float dt)
                                     (Input::KeyDown(SDL_SCANCODE_A) || Input::KeyDown(SDL_SCANCODE_LEFT) ? 1.0f : 0.0f) + Input::MoveX(),
                                 -1.0f, 1.0f);
     const bool run = Input::KeyDown(SDL_SCANCODE_LSHIFT) || Input::KeyDown(SDL_SCANCODE_RSHIFT);
-    const bool jumpPressed = Input::KeyPressed(SDL_SCANCODE_SPACE) || Input::KeyPressed(SDL_SCANCODE_W) || Input::KeyPressed(SDL_SCANCODE_UP);
-    const bool jumpDown = Input::KeyDown(SDL_SCANCODE_SPACE) || Input::KeyDown(SDL_SCANCODE_W) || Input::KeyDown(SDL_SCANCODE_UP);
+    const bool jumpPressed = Input::JumpPressed() || Input::KeyPressed(SDL_SCANCODE_W) || Input::KeyPressed(SDL_SCANCODE_UP);
+    const bool jumpDown = Input::JumpDown() || Input::KeyDown(SDL_SCANCODE_W) || Input::KeyDown(SDL_SCANCODE_UP);
 
     // 좌우: 목표 속도로 가속 (공중은 덜)
     const float target = in * moveSpeed * (run ? runMultiplier : 1.0f);

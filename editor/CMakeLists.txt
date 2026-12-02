@@ -44,6 +44,7 @@ add_executable(ce_editor
     src/EditorGc.h
     src/EditorGc.cpp
     src/HotReload.h
+    src/DevInput.cpp
     src/HotReload.cpp
     src/EditorConsole.h
     src/EditorConsole.cpp

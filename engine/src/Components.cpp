@@ -253,11 +253,12 @@ void FirstPersonController::Tick(float dt)
         return true;
     });
 
-    m_yaw += Input::MouseDeltaX() * lookSensitivity;
-    m_pitch = std::clamp(m_pitch - Input::MouseDeltaY() * lookSensitivity, -kMaxPitch, kMaxPitch);
+    constexpr float kPadLookDegPerSec = 180.0f; // 게임패드 오른쪽 스틱 끝까지 = 초당 180도
+    m_yaw += Input::MouseDeltaX() * lookSensitivity + Input::LookX() * kPadLookDegPerSec * dt;
+    m_pitch = std::clamp(m_pitch - Input::MouseDeltaY() * lookSensitivity - Input::LookY() * kPadLookDegPerSec * dt, -kMaxPitch, kMaxPitch);
 
     const float fw = (Input::KeyDown(SDL_SCANCODE_W) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_S) ? 1.0f : 0.0f) + Input::MoveY();
-    const float rt = (Input::KeyDown(SDL_SCANCODE_D) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_A) ? 1.0f : 0.0f) + Input::MoveX(); // + 터치 스틱
+    const float rt = (Input::KeyDown(SDL_SCANCODE_D) ? 1.0f : 0.0f) - (Input::KeyDown(SDL_SCANCODE_A) ? 1.0f : 0.0f) + Input::MoveX(); // + 터치 스틱·패드 왼쪽 스틱
     const float yr = m_yaw * kDegToRad;
     float mx = std::sin(yr) * fw + std::cos(yr) * rt; // 수평 이동만
     float mz = -std::cos(yr) * fw + std::sin(yr) * rt;
@@ -266,7 +267,7 @@ void FirstPersonController::Tick(float dt)
     const bool run = Input::KeyDown(SDL_SCANCODE_LSHIFT) || Input::KeyDown(SDL_SCANCODE_RSHIFT);
     const float speed = walkSpeed * (run ? runMultiplier : 1.0f);
 
-    if (Input::KeyPressed(SDL_SCANCODE_SPACE) && m_onGround) {
+    if (Input::JumpPressed() && m_onGround) {
         m_velY = jumpSpeed;
         m_onGround = false;
     }

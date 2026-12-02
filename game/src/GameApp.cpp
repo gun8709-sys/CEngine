@@ -6,6 +6,7 @@
 #include "ce/Project.h"
 #include "ce/Steam.h"
 #include "ce/Input.h"
+#include "ce/InputSim.h"
 #include "ce/Log.h"
 #include "ce/Serialization.h"
 
@@ -159,6 +160,12 @@ void GameApp::UpdateUIPointer()
     if (!held) m_suppressUIDown = false; // 다시 잡은 클릭을 뗐다
     const bool down = held && !m_suppressUIDown;
     UISystem& ui = m_world.UI();
+    float simX = 0, simY = 0;
+    bool simDown = false;
+    if (InputSim::GetPointer(simX, simY, simDown)) { // 개발용 가상 포인터 (렌더 픽셀)
+        ui.SetPointer(simX, simY, simDown, true, static_cast<float>(pw), static_cast<float>(ph));
+        return;
+    }
     if (m_mouseCaptured) ui.SetPointer(pw * 0.5f, ph * 0.5f, down, true, static_cast<float>(pw), static_cast<float>(ph));
     else ui.SetPointer(mx * density, my * density, down, (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MOUSE_FOCUS) != 0, static_cast<float>(pw), static_cast<float>(ph));
     if (m_mouseCaptured && ui.WantsCursor()) SetMouseCaptured(false); // 메뉴 화면이면 커서를 보인다

@@ -54,6 +54,8 @@ add_library(ce_engine STATIC
     include/ce/Console.h
     include/ce/DebugDraw.h
     include/ce/Input.h
+    include/ce/InputSim.h
+    include/ce/EnumFlags.h
     include/ce/Serialization.h
     include/ce/DemoScene.h
     include/ce/Project.h

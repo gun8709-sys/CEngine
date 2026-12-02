@@ -1,6 +1,7 @@
 #include "EditorApp.h"
 #include "EditorGc.h"
 #include "EditorConsole.h"
+#include "DevInput.h"
 #include "HotReload.h"
 #include "EditorLog.h"
 #include "EditorStyle.h"
@@ -190,6 +191,8 @@ SDL_AppResult EditorApp::HandleEvent(const SDL_Event& event)
 {
     ImGui_ImplSDL3_ProcessEvent(&event);
     m_viewportClient.OnSdlEvent(event);
+    // 게임패드 연결은 PIE·마우스 잡기와 상관없이 따라간다 (PIE 를 시작하기 전에 꽂은 패드도 열리게)
+    if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) Input::ProcessEvent(event);
 
     if (m_ctx.IsPlayingInEditor()) {
         if (m_ctx.IsPieMouseCaptured()) Input::ProcessEvent(event);
@@ -724,6 +727,7 @@ SDL_AppResult EditorApp::Tick()
     const Uint64 uiStart = SDL_GetPerformanceCounter();
     ImGui_ImplSDLGPU3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    DevInput::BeforeImGuiNewFrame(); // MCP editor_input: 예약 실행 + 포인터 덮어쓰기 (백엔드가 넣은 실제 커서보다 뒤)
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();
 

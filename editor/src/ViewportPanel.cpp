@@ -5,6 +5,7 @@
 #include "AssetWidgets.h"
 #include "HotReload.h"
 #include "ce/Components.h"
+#include "ce/InputSim.h"
 #include "ce/MediaComponents.h"
 #include "ce/Sprite2D.h"
 #include "ce/Tilemap2D.h"
@@ -579,7 +580,11 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
     if (pie) {
         UISystem& ui = world.UI();
         const float rw = static_cast<float>(frame.renderer->Width()), rh = static_cast<float>(frame.renderer->Height());
-        if (ctx.IsPieMouseCaptured()) {
+        float simX = 0, simY = 0;
+        bool simDown = false;
+        if (InputSim::GetPointer(simX, simY, simDown)) {
+            ui.SetPointer(simX, simY, simDown, true, rw, rh); // MCP input_mouse 가상 포인터 (렌더 픽셀)
+        } else if (ctx.IsPieMouseCaptured()) {
             ui.SetPointer(rw * 0.5f, rh * 0.5f, (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0, true, rw, rh);
             if (ui.WantsCursor()) ctx.ReleasePieMouse(); // 메뉴 캔버스(커서 표시)가 켜지면 마우스를 놓는다
         } else if (hovered && avail.x > 0 && avail.y > 0) {

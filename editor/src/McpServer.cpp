@@ -2,6 +2,7 @@
 #include "EditorApp.h"
 #include "EditorContext.h"
 #include "EditorLog.h"
+#include "DevInput.h"
 #include "HotReload.h"
 #include "Packager.h"
 #include "Panels.h"
@@ -1173,6 +1174,48 @@ const std::vector<Tool>& Tools()
               }
               return json{ { "width", w }, { "height", h }, { "nodes", out } };
           } },
+        // ─── 개발용 입력 재현 (docs/INPUT_SIM.md) ───
+        { "input_key",
+          "게임 키보드 입력 재현 (PIE 게임이 ce::Input 으로 읽음, 마우스 잡기 불필요). key = SDL 키 이름(W·Space·Left Shift·Up·F1·sc:44), "
+          "action tap(기본, holdMs 뒤 뗌)|down|up, atMs = 지연",
+          R"({"key":{"type":"string"},"action":{"type":"string","enum":["tap","down","up"]},"holdMs":{"type":"number"},"atMs":{"type":"number"}})",
+          [](ToolCtx&, const json& a) { return DevInput::Key(a); } },
+        { "input_mouse",
+          "게임 마우스 입력 재현. action move(dx·dy 상대 이동 = 시점)|down|up|click(holdMs)|wheel(wheel)|pointer(x·y 게임 UI 포인터, 게임 렌더 픽셀 — "
+          "input_state 의 viewport 크기)|pointer_off. button left|right|middle|x1|x2. down·up·click 에 x·y 를 주면 포인터도 옮김",
+          R"({"action":{"type":"string","enum":["move","down","up","click","wheel","pointer","pointer_off"]},"button":{"type":"string"},"dx":{"type":"number"},"dy":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"wheel":{"type":"number"},"holdMs":{"type":"number"},"atMs":{"type":"number"}})",
+          [](ToolCtx&, const json& a) { return DevInput::Mouse(a); } },
+        { "input_touch",
+          "게임 터치 입력 재현 (x·y 는 화면 0..1, 왼쪽 절반 끌기 = 이동 스틱, 오른쪽 절반 끌기 = 시점, 오른쪽 탭 = 점프). "
+          "action tap|down|move|up|swipe(x·y → toX·toY 를 durationMs 동안)|hold(swipe 뒤 holdMs 머묾). id = 손가락 번호(여러 손가락)",
+          R"({"action":{"type":"string","enum":["tap","down","move","up","swipe","hold"]},"id":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"toX":{"type":"number"},"toY":{"type":"number"},"durationMs":{"type":"number"},"holdMs":{"type":"number"},"atMs":{"type":"number"}})",
+          [](ToolCtx&, const json& a) { return DevInput::Touch(a); } },
+        { "input_pad",
+          "게임패드 입력 재현 (가상 패드, 실제 패드와 함께 읽힘). action button(button = south·east·west·north·a·b·x·y·start·dpup·lb·rb ..., "
+          "mode tap(기본)|down|up)|stick(stick left|right, x·y -1..1, holdMs 뒤 0 으로)|axis(axis leftx·lefty·rightx·righty·lt·rt, value)|connect|disconnect",
+          R"({"action":{"type":"string","enum":["button","stick","axis","connect","disconnect"]},"button":{"type":"string"},"mode":{"type":"string","enum":["tap","down","up"]},"stick":{"type":"string","enum":["left","right"]},"x":{"type":"number"},"y":{"type":"number"},"axis":{"type":"string"},"value":{"type":"number"},"holdMs":{"type":"number"},"atMs":{"type":"number"}})",
+          [](ToolCtx&, const json& a) { return DevInput::Pad(a); } },
+        { "input_sequence",
+          "입력 여러 개를 시간표로 예약 (프레임 단위로 정확히 재생). steps = [{atMs, tool: input_key|input_mouse|input_touch|input_pad|editor_input, args}]",
+          R"({"steps":{"type":"array","items":{"type":"object"}}})",
+          [](ToolCtx& t, const json& a) {
+              DevInput::SetMainWindow(t.app.Window()); // steps 의 editor_input 키 이벤트 대상 창
+              return DevInput::Sequence(a);
+          } },
+        { "input_state", "ce::Input 이 지금 보는 입력(누른 키·마우스 버튼·패드 버튼·축·터치·이동/시점 축) + 가상 장치 상태 + 남은 예약 + 게임 렌더 크기", "{}",
+          [](ToolCtx& t, const json&) {
+              json j = DevInput::State();
+              j["viewport"] = { t.app.ViewportWidth(), t.app.ViewportHeight() };
+              j["playing"] = t.ctx.IsPlayingInEditor();
+              return j;
+          } },
+        { "input_release_all", "가상 입력을 모두 뗌 (키·버튼·축·손가락·포인터 덮어쓰기) + 예약 취소", "{}",
+          [](ToolCtx&, const json&) { return DevInput::ReleaseAll(); } },
+        { "editor_input",
+          "에디터 UI(ImGui) 입력 재현 — 실제 커서·키보드는 건드리지 않음. x·y = 데스크톱 픽셀 (editor_ui_rect 의 center). "
+          "action click|doubleclick|move|down|up|drag(toX·toY, durationMs)|wheel(wheel)|key(key, mods \"ctrl+shift\", mode tap|down|up)|text(text, 한글 가능)|release",
+          R"({"action":{"type":"string","enum":["click","doubleclick","move","down","up","drag","wheel","key","text","release"]},"x":{"type":"number"},"y":{"type":"number"},"toX":{"type":"number"},"toY":{"type":"number"},"button":{"type":"string"},"key":{"type":"string"},"mods":{"type":"string"},"mode":{"type":"string"},"text":{"type":"string"},"wheel":{"type":"number"},"holdMs":{"type":"number"},"durationMs":{"type":"number"},"atMs":{"type":"number"}})",
+          [](ToolCtx& t, const json& a) { return DevInput::Editor(a, t.app.Window()); } },
         { "ui_click", "UI 버튼 클릭 (플레이 중 월드에서 이벤트 발생). id = 버튼 오브젝트", R"({"id":{"type":"string"}})",
           [](ToolCtx& t, const json& a) {
               GameObject* o = FindObject(t.ctx, a);
