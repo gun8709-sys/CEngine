@@ -916,12 +916,15 @@ const std::vector<Tool>& Tools()
           } },
         { "project_package",
           "프로젝트 패키징 시작 (platform: windows|android|ios, level: Debug|Development|Shipping — 생략 시 프로젝트 설정 packageLevel). "
-          "Shipping(출시용)만 개발 도구(게임 MCP·입력 재현)가 빠진다. 진행은 project_package_status 로 확인",
-          R"({"platform":{"type":"string"},"level":{"type":"string","enum":["Debug","Development","Shipping"]}})",
+          "Shipping(출시용)만 개발 도구(게임 MCP·입력 재현)가 빠진다. recordLayout=true 면 이번 묶음 파일 배치를 기준 배치로 기록 (출시 빌드에서, 다음 패치 차분 기준). "
+          "진행은 project_package_status 로 확인",
+          R"({"platform":{"type":"string"},"level":{"type":"string","enum":["Debug","Development","Shipping"]},"recordLayout":{"type":"boolean"}})",
           [](ToolCtx& t, const json& a) {
               const std::string pf = a.value("platform", "windows");
               PackageLevel level = Project::Settings().packageLevel;
               if (a.contains("level") && !PackageLevelFromName(a.value("level", ""), level)) Fail("level 은 Debug·Development·Shipping 중 하나입니다");
+              if (t.app.GetPackager().IsRunning()) Fail("이미 진행 중");
+              t.app.GetPackager().SetRecordLayout(a.value("recordLayout", false));
               if (!t.app.StartPackage(pf.c_str(), level)) Fail("이미 진행 중이거나 지원하지 않는 플랫폼"); // UI 와 같은 경로: 저장 안 된 씬을 먼저 저장
               return json{ { "started", pf }, { "level", PackageLevelName(level) } };
           } },

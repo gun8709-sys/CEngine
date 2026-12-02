@@ -16,6 +16,11 @@
 namespace ce::Console {
 
 namespace {
+#ifdef CE_SHIPPING
+constexpr bool kEnabled = false; // 출시판: 명령·변수 등록과 실행을 막는다 (docs/DEV_TOOLS.md)
+#else
+constexpr bool kEnabled = true;
+#endif
 
 struct ArgDef
 {
@@ -252,6 +257,7 @@ const char* VarTypeName(VarKind k)
 
 bool AddVar(const char* name, VarKind kind, void* ptr, const char* help, std::function<void()> onChange)
 {
+    if constexpr (!kEnabled) return false;
     if (!name || !*name || !ptr) return false;
     Entry e;
     e.name = name;
@@ -436,6 +442,7 @@ void Output::Line(const std::string& text, bool error)
 // ─── 등록 ───────────────────────────────────────────────────────────────────
 bool Register(const char* name, const char* usage, const char* help, CommandFn fn)
 {
+    if constexpr (!kEnabled) return false; // 출시판: 콘솔 없음 (프로젝트 모듈이 CE_SHIPPING 없이 빌드돼도 등록되지 않게)
     if (!name || !*name || !fn) return false;
     Entry e;
     e.name = name;
@@ -461,6 +468,11 @@ bool RegisterVar(const char* name, std::string* v, const char* help, std::functi
 Result Execute(const std::string& line, bool record)
 {
     Result r;
+    if constexpr (!kEnabled) {
+        r.ok = false;
+        r.text = "콘솔 없음 (Shipping)";
+        return r;
+    }
     std::string trimmed = line;
     while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' || trimmed.back() == '\r' || trimmed.back() == '\n')) trimmed.pop_back();
     const size_t first = trimmed.find_first_not_of(" \t");
@@ -622,6 +634,7 @@ std::string Apply(const std::string& text, const Guide& guide, size_t index)
 }
 
 // ─── 기본 명령 ──────────────────────────────────────────────────────────────
+#ifndef CE_SHIPPING // 출시판: 기본 명령 등록 코드·문자열도 뺀다
 namespace {
 struct Builtins
 {
@@ -707,5 +720,6 @@ struct Builtins
 };
 const Builtins s_builtins;
 } // namespace
+#endif
 
 } // namespace ce::Console

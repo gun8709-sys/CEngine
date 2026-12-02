@@ -44,6 +44,8 @@ class Packager
 public:
     ~Packager();
     bool Start(const std::string& platform, PackageLevel level); // 이미 진행 중이면 false
+    // 다음 Start 한 번: 이번 결과 배치를 기준 배치(<프로젝트>/PakLayout)로 기록 (출시한 빌드에서). 기준이 없으면 자동으로 만든다
+    void SetRecordLayout(bool record) { m_recordLayout = record; }
     PackageLevel Level() const { return m_level; }
     bool IsRunning() const { return m_running; }
     bool LastSucceeded() const { return m_succeeded; }
@@ -70,6 +72,10 @@ private:
     PackageLevel      m_level = PackageLevel::Development;
     ContentProtection m_protection = ContentProtection::Off;
     std::string       m_keyFile;
+    std::string       m_layoutFile;     // 기준 배치 (출시 빌드 기록, 저장소에 둔다) — 이것을 이어 쓴다
+    std::string       m_lastLayoutFile; // 마지막 패키징 결과 배치 (Saved)
+    bool              m_recordLayout = false;
+    bool              m_recordThisRun = false;
     std::string       m_gameName;
     std::string       m_gameJson;
     std::string       m_manifestTemp;

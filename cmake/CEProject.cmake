@@ -47,6 +47,7 @@ if(WIN32 AND MSVC AND TARGET ce_editor)
         target_link_options(${_ce_dll} PRIVATE /PDBALTPATH:%_PDB%)
         source_group(TREE ${CE_PROJECT_DIR}/Source PREFIX "Source" FILES ${CE_PROJECT_MODULE_SOURCES})
         set_target_properties(${_ce_dll} PROPERTIES FOLDER "Game")
+        set_target_properties(${_ce_dll} PROPERTIES EXCLUDE_FROM_DEFAULT_BUILD_SHIPPING TRUE) # 에디터와 함께 (Shipping 에디터 없음)
     endif()
 endif()
 # Project.cpp(엔진 라이브러리)도 기본 프로젝트·실행 파일 이름을 안다

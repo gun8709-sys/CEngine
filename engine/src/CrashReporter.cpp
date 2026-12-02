@@ -564,6 +564,7 @@ void OnInvalidParameter(const wchar_t* expr, const wchar_t* func, const wchar_t*
 void OnAbortSignal(int) { CrashNoException("abort() 호출"); }
 
 } // namespace
+#ifndef CE_SHIPPING // 시험용 크래시는 출시판에서 뺀다
 namespace test {
 #pragma warning(push)
 #pragma warning(disable : 4717) // 일부러 끝없는 재귀
@@ -587,6 +588,7 @@ struct PureDerived : PureBase
     void F() override {}
 };
 } // namespace test
+#endif
 namespace {
 
 #endif // _WIN32
@@ -771,6 +773,10 @@ void MarkReportsSeen()
 
 bool TriggerTestCrash(const char* kind)
 {
+#ifdef CE_SHIPPING
+    (void)kind; // 출시판: 시험용 크래시 없음
+    return false;
+#else
     if (!kind) return false;
     CE_LOGW(Core, "시험용 크래시 실행: %s", kind);
     Breadcrumb("Crash", std::string("시험용 크래시 ") + kind);
@@ -802,6 +808,7 @@ bool TriggerTestCrash(const char* kind)
     }
 #endif
     return false;
+#endif
 }
 
 } // namespace ce::Crash

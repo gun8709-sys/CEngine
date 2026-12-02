@@ -1,8 +1,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$GameJson,
     [Parameter(Mandatory = $true)][string]$Manifest,
-    [string]$ContentDir = ""
-    [ValidateSet("Debug", "Release")][string]$Config = "Debug"
+    [string]$ContentDir = "",
+    [ValidateSet("Debug", "Release")][string]$Config = "Debug",
+    [ValidateSet("Debug", "Development", "Shipping")][string]$Level = "Development" # Shipping: 콘솔·시험용 크래시를 뺀다 (CE_SHIPPING_BUILD)
 )
 # CustomEngine Android 패키징 (APK). 에디터: 파일 > 프로젝트 패키징 > Android 또는 MCP project_package android 가 호출.
 #
@@ -56,7 +57,8 @@ $gradle = Get-Content "$proj\app\build.gradle" -Raw
 $gradle = $gradle -replace 'ndkVersion = "[^"]*"', "ndkVersion = `"$($ndkDir.Name)`""
 $gradle = $gradle -replace 'versionName "[^"]*"', "versionName `"$($game.version)`""
 $gradle = $gradle -replace '(defaultConfig \{)', "`$1`n        applicationId `"$($game.identifier)`""
-$gradle = $gradle -replace '"-DANDROID_STL=c\+\+_static"', '"-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"'
+$shippingArg = if ($Level -eq "Shipping") { ', "-DCE_SHIPPING_BUILD=ON"' } else { "" } # 출시판 (cmake/BuildLevels.cmake)
+$gradle = $gradle -replace '"-DANDROID_STL=c\+\+_static"', ('"-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"' + $shippingArg)
 Set-Content "$proj\app\build.gradle" $gradle -Encoding utf8
 
 # 네이티브: CustomEngine 루트 CMake 를 그대로 쓴다 (game → libmain.so)

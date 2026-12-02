@@ -109,10 +109,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 #endif
     *appstate = app;
     if (!app->Init(argc, argv)) return SDL_APP_FAILURE;
+#ifndef CE_SHIPPING // 출시판에는 시험용 크래시 인자가 없다
     // 크래시 보고 시험: --crash-test <access|divzero|abort|terminate|purecall|stack|invalidparam|throw>
     for (int i = 1; i + 1 < argc; ++i)
         if (SDL_strcmp(argv[i], "--crash-test") == 0 && !ce::Crash::TriggerTestCrash(argv[i + 1]))
             CE_LOGW(Game, "모르는 --crash-test 종류: %s", argv[i + 1]);
+#endif
 #ifdef _WIN32
     StartQuitWatch();
 #endif

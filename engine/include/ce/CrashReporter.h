@@ -40,6 +40,7 @@ void                    MarkReportsSeen();   // 지금까지의 보고서를 확
 
 // 시험용 크래시: "access" | "divzero" | "abort" | "terminate" | "purecall" | "stack" | "invalidparam" | "throw".
 // 모르는 종류면 false
+// 출시판(CE_SHIPPING)에는 없다 (항상 false)
 bool TriggerTestCrash(const char* kind);
 
 } // namespace ce::Crash

@@ -14,6 +14,13 @@
 - 게임(`ce_game`)은 `CE_WITH_DEV_TOOLS` 가 `Shipping` 에서 0, 나머지에서 1 이다.
   - Shipping 에서는 `ce_devtools` 를 링크하지 않는다. MCP 서버·소켓(ws2_32)·입력 재현 도구 문자열이 실행 파일에 들어가지 않는다.
   - 확인: Shipping exe 에서 `input_key`·`Mcp-Session-Id`·`WS2_32.dll` 문자열 0건 (Release 는 각 1건).
+- Shipping 에서는 콘솔도 뺀다.
+  - 명령·변수 등록과 실행(`Console::Register`·`RegisterVar`·`Execute`)이 아무것도 하지 않는다. `CE_SHIPPING` 없이 컴파일된 프로젝트 모듈이 있어도 등록되지 않는다.
+  - `CE_CONSOLE_COMMAND`·`CE_CONSOLE_VAR` 매크로는 등록 코드를 만들지 않아 이름·도움말 문자열도 실행 파일에 남지 않는다. 엔진 기본 명령(`help`·`gc.*`·`log.*` 등)도 뺀다.
+  - 시험용 크래시(`--crash-test`, `Crash::TriggerTestCrash`)도 뺀다 (항상 false).
+  - 확인: Shipping exe 에서 `pak.verify`·`--crash-test`·`gc.collect`·`invalidparam`·"알 수 없는 명령" 문자열 0건 (Release 는 각 1건).
+- 에디터(`ce_editor`·프로젝트 에디터·핫 리로드 모듈 DLL)는 Shipping 으로 쓰지 않는다. VS 솔루션의 Shipping 빌드에서 빠진다 (`cmake --build --config Shipping` 은 ALL_BUILD 라 빌드되지만, 시작할 때 경고하고 콘솔이 없다).
+- Android(Gradle, 단일 구성)는 `build_android.ps1 -Level Shipping` 이 `-DCE_SHIPPING_BUILD=ON` 을 넘겨 `CE_SHIPPING` 을 정의한다. iOS 는 `prepare_ios.ps1 -Level Shipping` 이 만든 `build_ios.sh` 의 기본 구성이 `Shipping` 이다. 패키저가 단계를 넘긴다.
 - 패키징 단계는 [PACKAGING.md](PACKAGING.md) 참고 (메뉴 **파일 > 프로젝트 패키징**, MCP `project_package {level}`).
 - 프로젝트 솔루션(`Intermediate/ProjectFiles`)도 같은 세 구성을 쓴다. 옛 빌드 폴더는 패키징 전에 자동으로 다시 구성된다.
 
@@ -53,4 +60,3 @@
 ## 한계
 - 게임 MCP 는 Windows·Linux·macOS 데스크톱 게임에만 있다. Android·iOS 빌드에는 넣지 않는다.
 - PIP·트레이 모드는 입력·로그·콘솔 도구만 쓸 수 있다 (`game_capture`·씬 조회는 일반 게임 모드).
-- 게임 콘솔 명령(`--crash-test` 포함)은 Shipping 에도 남아 있다. 출시판에서 막을지는 아직 정하지 않았다.

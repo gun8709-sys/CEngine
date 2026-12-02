@@ -4,7 +4,7 @@ param(
     [string]$KeyFile = "",            # 비우면 CE_PAK_KEY_FILE 또는 <프로젝트>\Saved\Keys\ContentKeys.json
     [string]$BuildBin = "C:\CustomEngine\build\bin", # 키 자리 표식 확인 + 키 없는 실행 파일(Release)
     [int]$Port = 8766,
-    [switch]$Repack # 에디터 MCP 로 다시 패키징: 데이터 영역 동일(패치 차분)·예전 묶음 파일 바꿔치기 거부·파일 하나 변경 시 차분 크기
+    [switch]$Repack # 에디터 MCP 로 다시 패키징: 같은 입력 같은 파일·다른 빌드 바꿔치기 거부·배치 유지(파일 변경·추가)·조각 저장 부분 읽기와 변조 검출
 )
 # 콘텐츠 보호 검증 (docs/PACKAGE_PROTECTION.md). 우리 패키지를 대상으로 노출·변조 검출을 확인한다.
 #   Development 패키지(protectDevelopment 켬, 게임 MCP 포함)를 쓴다. 각 변조는 임시 사본에서 한다
@@ -146,8 +146,10 @@ try {
         MutatePak $c.f
         CheckRefused $c.name (Launch $e @()) $c.expect
     }
-    # 데이터 바이트 변경 (데이터 영역 안 3곳): 시작은 되고, 해당 파일만 해시 검사로 거부
-    $dataSpots = @(77, ([int64](($indexOffset - 72) / 2) + 72), ($indexOffset - 7))
+    # 데이터 바이트 변경 (데이터 영역 안 3곳): 시작은 되고, 해당 파일만 해시 검사로 거부.
+    #   파일 사이 정렬 여백(0, 어느 파일에도 속하지 않음)은 건너뛰고 가장 가까운 데이터 바이트를 고른다
+    function DataSpot([int64]$from, [int]$dir) { $i = $from; while ($i -gt 72 -and $i -lt $indexOffset -and $pakBytes[$i] -eq 0) { $i += $dir }; return $i }
+    $dataSpots = @((DataSpot 256 1), (DataSpot ([int64](($indexOffset - 72) / 2) + 72) 1), (DataSpot ($indexOffset - 7) -1))
     foreach ($at in $dataSpots) {
         if ($at -lt 72 -or $at -ge $indexOffset) { Check "데이터 바이트 변경 위치 $at" $false "데이터 영역 밖"; continue }
         $e = Fresh
@@ -198,13 +200,16 @@ try {
         StopGame $r
     }
 
-    # F. 다시 패키징: 데이터 영역 동일 / 예전 묶음 파일 바꿔치기 거부 / 파일 하나 변경 시 차분
+    # F. 다시 패키징: 같은 입력이면 같은 파일 / 다른 빌드 묶음 파일 바꿔치기 거부 / 배치 유지(패치 차분) / 조각 저장
+    #   배치는 기준 배치(<프로젝트>/PakLayout, 없으면 처음 패키징 때 생김)를 이어 쓰고, 시험 빌드는 기준을 바꾸지 않는다.
+    #   항목별 위치는 마지막 결과 배치(Saved/PakLayout/*.last.json)로 확인한다
     if ($Repack) {
         $proj = (EditorMcp project_get '{}') | ConvertFrom-Json
         $want = (($Project -replace '\\', '/').TrimEnd('/') + "/content").ToLower()
         if (($proj.contentDir -replace '\\', '/').ToLower() -ne $want) { throw "에디터에 열린 프로젝트가 다름: $($proj.contentDir)" }
-        $oldPak = Join-Path $env:TEMP "ce_pak_old.cepak"
-        Copy-Item $pak $oldPak -Force
+        $layoutName = "$($gameJson.gameName)-windows-Development"
+        $baseline = Join-Path $Project "PakLayout\$layoutName.json"
+        $lastLayout = Join-Path $Project "Saved\PakLayout\$layoutName.last.json"
         function RepackWait {
             $before = (Get-Item $pak).LastWriteTimeUtc
             EditorMcp project_package '{"platform":"windows","level":"Development"}' | Out-Null
@@ -212,27 +217,84 @@ try {
             do { Start-Sleep 5; $s = (EditorMcp project_package_status '{}') | ConvertFrom-Json } while ($s.running -and (Get-Date) -lt $deadline)
             if ($s.running -or -not $s.succeeded) { throw "다시 패키징 실패: $($s.status)" }
             if ((Get-Item $pak).LastWriteTimeUtc -le $before) { throw "묶음 파일이 새로 만들어지지 않음" }
+            return $s.status
         }
-        RepackWait
-        $old = [IO.File]::ReadAllBytes($oldPak); $new = [IO.File]::ReadAllBytes($pak)
-        $io = [int64][BitConverter]::ToUInt64($new, 16)
-        $diff = 0
-        if ($io -eq $indexOffset) { for ($i = 72; $i -lt $io; $i++) { if ($old[$i] -ne $new[$i]) { $diff++ } } }
-        Check "다시 묶어도 데이터 영역 동일 (패치 차분 최소)" ($io -eq $indexOffset -and $diff -eq 0) ("데이터 {0:N0}바이트 중 다른 바이트 {1}, 목차+서명 {2:N0}바이트만 바뀜" -f ($io - 72), $diff, ($new.Length - $io))
-        # 예전 빌드의 (정상 서명된) 묶음 파일을 새 실행 파일 옆에 두면 거부
-        $e = Fresh
-        Copy-Item $oldPak (Join-Path $tmp "content.cepak") -Force
-        CheckRefused "예전 빌드 묶음 파일로 바꿔치기" (Launch $e @()) "짝인 묶음 파일이 아님"
-        # 파일 하나(game.json) 바꾼 빌드의 차분 크기 (참고: 뒤쪽 파일 위치가 밀리는 만큼 고정 블록 차분은 커진다)
+        # 경로 → 위치 (마지막 결과 배치)
+        function Offsets { $m = @{}; foreach ($f in (Get-Content $lastLayout -Raw -Encoding utf8 | ConvertFrom-Json).files) { $m[$f.p] = [int64]$f.o }; return $m }
+        # 1MB 블록 비교 (Steam 등은 파일을 약 1MB 블록으로 나눠 같은 블록을 다시 받지 않는다): 바뀐 블록 수 / 전체 블록 수
+        function BlockDiff([byte[]]$a, [byte[]]$b) {
+            $bs = 1MB; $n = [Math]::Ceiling([Math]::Max($a.Length, $b.Length) / $bs); $d = 0
+            for ($k = 0; $k -lt $n; $k++) {
+                $s = $k * $bs; $la = [Math]::Max(0, [Math]::Min($bs, $a.Length - $s)); $lb = [Math]::Max(0, [Math]::Min($bs, $b.Length - $s))
+                if ($la -ne $lb) { $d++; continue }
+                if (-not [Linq.Enumerable]::SequenceEqual([ArraySegment[byte]]::new($a, $s, $la), [ArraySegment[byte]]::new($b, $s, $lb))) { $d++ }
+            }
+            return @{ changed = $d; total = $n }
+        }
+        $old = [IO.File]::ReadAllBytes($pak)
+        RepackWait | Out-Null
+        Check "기준 배치 파일 있음" (Test-Path $baseline) $baseline
+        $baselineText = Get-Content $baseline -Raw -Encoding utf8
+        $new = [IO.File]::ReadAllBytes($pak)
+        $same = $old.Length -eq $new.Length -and [Linq.Enumerable]::SequenceEqual($old, $new)
+        Check "다시 묶어도 묶음 파일 전체 동일 (같은 입력 → 같은 바이트)" $same ("{0:N0} / {1:N0} 바이트" -f $old.Length, $new.Length)
+        $off0 = Offsets
+        # 파일 하나(game.json) 바꾼 빌드: 다른 파일 위치는 그대로
         $ver = $gameJson.version
         EditorMcp project_set '{"properties":{"version":"9.9.9-pak-test"}}' | Out-Null
-        try { RepackWait } finally { EditorMcp project_set ('{"properties":{"version":"' + $ver + '"}}') | Out-Null }
+        try { RepackWait | Out-Null } finally { EditorMcp project_set ('{"properties":{"version":"' + $ver + '"}}') | Out-Null }
         $chg = [IO.File]::ReadAllBytes($pak)
-        $n = [Math]::Min($new.Length, $chg.Length); $same = 0
-        for ($i = 0; $i -lt $n; $i++) { if ($new[$i] -eq $chg[$i]) { $same++ } }
-        Write-Output ("  참고  game.json 한 파일 변경: 같은 위치 같은 바이트 {0:N0} / {1:N0} ({2:P1})" -f $same, $n, ($same / $n))
-        RepackWait # 원래 버전으로 패키지를 되돌린다
-        Remove-Item $oldPak -Force
+        $otherPak = Join-Path $env:TEMP "ce_pak_other.cepak"
+        Copy-Item $pak $otherPak -Force
+        $off1 = Offsets
+        $moved = @($off0.Keys | Where-Object { $_ -ne "game.json" -and $off1[$_] -ne $off0[$_] })
+        $bd = BlockDiff $new $chg
+        Check "game.json 한 파일 변경: 다른 파일 위치 그대로" ($moved.Count -eq 0 -and $off1.Count -eq $off0.Count) ("옮겨진 파일 {0}개 / {1}, 바뀐 1MB 블록 {2} / {3}" -f $moved.Count, $off0.Count, $bd.changed, $bd.total)
+        RepackWait | Out-Null # 원래 버전으로
+        $base = [IO.File]::ReadAllBytes($pak)
+        Check "원래 버전으로 되돌리면 처음과 같은 묶음 파일" ($base.Length -eq $old.Length -and [Linq.Enumerable]::SequenceEqual($old, $base))
+        # 다른 빌드(버전만 다름)의 정상 서명된 묶음 파일을 이 실행 파일 옆에 두면 거부
+        $e = Fresh
+        Copy-Item $otherPak (Join-Path $tmp "content.cepak") -Force
+        CheckRefused "다른 빌드 묶음 파일로 바꿔치기" (Launch $e @()) "짝인 묶음 파일이 아님"
+        Remove-Item $otherPak -Force
+        $baseIndex = [int64][BitConverter]::ToUInt64($base, 16)
+        # 새 파일 추가: 경로순 맨 앞 파일(경로순으로 채우면 뒤 파일이 전부 밀린다) + 압축 안 되는 3MB 파일(조각 저장)
+        $addDir = Join-Path $Project "Content\AAA_PakLayoutTest"
+        New-Item -ItemType Directory $addDir -Force | Out-Null
+        try {
+            [IO.File]::WriteAllText((Join-Path $addDir "aaa_first.txt"), ("pak layout test " * 200))
+            $rnd = [byte[]]::new(3MB); [Random]::new(1234).NextBytes($rnd); [IO.File]::WriteAllBytes((Join-Path $addDir "stream.bin"), $rnd)
+            $status = RepackWait
+            $add = [IO.File]::ReadAllBytes($pak)
+            $addIndex = [int64][BitConverter]::ToUInt64($add, 16)
+            $off2 = Offsets
+            $moved = @($off0.Keys | Where-Object { $off2[$_] -ne $off0[$_] })
+            $bd = BlockDiff $base $add
+            Check "새 파일 2개 추가: 기존 파일 위치 그대로 (새 파일은 빈자리·끝에)" ($moved.Count -eq 0 -and $off2.Count -eq $off0.Count + 2) ("옮겨진 파일 {0}개, 바뀐 1MB 블록 {1} / {2} (새 데이터 {3:N0}바이트)" -f $moved.Count, $bd.changed, $bd.total, ($addIndex - $baseIndex))
+            Check "시험 빌드는 기준 배치를 바꾸지 않음" ((Get-Content $baseline -Raw -Encoding utf8) -eq $baselineText) $status
+            # 조각 저장 파일: 부분 읽기 검증 + 조각 하나 변조 검출
+            $e = Fresh
+            $r = Launch $e @()
+            $detail = $r.state; $ok = $false
+            if ($r.state -eq "시작") { $detail = McpText "console_exec" @{ command = "pak.verify" }; $ok = ($detail -match "실패 0개") -and ($detail -match "조각 저장 [1-9]") }
+            Check "조각 저장 파일 전체·부분 읽기 검증" $ok $detail
+            StopGame $r
+            $streamAt = $off2["content/AAA_PakLayoutTest/stream.bin"]
+            $spot = $streamAt + 4096 + 70000 # 조각표(48바이트 × 조각 수) 뒤 데이터의 두 번째 조각 안
+            $e = Fresh
+            MutatePak { param($b) $b[$spot] = $b[$spot] -bxor 0x40; , $b }
+            $r = Launch $e @()
+            $detail = $r.state; $ok = $false
+            if ($r.state -eq "시작") { $detail = McpText "console_exec" @{ command = "pak.verify" }; $ok = ($detail -match "실패 1개") -and ($detail -match "stream\.bin") -and ($detail -match "조각") }
+            Check "조각 저장 파일의 바이트 변경 검출 (위치 $spot)" $ok $detail
+            StopGame $r
+        } finally {
+            Remove-Item $addDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        RepackWait | Out-Null # 추가 파일을 뺀 원래 콘텐츠로
+        $fin = [IO.File]::ReadAllBytes($pak)
+        Check "추가 파일을 빼면 처음과 같은 묶음 파일 (기준 배치 기준)" ($fin.Length -eq $old.Length -and [Linq.Enumerable]::SequenceEqual($old, $fin)) ("{0:N0} 바이트" -f $fin.Length)
     }
 }
 finally {

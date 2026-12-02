@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$GameJson,
     [Parameter(Mandatory = $true)][string]$Manifest,
-    [string]$ContentDir = ""
+    [string]$ContentDir = "",
+    [ValidateSet("Debug", "Development", "Shipping")][string]$Level = "Development" # Shipping: build_ios.sh 기본 구성을 Shipping 으로 (콘솔·시험용 크래시 제외)
 )
 # CustomEngine iOS 패키징 준비. iOS 빌드는 Apple 정책상 macOS + Xcode 에서만 가능하므로,
 # Windows 에서는 번들에 들어갈 Resources(콘텐츠·Metal 셰이더·game.json)와 macOS 용 빌드 스크립트를 만든다.
@@ -31,14 +32,16 @@ Copy-Item $GameJson "$res\game.json"
 Copy-Item $Manifest "$res\content\manifest.json"
 Copy-Item "$root\THIRD_PARTY_LICENSES.md" "$res\THIRD_PARTY_LICENSES.md"
 
+$defaultConfig = if ($Level -eq "Shipping") { "Shipping" } elseif ($Level -eq "Debug") { "Debug" } else { "Release" }
 $script = @"
 #!/bin/bash
-# CustomEngine iOS 빌드 (macOS + Xcode 15 이상). 사용법: ./build_ios.sh <Apple 개발팀 ID> [Debug|Release]
+# CustomEngine iOS 빌드 (macOS + Xcode 15 이상). 사용법: ./build_ios.sh <Apple 개발팀 ID> [Debug|Release|Shipping]
 #   - 저장소 루트의 CMake 로 Xcode 프로젝트를 만들고 기기용 .app 을 빌드한다
 #   - 셰이더는 Windows 에서 미리 만든 Metal(MSL) 을 Resources/shaders 로 넣는다 (macOS 에 DXC 불필요)
+#   - Shipping 구성은 콘솔·시험용 크래시를 뺀다 (CE_SHIPPING)
 set -e
 TEAM_ID="`$1"
-CONFIG="`${2:-Release}"
+CONFIG="`${2:-$defaultConfig}"
 HERE="`$(cd "`$(dirname "`$0")"; pwd)"
 ROOT="`$(cd "`$HERE/../../.."; pwd)"
 if [ -z "`$TEAM_ID" ]; then echo "사용법: ./build_ios.sh <개발팀 ID>"; exit 1; fi

@@ -359,6 +359,13 @@ bool Packager::Start(const std::string& platform, PackageLevel level)
         m_protection = static_cast<ContentProtection>(p);
     }
     m_keyFile = PakKeyFile(SavedDir() + "Keys/ContentKeys.json");
+    {
+        const std::string layoutName = m_gameName + "-" + platform + "-" + PackageLevelName(level); // CE_PAK_LAYOUT_DIR 을 여러 프로젝트가 같이 써도 겹치지 않게
+        m_layoutFile = PakLayoutFile(Project::ProjectDir() + "/PakLayout", layoutName);
+        m_lastLayoutFile = SavedDir() + "PakLayout/" + layoutName + ".last.json";
+        m_recordThisRun = m_recordLayout;
+        m_recordLayout = false;
+    }
     if (platform != "windows" && m_protection != ContentProtection::Off)
         CE_LOGW(Package, "콘텐츠 보호(묶음 파일)는 아직 Windows 패키지만 지원합니다 — %s 패키지는 원본 content 로 나갑니다", platform.c_str());
     // 폴더를 먼저 만든다 (WriteFileAtomic 은 폴더를 만들지 않아 첫 패키징에 game.json 이 빠졌다)
@@ -384,11 +391,11 @@ bool Packager::Start(const std::string& platform, PackageLevel level)
         m_thread = std::thread([this] { RunWindows(); });
     } else if (platform == "android") {
         m_thread = std::thread([this] {
-            RunScript(Project::EngineDir() + "/tools/package/android/build_android.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp, "-ContentDir", Project::ContentDir() });
+            RunScript(Project::EngineDir() + "/tools/package/android/build_android.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp, "-ContentDir", Project::ContentDir(), "-Level", PackageLevelName(m_level) });
         });
     } else if (platform == "ios") {
         m_thread = std::thread([this] {
-            RunScript(Project::EngineDir() + "/tools/package/ios/prepare_ios.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp, "-ContentDir", Project::ContentDir() });
+            RunScript(Project::EngineDir() + "/tools/package/ios/prepare_ios.ps1", { "-GameJson", m_gameJson, "-Manifest", m_manifestTemp, "-ContentDir", Project::ContentDir(), "-Level", PackageLevelName(m_level) });
         });
     } else {
         m_running = false;
@@ -409,6 +416,79 @@ void Packager::RunScript(const std::string& script, const std::vector<std::strin
     m_running = false;
 }
 
+namespace {
+// 보호 패키지에서는 content/·shaders/·fonts/ 원본 폴더가 없다. 프로젝트 C++ 가 이 폴더를 파일 API 로 직접 열거나 나열하면 실행 중 실패하므로
+// 패키징 때 찾아 경고한다. 콘텐츠 경로 단서가 앞뒤 3줄 안에 있는 읽기만 (쓰기 모드 "w"·"a" 는 저장 파일이라 제외). 결과 = "파일:줄: 코드"
+std::vector<std::string> FindDirectContentReads(const std::string& projectDir, size_t& more)
+{
+    static const char* opens[] = { "fopen",         "_wfopen",          "ifstream",          "fstream",          "SDL_IOFromFile",
+                                   "SDL_LoadFile",  "CreateFileW",      "CreateFileA",       "CreateFile(",      "stbi_load(",
+                                   "directory_iterator", "SDL_EnumerateDirectory", "SDL_GlobDirectory" };
+    static const char* hints[] = { "ContentDir", "content/", "Content/", "shaders/", "fonts/", "\"content\"", "\"shaders\"", "\"fonts\"" };
+    constexpr size_t kMax = 20;
+    std::vector<std::string> found;
+    more = 0;
+    std::error_code ec;
+    const std::filesystem::path src = std::filesystem::path(std::u8string(projectDir.begin(), projectDir.end())) / "Source";
+    for (auto it = std::filesystem::recursive_directory_iterator(src, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        std::string ext;
+        for (char8_t c : it->path().extension().u8string()) ext += static_cast<char>(SDL_tolower(static_cast<unsigned char>(c)));
+        if (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".cc" && ext != ".inl") continue;
+        const std::u8string u8 = it->path().generic_u8string(); // 로그에 '/' 로만
+        const std::string file(u8.begin(), u8.end());
+        size_t size = 0;
+        char* data = static_cast<char*>(SDL_LoadFile(file.c_str(), &size));
+        if (!data) continue;
+        std::vector<std::string> lines;
+        for (size_t at = 0; at < size;) {
+            const char* nl = static_cast<const char*>(std::memchr(data + at, '\n', size - at));
+            const size_t end = nl ? static_cast<size_t>(nl - data) : size;
+            std::string line(data + at, end - at);
+            // 줄 주석 제거 (문자열 안의 // 는 드물어 무시)
+            const size_t cmt = line.find("//");
+            if (cmt != std::string::npos) line.erase(cmt);
+            lines.push_back(std::move(line));
+            at = end + 1;
+        }
+        SDL_free(data);
+        auto hinted = [&](size_t i) {
+            for (size_t k = i >= 3 ? i - 3 : 0; k < lines.size() && k <= i + 3; ++k)
+                for (const char* h : hints)
+                    if (lines[k].find(h) != std::string::npos) return true;
+            return false;
+        };
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string& line = lines[i];
+            bool open = false;
+            for (const char* o : opens) open = open || line.find(o) != std::string::npos;
+            if (!open || !hinted(i)) continue;
+            static const char* writes[] = { "\"w\"", "\"wb\"", "\"wt\"", "\"w+", "\"a\"", "\"ab\"", "\"a+", "ofstream", "ios::out", "GENERIC_WRITE" };
+            bool write = false;
+            for (const char* w : writes) write = write || line.find(w) != std::string::npos;
+            if (write) continue;
+            if (found.size() >= kMax) {
+                ++more;
+                continue;
+            }
+            std::string code = line.substr(std::min(line.find_first_not_of(" \t"), line.size()));
+            while (!code.empty() && (code.back() == '\r' || code.back() == ' ')) code.pop_back();
+            if (code.size() > 120) {
+                size_t cut = 120;
+                while (cut > 0 && (static_cast<unsigned char>(code[cut]) & 0xC0) == 0x80) --cut; // UTF-8 글자 중간에서 자르지 않게
+                code = code.substr(0, cut) + "...";
+            }
+            std::string item = file;
+            item += ":" + std::to_string(i + 1);
+            item += ": ";
+            item += code;
+            found.push_back(std::move(item));
+        }
+    }
+    return found;
+}
+} // namespace
+
 // content/·shaders/·fonts/·game.json → content.cepak (+ 실행 시와 같은 경로로 전체 검증) → 실행 파일에 키 주입 → 원본 폴더 삭제.
 // 어느 단계든 실패하면 묶음 파일을 지우고 원본을 남긴다 (패키징은 실패로 보고). note 에 결과 또는 실패 이유
 bool Packager::ProtectContent(const std::string& out, std::string& note)
@@ -419,6 +499,12 @@ bool Packager::ProtectContent(const std::string& out, std::string& note)
         SDL_RemovePath(pakFile.c_str());
         return false;
     };
+    {
+        size_t more = 0;
+        for (const std::string& d : FindDirectContentReads(Project::ProjectDir(), more))
+            CE_LOGW(Package, "보호 패키지에는 content/·shaders/·fonts/ 원본이 없습니다 — 직접 파일 열기 대신 ce::Vfs::ReadFile 을 쓰세요: %s", d.c_str());
+        if (more) CE_LOGW(Package, "직접 파일 열기 의심 %zu건 더 (위 20건만 표시)", more);
+    }
     std::string why;
     if (!pak::SelfTest(&why)) return fail("암호 자가 진단 실패: " + why); // 감사받지 않은 라이브러리 버전 대비: RFC 시험 벡터
     const std::string exe = out + "/" + m_gameName + ".exe";
@@ -431,8 +517,20 @@ bool Packager::ProtectContent(const std::string& out, std::string& note)
                 m_keyFile.c_str());
     const std::vector<PakSource> sources = { { "content", out + "/content" }, { "shaders", out + "/shaders" }, { "fonts", out + "/fonts" },
                                              { "game.json", out + "/game.json" } };
+    // 지난 빌드 배치를 이어 쓴다 (바뀌지 않은 파일은 같은 위치 → Steam 등 블록 비교 패치가 작다)
+    PakLayout previous, layout;
+    bool baselineBroken = false;
+    if (!LoadPakLayout(m_layoutFile, previous, why)) {
+        // 기준 배치가 깨졌다 (병합 충돌 등): 출시판은 멈춘다 (몰래 새로 채우면 패치가 전체 크기가 된다). 기준 파일은 덮어쓰지 않는다
+        if (m_level == PackageLevel::Shipping) return fail(why + " — 고치거나(저장소에서 되살리기) 지우면 새로 채웁니다");
+        CE_LOGW(Package, "%s — 이번에는 새로 채웁니다 (기준 파일은 그대로 둠)", why.c_str());
+        baselineBroken = true;
+    }
+    const bool hasPrevious = !previous.entries.empty();
     PakStats st;
-    if (!WritePak(sources, pakFile, m_protection, keys, m_level == PackageLevel::Shipping ? 12 : 3, st, why)) return fail(why);
+    if (!WritePak(sources, pakFile, m_protection, keys, m_level == PackageLevel::Shipping ? 12 : 3, hasPrevious ? &previous : nullptr, layout,
+                  st, why))
+        return fail(why);
     // 실행 시와 같은 경로로 전부 다시 읽어 검증 (서명·짝 확인·복호·압축 풀기·해시) + 매니페스트의 모든 애셋을 경로로 찾을 수 있는지
     const auto t0 = SDL_GetTicksNS();
     {
@@ -444,8 +542,20 @@ bool Packager::ProtectContent(const std::string& out, std::string& note)
         PakReader reader;
         if (!reader.Open(pakFile, rk, why)) return fail("만든 묶음 파일 검증 실패: " + why);
         std::vector<uint8_t> buf;
-        for (const PakReader::Entry& e : reader.Entries())
+        for (const PakReader::Entry& e : reader.Entries()) {
             if (!reader.Read(e.path, buf, &why)) return fail("만든 묶음 파일 검증 실패 (" + e.path + "): " + why);
+            if (!e.chunkSize) continue;
+            // 조각 저장 파일은 부분 읽기로도 같은 바이트가 나오는지 (조각 경계를 걸치는 크기로)
+            auto s = reader.OpenStream(e.path, nullptr, &why);
+            if (!s) return fail("만든 묶음 파일 스트림 검증 실패 (" + e.path + "): " + why);
+            std::vector<uint8_t> part(100000);
+            for (uint64_t at = 0; at < s->Size(); at += part.size()) {
+                size_t got = 0;
+                if (!s->ReadAt(at, part.data(), part.size(), got, &why) || got == 0 ||
+                    std::memcmp(part.data(), buf.data() + at, got) != 0)
+                    return fail("만든 묶음 파일 스트림 검증 실패 (" + e.path + "): " + (why.empty() ? std::string("바이트가 다름") : why));
+            }
+        }
         if (!reader.Read("content/manifest.json", buf, &why)) return fail("묶음 파일에 매니페스트가 없음");
         const nlohmann::json man = nlohmann::json::parse(buf.begin(), buf.end(), nullptr, false);
         if (man.is_object() && man.contains("assets") && man["assets"].is_array())
@@ -455,13 +565,27 @@ bool Packager::ProtectContent(const std::string& out, std::string& note)
     }
     const double verifySec = static_cast<double>(SDL_GetTicksNS() - t0) / 1e9;
     if (!InjectPakKeys(exe, keys, st.packId, why)) return fail(why);
+    // 배치: 마지막 결과는 항상 Saved 에, 기준 배치는 처음 한 번(없을 때)과 기록 요청 때만 (시험 빌드가 기준을 바꾸지 않게)
+    if (!SavePakLayout(m_lastLayoutFile, layout)) CE_LOGW(Package, "마지막 배치 저장 실패: %s", m_lastLayoutFile.c_str());
+    std::error_code lec;
+    const bool baselineExists = std::filesystem::exists(std::filesystem::path(std::u8string(m_layoutFile.begin(), m_layoutFile.end())), lec);
+    const char* layoutNote = "기준 유지";
+    if (m_recordThisRun || (!baselineExists && !baselineBroken)) {
+        if (SavePakLayout(m_layoutFile, layout)) layoutNote = baselineExists ? "기준 갱신" : "기준 새로 만듦";
+        else {
+            layoutNote = "기준 저장 실패";
+            CE_LOGW(Package, "기준 배치 저장 실패: %s (읽기 전용이면 p4 edit 후 다시)", m_layoutFile.c_str());
+        }
+    }
     RemoveTree(out + "/content");
     RemoveTree(out + "/shaders");
     RemoveTree(out + "/fonts");
     const double mb = static_cast<double>(st.rawBytes) / (1024.0 * 1024.0);
-    char buf2[256];
-    SDL_snprintf(buf2, sizeof(buf2), "%s: 파일 %d개, %.1fMB → %.1fMB, 묶기 %.2f초, 검증 %.2f초 (%.0f MB/s)", ContentProtectionName(m_protection), st.files, mb,
-                 static_cast<double>(st.storedBytes) / (1024.0 * 1024.0), st.seconds, verifySec, verifySec > 0 ? mb / verifySec : 0.0);
+    char buf2[512];
+    SDL_snprintf(buf2, sizeof(buf2), "%s: 파일 %d개, %.1fMB → %.1fMB (여유·빈자리 %.1fKB), 묶기 %.2f초, 검증 %.2f초 (%.0f MB/s), 배치 %s·%s 그대로 %d · 옮김 %d · 새 파일 %d, 조각 저장 %d",
+                 ContentProtectionName(m_protection), st.files, mb, static_cast<double>(st.storedBytes) / (1024.0 * 1024.0),
+                 static_cast<double>(st.gapBytes) / 1024.0, st.seconds, verifySec, verifySec > 0 ? mb / verifySec : 0.0,
+                 st.compacted ? "새로 채움(빈자리 많음)" : hasPrevious ? "이어 씀" : "처음", layoutNote, st.kept, st.relocated, st.added, st.chunked);
     note = buf2;
     CE_LOGI(Package, "콘텐츠 보호 %s", note.c_str());
     return true;

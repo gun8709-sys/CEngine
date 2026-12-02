@@ -143,11 +143,11 @@ const char* CodecName(const GUID& g)
     return "기타";
 }
 
-// 묶음 파일에서 복호한 동영상 바이트를 복사 없이 읽는 IStream (리더 여러 개가 같은 버퍼를 공유)
-class SharedBytesStream final : public IStream
+// 묶음 파일 안 동영상을 필요한 부분만 읽는 IStream (조각 저장이면 64KB 조각 단위로 검증·복호, 리더 여러 개가 스트림을 공유)
+class PakIStream final : public IStream
 {
 public:
-    explicit SharedBytesStream(std::shared_ptr<const std::vector<uint8_t>> b, ULONGLONG pos = 0) : m_bytes(std::move(b)), m_pos(pos) {}
+    PakIStream(std::shared_ptr<PakStream> s, std::string name, ULONGLONG pos = 0) : m_stream(std::move(s)), m_name(std::move(name)), m_pos(pos) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv) return E_POINTER;
@@ -169,9 +169,15 @@ public:
     HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        const ULONGLONG size = m_bytes->size();
-        const ULONG n = m_pos >= size ? 0 : static_cast<ULONG>(std::min<ULONGLONG>(cb, size - m_pos));
-        if (n) std::memcpy(pv, m_bytes->data() + m_pos, n);
+        if (!pv) return STG_E_INVALIDPOINTER;
+        size_t got = 0;
+        std::string err;
+        if (!m_stream->ReadAt(m_pos, pv, cb, got, &err)) {
+            if (!m_reported.exchange(true)) CE_LOGE(Video, "동영상 묶음 파일 읽기 실패 %s (위치 %llu): %s", m_name.c_str(), m_pos, err.c_str());
+            if (pcbRead) *pcbRead = 0;
+            return STG_E_READFAULT; // 바뀐 데이터 (조각 검증 실패)
+        }
+        const ULONG n = static_cast<ULONG>(got);
         m_pos += n;
         if (pcbRead) *pcbRead = n;
         return n == cb ? S_OK : S_FALSE;
@@ -182,7 +188,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         LONGLONG base = 0;
         if (origin == STREAM_SEEK_CUR) base = static_cast<LONGLONG>(m_pos);
-        else if (origin == STREAM_SEEK_END) base = static_cast<LONGLONG>(m_bytes->size());
+        else if (origin == STREAM_SEEK_END) base = static_cast<LONGLONG>(m_stream->Size());
         else if (origin != STREAM_SEEK_SET) return STG_E_INVALIDFUNCTION;
         const LONGLONG p = base + move.QuadPart;
         if (p < 0) return STG_E_INVALIDFUNCTION;
@@ -201,7 +207,7 @@ public:
         if (!st) return E_POINTER;
         *st = {};
         st->type = STGTY_STREAM;
-        st->cbSize.QuadPart = m_bytes->size();
+        st->cbSize.QuadPart = m_stream->Size();
         st->grfMode = STGM_READ;
         return S_OK;
     }
@@ -209,31 +215,35 @@ public:
     {
         if (!out) return E_POINTER;
         std::lock_guard<std::mutex> lock(m_mutex);
-        *out = new SharedBytesStream(m_bytes, m_pos);
+        *out = new PakIStream(m_stream, m_name, m_pos);
         return S_OK;
     }
 
 private:
-    ~SharedBytesStream() = default;
-    std::shared_ptr<const std::vector<uint8_t>> m_bytes;
+    ~PakIStream() = default;
+    std::shared_ptr<PakStream> m_stream;
+    std::string        m_name; // 로그용 (묶음 파일 안 경로)
+    std::atomic<bool>  m_reported{ false }; // 실패 로그는 한 번만
     ULONGLONG          m_pos = 0;
     std::atomic<ULONG> m_ref{ 1 };
     std::mutex         m_mutex;
 };
 
-// 같은 동영상을 여는 리더들(정보 확인·영상·소리)이 복호한 바이트 하나를 함께 쓴다 (살아 있는 동안만)
-std::shared_ptr<const std::vector<uint8_t>> PackedVideoBytes(const std::string& path)
+// 같은 동영상을 여는 리더들(정보 확인·영상·소리)이 스트림 하나를 함께 쓴다 (살아 있는 동안만)
+std::shared_ptr<PakStream> PackedVideoStream(const std::string& path)
 {
     static std::mutex m;
-    static std::map<std::string, std::weak_ptr<const std::vector<uint8_t>>> cache;
+    static std::map<std::string, std::weak_ptr<PakStream>> cache;
     std::lock_guard<std::mutex> lock(m);
     if (auto hit = cache[path].lock()) return hit;
-    auto bytes = std::make_shared<std::vector<uint8_t>>();
-    if (!Vfs::ReadFile(path, *bytes)) return nullptr;
-    std::shared_ptr<const std::vector<uint8_t>> shared = std::move(bytes);
-    cache[path] = shared;
+    auto s = Vfs::OpenStream(path);
+    if (!s) {
+        cache.erase(path);
+        return nullptr;
+    }
+    cache[path] = s;
     for (auto it = cache.begin(); it != cache.end();) it = it->second.expired() ? cache.erase(it) : std::next(it);
-    return shared;
+    return s;
 }
 
 // processing: 0 = 없음, 1 = 영상 처리(색 변환·크기 조절)
@@ -245,11 +255,11 @@ HRESULT CreateReader(const std::string& path, ComPtr<IMFSourceReader>& reader)
     attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE); // YUV → RGB32/NV12 변환, 크기 조절
     attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
     if (Vfs::IsProtectedPath(path)) {
-        // 묶음 파일 안의 동영상: 복호한 바이트를 메모리에서 (디스크에 풀지 않고, 원본 파일로 우회하지 않는다)
-        auto bytes = PackedVideoBytes(path);
-        if (!bytes) return E_FAIL;
+        // 묶음 파일 안의 동영상: 필요한 부분만 묶음 파일에서 읽어 메모리에서 복호 (디스크에 풀지 않고, 원본 파일로 우회하지 않는다)
+        auto stream = PackedVideoStream(path);
+        if (!stream) return E_FAIL;
         ComPtr<IStream> mem;
-        mem.Attach(new SharedBytesStream(std::move(bytes)));
+        mem.Attach(new PakIStream(std::move(stream), path));
         ComPtr<IMFByteStream> bs;
         hr = MFCreateMFByteStreamOnStream(mem.Get(), &bs);
         if (FAILED(hr)) return hr;

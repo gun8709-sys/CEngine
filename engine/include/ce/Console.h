@@ -138,6 +138,13 @@ struct AutoRegister
 #define CE_CONSOLE_CONCAT2(a, b) a##b
 #define CE_CONSOLE_CONCAT(a, b) CE_CONSOLE_CONCAT2(a, b)
 // 명령 정의: 뒤따르는 { } 가 본문. 본문에서 args(인자)·out(출력)을 쓴다
+#ifdef CE_SHIPPING
+// 출시판: 명령은 등록하지 않는다 (본문은 컴파일만 하고 링크에서 빠진다 — 이름·도움말 문자열도 실행 파일에 남지 않는다)
+#define CE_CONSOLE_COMMAND(Name, Usage, Help)                                                                         \
+    [[maybe_unused]] static void CE_CONSOLE_CONCAT(ceConsoleCmd_, __LINE__)([[maybe_unused]] const ::ce::Console::Args& args, \
+                                                                             [[maybe_unused]] ::ce::Console::Output& out)
+#define CE_CONSOLE_VAR(Type, Var, Name, Default, Help) Type Var = (Default)
+#else
 #define CE_CONSOLE_COMMAND(Name, Usage, Help)                                                                            \
     static void CE_CONSOLE_CONCAT(ceConsoleCmd_, __LINE__)(const ::ce::Console::Args& args, ::ce::Console::Output& out); \
     static const ::ce::Console::detail::AutoRegister CE_CONSOLE_CONCAT(ceConsoleReg_, __LINE__)(                         \
@@ -148,3 +155,4 @@ struct AutoRegister
 #define CE_CONSOLE_VAR(Type, Var, Name, Default, Help)                                                                   \
     Type Var = (Default);                                                                                                \
     static const bool CE_CONSOLE_CONCAT(ceConsoleVar_, __LINE__) = ::ce::Console::RegisterVar((Name), &(Var), (Help))
+#endif

@@ -54,6 +54,8 @@ add_executable(ce_editor
     src/ProjectTools.cpp
     src/ProjectBrowser.h
     src/ProjectBrowser.cpp)
+# 에디터는 Shipping(출시용) 구성으로 빌드하지 않는다 (콘솔·시험용 크래시가 빠져 에디터 기능이 죽는다). ALL_BUILD 에서 제외
+set_target_properties(ce_editor PROPERTIES EXCLUDE_FROM_DEFAULT_BUILD_SHIPPING TRUE)
 target_link_libraries(ce_editor PRIVATE ce_engine ce_devtools imgui ufbx meshoptimizer nlohmann_json::nlohmann_json monocypher ce_zstd bcrypt)
 # MCP 서버가 엔진 내부 리플렉션↔JSON 유틸(engine/src/JsonUtil.h)을 쓴다
 target_include_directories(ce_editor PRIVATE ${CE_ENGINE_DIR}/engine/src ${stb_SOURCE_DIR})

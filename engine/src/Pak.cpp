@@ -17,6 +17,12 @@
 #include "ce/Console.h"
 #include "ce/Log.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 namespace ce {
 
 const char* ContentProtectionName(ContentProtection p)
@@ -59,6 +65,21 @@ std::vector<uint8_t> FileAd(const std::string& path, uint64_t rawSize)
     for (int i = 0; i < 8; ++i) ad.push_back(static_cast<uint8_t>(rawSize >> (8 * i)));
     return ad;
 }
+
+void ChunkNonce(const uint8_t fileNonce[24], uint64_t index, uint8_t out[24])
+{
+    std::memcpy(out, fileNonce, 24);
+    for (int i = 0; i < 8; ++i) out[16 + i] ^= static_cast<uint8_t>(index >> (8 * i));
+}
+
+std::vector<uint8_t> ChunkAd(const std::string& path, uint64_t rawSize, uint64_t index)
+{
+    std::vector<uint8_t> ad = FileAd(path, rawSize);
+    for (int i = 0; i < 8; ++i) ad.push_back(static_cast<uint8_t>(index >> (8 * i)));
+    return ad;
+}
+
+uint64_t ChunkCount(uint64_t rawSize, uint32_t chunkSize) { return chunkSize ? (rawSize + chunkSize - 1) / chunkSize : 0; }
 
 void SignedDigest(const Header& h, const uint8_t* indexCipher, size_t indexSize, uint8_t out[64])
 {
@@ -279,7 +300,10 @@ bool SelfTest(std::string* why)
 
 struct PakReader::Impl
 {
-    SDL_IOStream*      io = nullptr;
+    SDL_IOStream*      io = nullptr; // 열기·목차 해석. Windows 밖에서는 데이터 읽기도 (ioMutex)
+#ifdef _WIN32
+    HANDLE             file = INVALID_HANDLE_VALUE; // 데이터 읽기: 위치 지정 읽기라 잠금 없이 여러 스레드가 동시에
+#endif
     mutable std::mutex ioMutex;
     pak::Header        header{};
     std::vector<Entry> entries;   // key 순 정렬
@@ -287,6 +311,9 @@ struct PakReader::Impl
     ~Impl()
     {
         if (io) SDL_CloseIO(io);
+#ifdef _WIN32
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+#endif
         crypto_wipe(dataKey, sizeof(dataKey));
     }
 };
@@ -314,6 +341,20 @@ bool PakReader::Open(const std::string& file, const pak::RuntimeKeys& keys, std:
     Impl& m = *m_impl;
     m.io = SDL_IOFromFile(file.c_str(), "rb");
     if (!m.io) { error = "묶음 파일 열기 실패"; return false; }
+#ifdef _WIN32
+    {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, file.c_str(), -1, nullptr, 0);
+        std::wstring w(n > 0 ? static_cast<size_t>(n) : 0u, L' ');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, file.c_str(), -1, w.data(), n);
+        m.file = n > 0 ? CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+                       : INVALID_HANDLE_VALUE;
+        if (m.file == INVALID_HANDLE_VALUE) {
+            Close();
+            error = "묶음 파일 열기 실패";
+            return false;
+        }
+    }
+#endif
     const Sint64 total = SDL_GetIOSize(m.io);
     auto fail = [&](const char* e) { error = e; Close(); return false; };
     if (total < static_cast<Sint64>(sizeof(pak::Header) + pak::kSignatureSize)) return fail("묶음 파일이 너무 짧음");
@@ -338,7 +379,7 @@ bool PakReader::Open(const std::string& file, const pak::RuntimeKeys& keys, std:
     if (keys.checkPackId && crypto_verify32(digest, keys.packId) != 0) return fail("이 실행 파일과 짝인 묶음 파일이 아님 (다른 빌드의 묶음 파일)");
     // 3) 목차 복호
     uint8_t indexKey[32];
-    pak::DeriveKey(keys.master, "ce.pak.index.v2", indexKey);
+    pak::DeriveKey(keys.master, "ce.pak.index.v3", indexKey);
     std::string plain(cipher.size(), '\0');
     const int rc = crypto_aead_unlock(reinterpret_cast<uint8_t*>(plain.data()), h.indexMac, indexKey, h.indexNonce,
                                       reinterpret_cast<const uint8_t*>(&h), 16, cipher.data(), cipher.size());
@@ -357,9 +398,19 @@ bool PakReader::Open(const std::string& file, const pak::RuntimeKeys& keys, std:
             e.storedSize = U64(f, "s");
             e.rawSize = U64(f, "r");
             e.compressed = U64(f, "z") != 0;
+            if (f.contains("c")) {
+                // 조각 저장: 크기는 정해진 값만, 압축하지 않은 큰 파일만, 저장 크기 = 조각표 + 원본
+                if (U64(f, "c") != pak::kChunkSize || e.compressed || e.rawSize <= pak::kChunkThreshold || e.rawSize > pak::kMaxFileSize)
+                    return fail("목차의 조각 정보가 잘못됨");
+                e.chunkSize = pak::kChunkSize;
+                if (e.storedSize != pak::ChunkCount(e.rawSize, e.chunkSize) * pak::kChunkTableEntry + e.rawSize)
+                    return fail("목차의 조각 크기가 잘못됨");
+            }
             if (!pak::FromHex(f.at("h").get<std::string>(), e.hash, 32)) return fail("목차 해시 형식 오류");
             if (h.flags & pak::kFlagDataEncrypted) {
-                if (!pak::FromHex(f.at("n").get<std::string>(), e.nonce, 24) || !pak::FromHex(f.at("m").get<std::string>(), e.mac, 16))
+                // 조각 저장 파일의 태그는 조각표에 있다
+                if (!pak::FromHex(f.at("n").get<std::string>(), e.nonce, 24) ||
+                    (!e.chunkSize && !pak::FromHex(f.at("m").get<std::string>(), e.mac, 16)))
                     return fail("목차 논스 형식 오류");
             }
             const std::string& p = e.path;
@@ -367,7 +418,8 @@ bool PakReader::Open(const std::string& file, const pak::RuntimeKeys& keys, std:
                 p.compare(0, 3, "../") == 0 || p.find("/../") != std::string::npos || (p.size() >= 3 && p.compare(p.size() - 3, 3, "/..") == 0))
                 return fail("목차 경로 형식 오류");
             if (e.offset < sizeof(pak::Header) || e.storedSize > h.indexOffset || e.offset > h.indexOffset - e.storedSize ||
-                e.storedSize > pak::kMaxFileSize || e.rawSize > pak::kMaxFileSize || (!e.compressed && e.storedSize != e.rawSize))
+                e.storedSize > pak::kMaxFileSize + pak::kMaxFileSize / 1024 || e.rawSize > pak::kMaxFileSize ||
+                (!e.compressed && !e.chunkSize && e.storedSize != e.rawSize))
                 return fail("목차의 파일 범위가 잘못됨");
             m.entries.push_back(std::move(e));
         }
@@ -376,20 +428,29 @@ bool PakReader::Open(const std::string& file, const pak::RuntimeKeys& keys, std:
     }
     // 겹치는 데이터·중복 경로 거부
     std::sort(m.entries.begin(), m.entries.end(), [](const Entry& a, const Entry& b) { return a.offset < b.offset; });
-    for (size_t i = 1; i < m.entries.size(); ++i)
-        if (m.entries[i - 1].offset + m.entries[i - 1].storedSize > m.entries[i].offset) return fail("목차의 파일 데이터가 겹침");
+    uint64_t end = 0; // 지금까지 데이터 끝 (0바이트 파일은 위치만 있고 차지하지 않는다)
+    for (const Entry& e : m.entries) {
+        if (!e.storedSize) continue;
+        if (e.offset < end) return fail("목차의 파일 데이터가 겹침");
+        end = e.offset + e.storedSize;
+    }
     std::sort(m.entries.begin(), m.entries.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
     for (size_t i = 1; i < m.entries.size(); ++i)
         if (m.entries[i - 1].key == m.entries[i].key) return fail("목차에 같은 경로가 두 번 있음");
-    pak::DeriveKey(keys.master, "ce.pak.data.v2", m.dataKey);
+    pak::DeriveKey(keys.master, "ce.pak.data.v3", m.dataKey);
     return true;
 }
 
 void PakReader::Close()
 {
     Impl& m = *m_impl;
+    std::lock_guard<std::mutex> lock(m.ioMutex);
     if (m.io) SDL_CloseIO(m.io);
     m.io = nullptr;
+#ifdef _WIN32
+    if (m.file != INVALID_HANDLE_VALUE) CloseHandle(m.file);
+    m.file = INVALID_HANDLE_VALUE;
+#endif
     m.entries.clear();
     m.header = {};
     crypto_wipe(m.dataKey, sizeof(m.dataKey));
@@ -407,6 +468,43 @@ const PakReader::Entry* PakReader::Find(const std::string& relPath) const
     return it != v.end() && it->key == k ? &*it : nullptr;
 }
 
+bool PakReader::ReadStored(uint64_t offset, void* dst, size_t size) const
+{
+#ifdef _WIN32
+    // 위치 지정 읽기 (OVERLAPPED 오프셋): 파일 위치를 공유하지 않으므로 큰 파일을 읽는 동안에도 동영상 조각 읽기가 기다리지 않는다
+    const HANDLE f = m_impl->file;
+    if (f == INVALID_HANDLE_VALUE) return false;
+    auto* p = static_cast<uint8_t*>(dst);
+    while (size) {
+        const DWORD n = static_cast<DWORD>(std::min<size_t>(size, size_t{ 64 } << 20));
+        OVERLAPPED ov{};
+        ov.Offset = static_cast<DWORD>(offset);
+        ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        DWORD got = 0;
+        if (!::ReadFile(f, p, n, &got, &ov) || got != n) return false;
+        p += n;
+        offset += n;
+        size -= n;
+    }
+    return true;
+#else
+    std::lock_guard<std::mutex> lock(m_impl->ioMutex);
+    return m_impl->io && ReadAt(m_impl->io, offset, dst, size);
+#endif
+}
+
+bool PakReader::OpenChunk(const Entry& e, const uint8_t* tableEntry, uint64_t index, uint8_t* chunk, size_t size) const
+{
+    uint8_t hash[32];
+    crypto_blake2b(hash, 32, chunk, size);
+    if (crypto_verify32(hash, tableEntry) != 0) return false;
+    if (!(m_impl->header.flags & pak::kFlagDataEncrypted)) return true;
+    uint8_t nonce[24];
+    pak::ChunkNonce(e.nonce, index, nonce);
+    const auto ad = pak::ChunkAd(e.path, e.rawSize, index);
+    return crypto_aead_unlock(chunk, tableEntry + 32, m_impl->dataKey, nonce, ad.data(), ad.size(), chunk, size) == 0;
+}
+
 bool PakReader::Read(const std::string& relPath, std::vector<uint8_t>& out, std::string* error) const
 {
     auto fail = [&](const char* e) {
@@ -416,11 +514,32 @@ bool PakReader::Read(const std::string& relPath, std::vector<uint8_t>& out, std:
     const Entry* e = Find(relPath);
     if (!e) return fail("묶음 파일에 없음");
     try {
-        std::vector<uint8_t> stored(e->storedSize);
-        {
-            std::lock_guard<std::mutex> lock(m_impl->ioMutex);
-            if (!m_impl->io || !ReadAt(m_impl->io, e->offset, stored.data(), stored.size())) return fail("읽기 실패");
+        if (e->chunkSize) {
+            // 조각 저장: 조각표 해시(서명된 목차) → 조각마다 해시·복호. 데이터는 out 에 바로 읽는다
+            const uint64_t n = pak::ChunkCount(e->rawSize, e->chunkSize);
+            std::vector<uint8_t> table(static_cast<size_t>(n * pak::kChunkTableEntry));
+            if (!ReadStored(e->offset, table.data(), table.size())) return fail("읽기 실패 (디스크)");
+            uint8_t hash[32];
+            crypto_blake2b(hash, 32, table.data(), table.size());
+            if (crypto_verify32(hash, e->hash) != 0) return fail("조각표 해시가 맞지 않음 (바뀐 데이터)");
+            out.resize(static_cast<size_t>(e->rawSize));
+            if (!ReadStored(e->offset + table.size(), out.data(), out.size())) {
+                out.clear();
+                return fail("읽기 실패 (디스크)");
+            }
+            for (uint64_t i = 0; i < n; ++i) {
+                const uint64_t at = i * e->chunkSize;
+                const size_t len = static_cast<size_t>(std::min<uint64_t>(e->chunkSize, e->rawSize - at));
+                if (!OpenChunk(*e, table.data() + i * pak::kChunkTableEntry, i, out.data() + at, len)) {
+                    crypto_wipe(out.data(), out.size()); // 이미 복호한 앞 조각들도 지운다
+                    out.clear();
+                    return fail("조각 검증·복호 실패 (바뀐 데이터)");
+                }
+            }
+            return true;
         }
+        std::vector<uint8_t> stored(e->storedSize);
+        if (!ReadStored(e->offset, stored.data(), stored.size())) return fail("읽기 실패 (디스크)");
         // 서명된 목차의 해시와 비교. 키는 실행 파일 안에 있으므로 AEAD 태그만으로는 위조를 막지 못한다 → 해시가 무결성 기준
         uint8_t hash[32];
         crypto_blake2b(hash, 32, stored.data(), stored.size());
@@ -451,11 +570,136 @@ bool PakReader::Read(const std::string& relPath, std::vector<uint8_t>& out, std:
     return true;
 }
 
+// ─── 부분 읽기 스트림 ────────────────────────────────────────────────────────
+
+namespace {
+using ChunkPtr = std::shared_ptr<const std::vector<uint8_t>>;
+// 평문 조각 버퍼: 마지막 사용자가 놓을 때 지운다 (캐시에서 밀려나도 다른 스레드가 아직 읽고 있을 수 있다)
+std::shared_ptr<std::vector<uint8_t>> NewChunkBuffer(size_t size)
+{
+    return std::shared_ptr<std::vector<uint8_t>>(new std::vector<uint8_t>(size), [](std::vector<uint8_t>* v) {
+        crypto_wipe(v->data(), v->size());
+        delete v;
+    });
+}
+constexpr size_t kStreamCacheChunks = 4; // 영상·소리 리더가 서로 다른 위치를 읽어도 서로 밀어내지 않게
+} // namespace
+
+struct PakStream::State
+{
+    std::shared_ptr<const void> keepAlive; // 리더 소유자 (마운트가 풀려도 리더가 살아 있게)
+    const PakReader*            reader = nullptr;
+    PakReader::Entry            entry;     // 목차 항목 사본 (리더 목차와 수명을 묶지 않는다)
+    std::vector<uint8_t>        whole;     // 조각 저장이 아닌 파일: 통째로 읽은 원본
+    std::vector<uint8_t>        table;     // 조각표 (열 때 해시 확인, 이후 바뀌지 않음)
+    std::mutex                  mutex;     // cache 만 보호 (디스크 읽기·복호는 잠금 밖에서)
+    std::vector<std::pair<uint64_t, ChunkPtr>> cache; // 최근 사용 순 (앞이 최근)
+};
+
+PakStream::~PakStream()
+{
+    if (m_state) crypto_wipe(m_state->whole.data(), m_state->whole.size());
+}
+
+uint64_t PakStream::Size() const { return m_state->entry.rawSize; }
+
+bool PakStream::ReadAt(uint64_t offset, void* dst, size_t size, size_t& got, std::string* error)
+{
+    got = 0;
+    State& s = *m_state;
+    const PakReader::Entry& e = s.entry;
+    const uint64_t total = e.rawSize;
+    if (offset >= total || size == 0) return true;
+    size = static_cast<size_t>(std::min<uint64_t>(size, total - offset));
+    if (!e.chunkSize) {
+        std::memcpy(dst, s.whole.data() + offset, size);
+        got = size;
+        return true;
+    }
+    const uint32_t cs = e.chunkSize;
+    const uint64_t n = pak::ChunkCount(total, cs);
+    try {
+        while (got < size) {
+            const uint64_t pos = offset + got;
+            const uint64_t index = pos / cs;
+            ChunkPtr chunk;
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                for (size_t i = 0; i < s.cache.size(); ++i)
+                    if (s.cache[i].first == index) {
+                        chunk = s.cache[i].second;
+                        std::rotate(s.cache.begin(), s.cache.begin() + static_cast<std::ptrdiff_t>(i), s.cache.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+                        break;
+                    }
+            }
+            if (!chunk) {
+                // 없으면 읽고 검증·복호 (잠금 밖: 다른 스레드가 같은 조각을 동시에 풀 수는 있지만 결과는 같다)
+                const uint64_t at = index * cs;
+                const size_t len = static_cast<size_t>(std::min<uint64_t>(cs, total - at));
+                auto buf = NewChunkBuffer(len);
+                if (!s.reader->ReadStored(e.offset + n * pak::kChunkTableEntry + at, buf->data(), len)) {
+                    if (error) *error = "읽기 실패 (디스크)";
+                    return false;
+                }
+                if (!s.reader->OpenChunk(e, s.table.data() + index * pak::kChunkTableEntry, index, buf->data(), len)) {
+                    if (error) *error = "조각 검증·복호 실패 (바뀐 데이터, 조각 " + std::to_string(index) + ")";
+                    return false;
+                }
+                chunk = std::move(buf);
+                std::lock_guard<std::mutex> lock(s.mutex);
+                s.cache.insert(s.cache.begin(), { index, chunk });
+                if (s.cache.size() > kStreamCacheChunks) s.cache.pop_back();
+            }
+            const size_t inChunk = static_cast<size_t>(pos - index * cs);
+            const size_t take = std::min(size - got, chunk->size() - inChunk);
+            std::memcpy(static_cast<uint8_t*>(dst) + got, chunk->data() + inChunk, take);
+            got += take;
+        }
+    } catch (const std::bad_alloc&) {
+        if (error) *error = "메모리 부족";
+        return false;
+    }
+    return true;
+}
+
+std::shared_ptr<PakStream> PakReader::OpenStream(const std::string& relPath, std::shared_ptr<const void> keepAlive, std::string* error) const
+{
+    auto fail = [&](const char* e) {
+        if (error) *error = e;
+        return std::shared_ptr<PakStream>();
+    };
+    const Entry* e = Find(relPath);
+    if (!e) return fail("묶음 파일에 없음");
+    try {
+        std::shared_ptr<PakStream> s(new PakStream());
+        s->m_state = std::make_unique<PakStream::State>();
+        PakStream::State& st = *s->m_state;
+        // keepAlive 가 없으면 호출자가 이 리더를 스트림보다 오래 살려 둬야 한다 (pak.verify·패키저 검증처럼 동기 범위 안에서만)
+        st.keepAlive = std::move(keepAlive);
+        st.reader = this;
+        st.entry = *e;
+        if (!e->chunkSize) {
+            if (!Read(relPath, st.whole, error)) return nullptr;
+            return s;
+        }
+        // 조각표만 먼저 읽어 서명된 목차의 해시와 비교 (조각은 읽을 때마다 확인)
+        st.table.resize(static_cast<size_t>(pak::ChunkCount(e->rawSize, e->chunkSize) * pak::kChunkTableEntry));
+        if (!ReadStored(e->offset, st.table.data(), st.table.size())) return fail("읽기 실패 (디스크)");
+        uint8_t hash[32];
+        crypto_blake2b(hash, 32, st.table.data(), st.table.size());
+        if (crypto_verify32(hash, e->hash) != 0) return fail("조각표 해시가 맞지 않음 (바뀐 데이터)");
+        st.cache.reserve(kStreamCacheChunks + 1);
+        return s;
+    } catch (const std::bad_alloc&) {
+        return fail("메모리 부족");
+    }
+}
+
 // ─── Vfs ─────────────────────────────────────────────────────────────────────
 
 namespace Vfs {
 namespace {
-std::unique_ptr<PakReader> g_pak;
+std::shared_ptr<PakReader> g_pak; // 스트림이 같이 붙잡는다 (OpenStream)
 std::string                g_root;      // 정규화된 패키지 폴더 + '/'
 std::string                g_cwd;       // 마운트 시 현재 폴더 (상대 경로 해석용)
 std::set<std::string>      g_protected; // 묶음 파일이 맡는 최상위 폴더 (LookupKey, 끝에 '/')
@@ -543,7 +787,7 @@ bool Mount(const std::string& pakFile, const std::string& rootDir, const pak::Ru
         error = "암호 자가 진단 실패: " + why;
         return false;
     }
-    auto r = std::make_unique<PakReader>();
+    auto r = std::make_shared<PakReader>();
     if (!r->Open(pakFile, keys, error)) return false;
     if (char* cwd = SDL_GetCurrentDirectory()) {
         g_cwd = Norm(cwd);
@@ -636,6 +880,16 @@ bool ReadFile(const std::string& path, std::vector<uint8_t>& out)
     return LoadDisk(path, out);
 }
 
+std::shared_ptr<PakStream> OpenStream(const std::string& path)
+{
+    std::string rel;
+    if (!Relative(path, rel) || !Protected(rel)) return nullptr;
+    std::string err;
+    auto s = g_pak->OpenStream(rel, g_pak, &err);
+    if (!s) CE_LOGE(Asset, "묶음 파일 스트림 열기 실패 %s: %s", rel.c_str(), err.c_str());
+    return s;
+}
+
 bool ReadText(const std::string& path, std::string& out)
 {
     std::vector<uint8_t> v;
@@ -674,18 +928,30 @@ CE_CONSOLE_COMMAND("pak.verify", "", "올라간 콘텐츠 묶음 파일의 모�
     }
     const Uint64 t0 = SDL_GetTicksNS();
     uint64_t bytes = 0;
-    int bad = 0;
-    std::vector<uint8_t> buf;
+    int bad = 0, chunked = 0;
+    std::vector<uint8_t> buf, part(100000);
     for (const auto& e : r->Entries()) {
         std::string err;
-        if (r->Read(e.path, buf, &err)) bytes += buf.size();
+        if (e.chunkSize) ++chunked;
+        bool ok = r->Read(e.path, buf, &err);
+        if (ok && e.chunkSize) {
+            // 조각 저장: 부분 읽기(조각 경계를 걸치는 크기)로도 같은 바이트인지
+            auto s = r->OpenStream(e.path, nullptr, &err);
+            ok = s != nullptr;
+            for (uint64_t at = 0; ok && at < buf.size(); at += part.size()) {
+                size_t got = 0;
+                ok = s->ReadAt(at, part.data(), part.size(), got, &err) && got > 0 && std::memcmp(part.data(), buf.data() + at, got) == 0;
+                if (!ok && err.empty()) err = "부분 읽기 바이트가 다름";
+            }
+        }
+        if (ok) bytes += buf.size();
         else {
             ++bad;
             out.Error("검증 실패 %s: %s", e.path.c_str(), err.c_str());
         }
     }
     const double sec = static_cast<double>(SDL_GetTicksNS() - t0) / 1e9;
-    out.Print("파일 %zu개, 실패 %d개, 원본 %.2fMB, %.3f초 (%.0f MB/s), %s", r->Entries().size(), bad, static_cast<double>(bytes) / (1024.0 * 1024.0), sec,
+    out.Print("파일 %zu개, 실패 %d개, 조각 저장 %d개, 원본 %.2fMB, %.3f초 (%.0f MB/s), %s", r->Entries().size(), bad, chunked, static_cast<double>(bytes) / (1024.0 * 1024.0), sec,
               sec > 0 ? static_cast<double>(bytes) / (1024.0 * 1024.0) / sec : 0.0,
               (r->Flags() & ce::pak::kFlagDataEncrypted) ? "데이터 암호화" : "목차 암호화·서명");
 }

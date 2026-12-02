@@ -70,6 +70,10 @@ bool EditorApp::Init(int argc, char** argv)
     }
 
     EditorLog::Install(); // 시작 로그부터 Output Log 에 보이게 먼저 리스너를 건다
+#ifdef CE_SHIPPING
+    // 에디터는 Shipping 으로 쓰지 않는다 (엔진이 출시판으로 빌드돼 콘솔·시험용 크래시가 없다). VS 솔루션 빌드에서는 빠진다
+    CE_LOGW(Editor, "Shipping 구성 에디터입니다 — 콘솔 명령·시험용 크래시가 없습니다. Debug·Release 에디터를 쓰세요");
+#endif
     {
         LogOptions lo;
         lo.appName = "editor";

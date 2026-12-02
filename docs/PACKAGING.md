@@ -25,6 +25,8 @@ THIRD_PARTY_LICENSES.md
 ```
 실행 파일 옆 `game.json` 이 있으면 패키지 모드: 콘텐츠는 옆 `content/`, 시작 씬은 `startScene`.
 
+**묶음 파일 배치 (패치 차분)**: 보호 패키지는 기준 배치 `<프로젝트>/PakLayout/<게임>-<플랫폼>-<단계>.json` 을 이어 써서, 바뀌지 않은 파일은 지난 출시와 같은 위치에 둔다. 없으면 첫 패키징 때 만들어지고, 이후에는 출시 빌드에서 MCP `project_package {"recordLayout": true}` 로 기록할 때만 바뀐다. 저장소에 함께 넣는다. 자세한 내용은 [PACKAGE_PROTECTION.md](PACKAGE_PROTECTION.md#배치-패치-차분-최소).
+
 ## Android — 스크립트 준비 완료, 툴체인 설치 필요
 `tools/package/android/build_android.ps1` (에디터가 호출)
 - 필요: JDK 17+, Android SDK(Android 15 / API 35), NDK 28.x — **Android Studio 설치 시 함께 설치**(Google 라이선스 동의는 설치 과정에서 직접)

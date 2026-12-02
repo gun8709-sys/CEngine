@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <new>
 #include <set>
 #include <vector>
@@ -32,6 +33,12 @@ namespace ce::editor {
 namespace fs = std::filesystem;
 
 namespace {
+// 문자열 값만 (없거나 다른 형식이면 빈 문자열 — json::value 는 형식이 다르면 예외를 던진다)
+std::string JStr(const nlohmann::json& j, const char* key)
+{
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
 fs::path U8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 std::string FromU8(const fs::path& p)
 {
@@ -133,8 +140,8 @@ bool LoadOrCreatePakKeys(const std::string& file, PakKeys& keys, bool& created, 
             nlohmann::json j = nlohmann::json::parse(bytes.begin(), bytes.end(), nullptr, false);
             crypto_wipe(bytes.data(), bytes.size());
             uint8_t seed[32];
-            if (j.is_discarded() || !j.is_object() || j.value("format", "") != "CustomEngine.PakKeys" ||
-                !pak::FromHex(j.value("master", ""), keys.master, 32) || !pak::FromHex(j.value("signSeed", ""), seed, 32)) {
+            if (j.is_discarded() || !j.is_object() || JStr(j, "format") != "CustomEngine.PakKeys" ||
+                !pak::FromHex(JStr(j, "master"), keys.master, 32) || !pak::FromHex(JStr(j, "signSeed"), seed, 32)) {
                 error = "콘텐츠 키 파일 형식 오류: " + file + " (백업에서 되살리거나, 지우면 새 키를 만든다)";
                 return false;
             }
@@ -167,16 +174,402 @@ bool LoadOrCreatePakKeys(const std::string& file, PakKeys& keys, bool& created, 
     return false;
 }
 
+namespace {
+constexpr uint64_t AlignUp(uint64_t v) { return (v + kPakAlign - 1) / kPakAlign * kPakAlign; }
+constexpr uint64_t kDataStart = AlignUp(sizeof(pak::Header)); // 첫 파일 위치
+// 새로 놓는 파일의 자리: 크기 + 여유(1/32, 최대 64KB)를 정렬. 조금 커지는 수정은 같은 자리에 들어간다
+uint64_t NewSlot(uint64_t size) { return AlignUp(size + std::min<uint64_t>(size / 32, 64 * 1024)); }
+
+// 빈자리 목록 (위치 → 크기). 이웃 빈자리는 합친다. 앞에서부터 맞는 자리를 준다 (결정적)
+class FreeList
+{
+public:
+    void Add(uint64_t off, uint64_t size)
+    {
+        if (!size) return;
+        auto next = m_gaps.lower_bound(off);
+        if (next != m_gaps.begin()) {
+            auto prev = std::prev(next);
+            if (prev->first + prev->second == off) {
+                off = prev->first;
+                size += prev->second;
+                m_gaps.erase(prev);
+            }
+        }
+        if (next != m_gaps.end() && off + size == next->first) {
+            size += next->second;
+            m_gaps.erase(next);
+        }
+        m_gaps[off] = size;
+    }
+    bool Take(uint64_t size, uint64_t& off)
+    {
+        for (auto it = m_gaps.begin(); it != m_gaps.end(); ++it) {
+            if (it->second < size) continue;
+            off = it->first;
+            const uint64_t rest = it->second - size;
+            m_gaps.erase(it);
+            if (rest) m_gaps[off + size] = rest;
+            return true;
+        }
+        return false;
+    }
+    // 끝(end)에 붙은 빈자리가 있으면 지우고 그 시작을, 없으면 end 를 (새 파일을 끝에 붙일 위치)
+    uint64_t TrimEnd(uint64_t end)
+    {
+        if (m_gaps.empty()) return end;
+        auto last = std::prev(m_gaps.end());
+        if (last->first + last->second != end) return end;
+        const uint64_t start = last->first;
+        m_gaps.erase(last);
+        return start;
+    }
+
+private:
+    std::map<uint64_t, uint64_t> m_gaps;
+};
+
+// 하위 키 (소멸 시 지운다)
+struct DerivedKeys
+{
+    uint8_t data[32], nonce[32], index[32];
+    explicit DerivedKeys(const uint8_t master[32])
+    {
+        pak::DeriveKey(master, "ce.pak.data.v3", data);
+        pak::DeriveKey(master, "ce.pak.nonce.v3", nonce);
+        pak::DeriveKey(master, "ce.pak.index.v3", index);
+    }
+    ~DerivedKeys()
+    {
+        crypto_wipe(data, 32);
+        crypto_wipe(nonce, 32);
+        crypto_wipe(index, 32);
+    }
+    DerivedKeys(const DerivedKeys&) = delete;
+    DerivedKeys& operator=(const DerivedKeys&) = delete;
+};
+
+bool WriteAt(SDL_IOStream* io, uint64_t offset, const void* data, size_t size)
+{
+    return SDL_SeekIO(io, static_cast<Sint64>(offset), SDL_IO_SEEK_SET) >= 0 && (size == 0 || SDL_WriteIO(io, data, size) == size);
+}
+
+// 파일 데이터를 자리에 쓴다 (previous 가 있으면 그 배치를 이어 쓴다). 목차 항목·배치·통계를 채운다
+bool WriteData(const std::vector<std::pair<std::string, std::string>>& files, SDL_IOStream* io, bool encrypt, const DerivedKeys& dk,
+               int zstdLevel, const PakLayout* previous, nlohmann::json& list, PakLayout& layout, PakStats& stats, std::string& error)
+{
+    // 이전 배치: 지금도 있는 파일의 자리만 붙잡고, 나머지는 빈자리
+    std::map<std::string, PakLayoutEntry> prev; // LookupKey → 이전 자리
+    uint64_t tail = kDataStart;
+    FreeList freeList;
+    if (previous) {
+        std::set<std::string> now;
+        for (const auto& f : files) now.insert(pak::LookupKey(f.first));
+        std::vector<PakLayoutEntry> held;
+        for (const PakLayoutEntry& e : previous->entries)
+            if (now.count(pak::LookupKey(e.path))) {
+                prev[pak::LookupKey(e.path)] = e;
+                if (e.slot) held.push_back(e);
+            }
+        std::sort(held.begin(), held.end(), [](const PakLayoutEntry& a, const PakLayoutEntry& b) { return a.offset < b.offset; });
+        tail = std::max(kDataStart, previous->dataEnd);
+        uint64_t at = kDataStart;
+        for (const PakLayoutEntry& e : held) {
+            freeList.Add(at, e.offset - at);
+            at = e.offset + e.slot;
+        }
+        freeList.Add(at, tail - at);
+    }
+    ZSTD_CCtx* cctx = ZSTD_createCCtx();
+    if (!cctx) {
+        error = "압축 문맥 생성 실패";
+        return false;
+    }
+    struct FreeCtx
+    {
+        ZSTD_CCtx* c;
+        ~FreeCtx() { ZSTD_freeCCtx(c); }
+    } freeCtx{ cctx };
+
+    uint64_t dataEnd = kDataStart;
+    std::vector<uint8_t> raw, packed, table;
+    try {
+        for (const auto& [rel, disk] : files) {
+            if (!ReadAll(disk, raw)) {
+                error = "파일 읽기 실패: " + rel;
+                return false;
+            }
+            if (raw.size() > pak::kMaxFileSize) {
+                error = "파일이 너무 큼 (4GB 상한): " + rel;
+                return false;
+            }
+            // 압축 (작아질 때만, 이미 압축된 형식은 건너뜀)
+            bool compressed = false;
+            if (!AlreadyCompressed(rel) && !raw.empty()) {
+                packed.resize(ZSTD_compressBound(raw.size()));
+                const size_t n = ZSTD_compressCCtx(cctx, packed.data(), packed.size(), raw.data(), raw.size(), zstdLevel);
+                compressed = !ZSTD_isError(n) && n < raw.size();
+                if (compressed) packed.resize(n);
+            }
+            const uint64_t rawSize = raw.size();
+            if (!compressed) {
+                packed.swap(raw);
+                raw.clear();
+                raw.shrink_to_fit(); // 큰 파일: 압축 시도 버퍼를 바로 놓는다
+            }
+            nlohmann::json e = { { "p", rel }, { "r", rawSize }, { "z", compressed ? 1 : 0 } };
+            uint8_t hash[32];
+            table.clear();
+            if (!compressed && rawSize > pak::kChunkThreshold) {
+                // 조각 저장: [조각표][조각들]. 조각마다 제자리 암호화(Full)·해시 → 필요한 조각만 읽어 검증할 수 있다
+                const uint64_t n = pak::ChunkCount(rawSize, pak::kChunkSize);
+                table.assign(static_cast<size_t>(n * pak::kChunkTableEntry), 0);
+                uint8_t fileNonce[24] = {};
+                if (encrypt) {
+                    uint8_t plainHash[32];
+                    crypto_blake2b(plainHash, 32, packed.data(), packed.size());
+                    pak::FileNonce(dk.nonce, rel, plainHash, fileNonce);
+                    e["n"] = pak::ToHex(fileNonce, 24);
+                }
+                for (uint64_t i = 0; i < n; ++i) {
+                    uint8_t* chunk = packed.data() + i * pak::kChunkSize;
+                    const size_t len = static_cast<size_t>(std::min<uint64_t>(pak::kChunkSize, rawSize - i * pak::kChunkSize));
+                    uint8_t* entry = table.data() + i * pak::kChunkTableEntry;
+                    if (encrypt) {
+                        uint8_t nonce[24];
+                        pak::ChunkNonce(fileNonce, i, nonce);
+                        const auto ad = pak::ChunkAd(rel, rawSize, i);
+                        crypto_aead_lock(chunk, entry + 32, dk.data, nonce, ad.data(), ad.size(), chunk, len);
+                    }
+                    crypto_blake2b(entry, 32, chunk, len);
+                }
+                crypto_blake2b(hash, 32, table.data(), table.size());
+                e["c"] = pak::kChunkSize;
+                ++stats.chunked;
+            } else {
+                if (encrypt) {
+                    // 논스는 실제로 암호화할 바이트(압축 후)에서: 압축 결과가 달라지면 논스도 달라진다
+                    uint8_t plainHash[32], nonce[24], mac[16];
+                    crypto_blake2b(plainHash, 32, packed.data(), packed.size());
+                    pak::FileNonce(dk.nonce, rel, plainHash, nonce);
+                    const auto ad = pak::FileAd(rel, rawSize);
+                    crypto_aead_lock(packed.data(), mac, dk.data, nonce, ad.data(), ad.size(), packed.data(), packed.size());
+                    e["n"] = pak::ToHex(nonce, 24);
+                    e["m"] = pak::ToHex(mac, 16);
+                }
+                crypto_blake2b(hash, 32, packed.data(), packed.size());
+            }
+            e["h"] = pak::ToHex(hash, 32);
+            // 자리 정하기: 이전 자리에 들어가면 그대로, 아니면 빈자리(앞에서부터) 또는 끝
+            const uint64_t size = table.size() + packed.size();
+            const auto old = prev.find(pak::LookupKey(rel));
+            uint64_t offset = kDataStart, slot = 0;
+            if (size == 0) {
+                // 0바이트 파일은 자리를 차지하지 않는다 (예전 자리는 빈자리로)
+                if (old != prev.end()) freeList.Add(old->second.offset, old->second.slot);
+            } else if (old != prev.end() && size <= old->second.slot) {
+                offset = old->second.offset;
+                slot = old->second.slot;
+                ++stats.kept;
+            } else {
+                if (old != prev.end()) {
+                    freeList.Add(old->second.offset, old->second.slot); // 커진 파일: 예전 자리는 빈자리로
+                    ++stats.relocated;
+                } else {
+                    ++stats.added;
+                }
+                slot = NewSlot(size);
+                if (!freeList.Take(slot, offset)) {
+                    offset = freeList.TrimEnd(tail);
+                    tail = offset + slot;
+                }
+            }
+            if (size) {
+                if (!WriteAt(io, offset, table.data(), table.size()) || !WriteAt(io, offset + table.size(), packed.data(), packed.size())) {
+                    error = "데이터 쓰기 실패: " + rel;
+                    return false;
+                }
+                dataEnd = std::max(dataEnd, offset + slot);
+            }
+            e["o"] = offset;
+            e["s"] = size;
+            layout.entries.push_back({ rel, offset, slot });
+            stats.rawBytes += rawSize;
+            stats.storedBytes += size;
+            stats.slotBytes += slot;
+            ++stats.files;
+            list.push_back(std::move(e));
+        }
+    } catch (const std::bad_alloc&) {
+        error = "메모리 부족";
+        return false;
+    }
+    layout.dataEnd = dataEnd;
+    stats.pakBytes = dataEnd;
+    stats.gapBytes = dataEnd - kDataStart - stats.storedBytes;
+    stats.freeBytes = dataEnd - kDataStart - stats.slotBytes;
+    return true;
+}
+
+// 빈자리를 없애 경로순으로 다시 채운다: 이미 쓴 저장 바이트(압축·암호화 결과는 위치와 무관)를 복사만 한다
+bool Compact(SDL_IOStream* src, SDL_IOStream* dst, nlohmann::json& list, PakLayout& layout, PakStats& stats, std::string& error)
+{
+    std::vector<uint8_t> buf(4u << 20);
+    uint64_t tail = kDataStart;
+    layout.entries.clear();
+    stats.slotBytes = 0;
+    for (auto& e : list) {
+        const uint64_t from = e["o"].get<uint64_t>(), size = e["s"].get<uint64_t>();
+        const uint64_t slot = size ? NewSlot(size) : 0;
+        const uint64_t to = size ? tail : kDataStart;
+        for (uint64_t done = 0; done < size;) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(buf.size(), size - done));
+            if (SDL_SeekIO(src, static_cast<Sint64>(from + done), SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(src, buf.data(), n) != n ||
+                !WriteAt(dst, to + done, buf.data(), n)) {
+                error = "다시 채우기 복사 실패: " + e["p"].get<std::string>();
+                return false;
+            }
+            done += n;
+        }
+        e["o"] = to;
+        layout.entries.push_back({ e["p"].get<std::string>(), to, slot });
+        stats.slotBytes += slot;
+        tail += slot;
+    }
+    layout.dataEnd = tail;
+    stats.pakBytes = tail;
+    stats.gapBytes = tail - kDataStart - stats.storedBytes;
+    stats.freeBytes = 0;
+    stats.kept = stats.relocated = 0;
+    stats.added = stats.files;
+    stats.compacted = true;
+    return true;
+}
+
+// 목차(데이터 영역 끝) + 서명 + 헤더를 쓰고 닫는다
+bool FinishPak(SDL_IOStream* io, const nlohmann::json& list, uint64_t dataEnd, bool encrypt, const DerivedKeys& dk, const PakKeys& keys,
+               PakStats& stats, std::string& error)
+{
+    pak::Header h{};
+    std::memcpy(h.magic, pak::kMagic, 8);
+    h.version = pak::kVersion;
+    h.flags = pak::kFlagCompressed | (encrypt ? pak::kFlagDataEncrypted : 0u);
+    std::string index = nlohmann::json{ { "files", list } }.dump();
+    if (index.size() > pak::kMaxIndexSize) {
+        error = "목차가 너무 큼";
+        return false;
+    }
+    // 목차 논스 = BLAKE2b(nonceKey, "index" ‖ 목차 평문) (SIV): 입력이 같으면 묶음 파일 전체가 같은 바이트, 목차가 다르면 논스도 다르다
+    {
+        crypto_blake2b_ctx ctx;
+        crypto_blake2b_keyed_init(&ctx, sizeof(h.indexNonce), dk.nonce, 32);
+        crypto_blake2b_update(&ctx, reinterpret_cast<const uint8_t*>("index"), 6);
+        crypto_blake2b_update(&ctx, reinterpret_cast<const uint8_t*>(index.data()), index.size());
+        crypto_blake2b_final(&ctx, h.indexNonce);
+    }
+    std::vector<uint8_t> cipher(index.size());
+    h.indexOffset = dataEnd;
+    h.indexSize = cipher.size();
+    crypto_aead_lock(cipher.data(), h.indexMac, dk.index, h.indexNonce, reinterpret_cast<const uint8_t*>(&h), 16,
+                     reinterpret_cast<const uint8_t*>(index.data()), index.size());
+    crypto_wipe(index.data(), index.size());
+    // 서명 (헤더 + 목차 암호문). 서명 대상 해시 앞 32바이트 = 묶음 식별값
+    uint8_t digest[64], sig[64];
+    pak::SignedDigest(h, cipher.data(), cipher.size(), digest);
+    crypto_ed25519_sign(sig, keys.signSecret, digest, sizeof(digest));
+    std::memcpy(stats.packId, digest, 32);
+    // 빈자리는 쓰지 않은 채로 둔다 (새 파일이라 0 으로 채워진다)
+    if (!WriteAt(io, dataEnd, cipher.data(), cipher.size()) || SDL_WriteIO(io, sig, 64) != 64 || !WriteAt(io, 0, &h, sizeof(h))) {
+        error = "목차·서명 쓰기 실패";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+std::string PakLayoutFile(const std::string& defaultDir, const std::string& name)
+{
+    const char* dir = SDL_getenv("CE_PAK_LAYOUT_DIR");
+    std::string d = dir && *dir ? dir : defaultDir;
+    if (!d.empty() && d.back() != '/' && d.back() != '\\') d += '/';
+    return d + name + ".json";
+}
+
+bool LoadPakLayout(const std::string& file, PakLayout& out, std::string& error)
+{
+    out = {};
+    std::error_code ec;
+    if (!fs::exists(U8(file), ec)) return true;
+    std::vector<uint8_t> bytes;
+    if (!ReadAll(file, bytes)) {
+        error = "배치 파일 읽기 실패: " + file;
+        return false;
+    }
+    auto bad = [&](const char* why) {
+        out = {};
+        error = std::string("배치 파일 형식 오류 (") + why + "): " + file;
+        return false;
+    };
+    try {
+        const nlohmann::json j = nlohmann::json::parse(bytes.begin(), bytes.end(), nullptr, false);
+        if (!j.is_object() || JStr(j, "format") != "CustomEngine.PakLayout" || !j.contains("dataEnd") || !j["dataEnd"].is_number_unsigned() ||
+            !j.contains("files") || !j["files"].is_array())
+            return bad("머리");
+        out.dataEnd = j["dataEnd"].get<uint64_t>();
+        if (out.dataEnd > (1ull << 40)) return bad("크기");
+        std::set<std::string> seen;
+        uint64_t slots = 0;
+        for (const auto& f : j["files"]) {
+            if (!f.is_object() || !f.contains("p") || !f["p"].is_string() || !f.contains("o") || !f["o"].is_number_unsigned() || !f.contains("s") ||
+                !f["s"].is_number_unsigned())
+                return bad("항목");
+            PakLayoutEntry e{ f["p"].get<std::string>(), f["o"].get<uint64_t>(), f["s"].get<uint64_t>() };
+            if (!seen.insert(pak::LookupKey(e.path)).second) return bad("같은 경로");
+            if (e.slot && (e.offset < kDataStart || e.offset % kPakAlign || e.slot % kPakAlign || e.slot > out.dataEnd || e.offset > out.dataEnd - e.slot))
+                return bad("범위");
+            slots += e.slot;
+            out.entries.push_back(std::move(e));
+        }
+        // 빈자리가 터무니없이 큰 배치(손상·손으로 고침)는 받지 않는다 (먼 위치에 쓰면 디스크를 0 으로 채운다)
+        if (out.dataEnd > kDataStart + 2 * slots + (64ull << 20)) return bad("빈자리가 너무 큼");
+        std::vector<PakLayoutEntry> sorted = out.entries;
+        std::sort(sorted.begin(), sorted.end(), [](const PakLayoutEntry& a, const PakLayoutEntry& b) { return a.offset < b.offset; });
+        uint64_t end = 0;
+        for (const PakLayoutEntry& e : sorted) {
+            if (!e.slot) continue;
+            if (e.offset < end) return bad("겹침");
+            end = e.offset + e.slot;
+        }
+    } catch (const nlohmann::json::exception&) {
+        return bad("JSON");
+    }
+    return true;
+}
+
+bool SavePakLayout(const std::string& file, const PakLayout& layout)
+{
+    nlohmann::json files = nlohmann::json::array();
+    for (const PakLayoutEntry& e : layout.entries) files.push_back({ { "p", e.path }, { "o", e.offset }, { "s", e.slot } });
+    const std::string text = nlohmann::json{ { "format", "CustomEngine.PakLayout" },
+                                             { "note", "콘텐츠 묶음 파일 배치 (패치 차분 최소). 출시한 빌드의 배치를 저장소에 둔다 (docs/PACKAGE_PROTECTION.md)" },
+                                             { "dataEnd", layout.dataEnd },
+                                             { "files", files } }
+                                 .dump(1);
+    std::error_code ec;
+    fs::create_directories(U8(file).parent_path(), ec);
+    return WriteAtomic(file, text.data(), text.size());
+}
+
 bool WritePak(const std::vector<PakSource>& sources, const std::string& pakFile, ContentProtection protection, const PakKeys& keys,
-              int zstdLevel, PakStats& stats, std::string& error)
+              int zstdLevel, const PakLayout* previous, PakLayout& layout, PakStats& stats, std::string& error)
 {
     const auto t0 = std::chrono::steady_clock::now();
     stats = {};
+    layout = {};
     if (protection == ContentProtection::Off) {
         error = "보호 수준이 Off";
         return false;
     }
-    const bool encrypt = protection == ContentProtection::Full;
     // 1) 파일 목록 (경로순 → 결과 바이트가 결정적). 링크는 따라가지 않고 건너뛴다, 동영상 압축 임시 파일 제외
     std::vector<std::pair<std::string, std::string>> files; // (묶음 경로, 디스크 경로)
     std::error_code ec;
@@ -212,103 +605,53 @@ bool WritePak(const std::vector<PakSource>& sources, const std::string& pakFile,
                 return false;
             }
     }
-
+    const bool encrypt = protection == ContentProtection::Full;
+    const DerivedKeys dk(keys.master);
+    // 2) 데이터 (헤더 자리는 마지막에 채운다)
     SDL_IOStream* io = SDL_IOFromFile(pakFile.c_str(), "wb");
     if (!io) {
         error = "묶음 파일 만들기 실패: " + pakFile;
         return false;
     }
-    ZSTD_CCtx* cctx = ZSTD_createCCtx();
+    std::string finalTemp; // 다시 채운 경우의 임시 파일 (끝나면 pakFile 로 교체)
     auto fail = [&](const std::string& e) {
         error = e;
-        ZSTD_freeCCtx(cctx);
-        SDL_CloseIO(io);
+        if (io) SDL_CloseIO(io);
         SDL_RemovePath(pakFile.c_str());
+        if (!finalTemp.empty()) SDL_RemovePath(finalTemp.c_str());
         return false;
     };
-    if (!cctx) return fail("압축 문맥 생성 실패");
-    pak::Header h{};
-    std::memcpy(h.magic, pak::kMagic, 8);
-    h.version = pak::kVersion;
-    h.flags = pak::kFlagCompressed | (encrypt ? pak::kFlagDataEncrypted : 0u);
-    if (SDL_WriteIO(io, &h, sizeof(h)) != sizeof(h)) return fail("헤더 쓰기 실패");
-
-    uint8_t dataKey[32], nonceKey[32], indexKey[32];
-    pak::DeriveKey(keys.master, "ce.pak.data.v2", dataKey);
-    pak::DeriveKey(keys.master, "ce.pak.nonce.v2", nonceKey);
-    pak::DeriveKey(keys.master, "ce.pak.index.v2", indexKey);
-    struct Wipe
-    {
-        uint8_t* a; uint8_t* b; uint8_t* c;
-        ~Wipe() { crypto_wipe(a, 32); crypto_wipe(b, 32); crypto_wipe(c, 32); }
-    } wipe{ dataKey, nonceKey, indexKey };
-
     nlohmann::json list = nlohmann::json::array();
-    uint64_t offset = sizeof(h);
-    std::vector<uint8_t> raw, packed;
-    try {
-        for (const auto& [rel, disk] : files) {
-            if (!ReadAll(disk, raw)) return fail("파일 읽기 실패: " + rel);
-            if (raw.size() > pak::kMaxFileSize) return fail("파일이 너무 큼 (4GB 상한): " + rel);
-            // 압축 (작아질 때만, 이미 압축된 형식은 건너뜀)
-            bool compressed = false;
-            if (!AlreadyCompressed(rel) && !raw.empty()) {
-                packed.resize(ZSTD_compressBound(raw.size()));
-                const size_t n = ZSTD_compressCCtx(cctx, packed.data(), packed.size(), raw.data(), raw.size(), zstdLevel);
-                compressed = !ZSTD_isError(n) && n < raw.size();
-                if (compressed) packed.resize(n);
-            }
-            const uint64_t rawSize = raw.size();
-            if (!compressed) packed.swap(raw);
-            nlohmann::json e = { { "p", rel }, { "o", offset }, { "s", packed.size() }, { "r", rawSize }, { "z", compressed ? 1 : 0 } };
-            if (encrypt) {
-                // 논스는 실제로 암호화할 바이트(압축 후)에서: 압축 결과가 달라지면 논스도 달라진다
-                uint8_t plainHash[32], nonce[24], mac[16];
-                crypto_blake2b(plainHash, 32, packed.data(), packed.size());
-                pak::FileNonce(nonceKey, rel, plainHash, nonce);
-                const auto ad = pak::FileAd(rel, rawSize);
-                crypto_aead_lock(packed.data(), mac, dataKey, nonce, ad.data(), ad.size(), packed.data(), packed.size());
-                e["n"] = pak::ToHex(nonce, 24);
-                e["m"] = pak::ToHex(mac, 16);
-            }
-            uint8_t hash[32];
-            crypto_blake2b(hash, 32, packed.data(), packed.size());
-            e["h"] = pak::ToHex(hash, 32);
-            if (!packed.empty() && SDL_WriteIO(io, packed.data(), packed.size()) != packed.size()) return fail("데이터 쓰기 실패: " + rel);
-            offset += packed.size();
-            stats.rawBytes += rawSize;
-            stats.storedBytes += packed.size();
-            ++stats.files;
-            list.push_back(std::move(e));
+    const pak::Header blank{};
+    if (!WriteAt(io, 0, &blank, sizeof(blank))) return fail("헤더 쓰기 실패");
+    if (!WriteData(files, io, encrypt, dk, zstdLevel, previous, list, layout, stats, error)) return fail(error);
+    // 3) 이전 배치를 이어 쓰다 되찾을 수 있는 빈자리가 너무 많아졌으면 경로순으로 다시 채운다 (드물게: 데이터의 절반 + 64MB 초과).
+    //    다음 패치는 크지만 묶음 파일이 끝없이 커지지 않게. 배치 파일을 지워도 새로 채운다
+    if (previous && stats.freeBytes > std::max<uint64_t>(stats.slotBytes / 2, 64ull << 20)) {
+        if (!SDL_CloseIO(io)) {
+            io = nullptr;
+            return fail("묶음 파일 닫기 실패");
         }
-    } catch (const std::bad_alloc&) {
-        return fail("메모리 부족");
+        io = nullptr;
+        SDL_IOStream* src = SDL_IOFromFile(pakFile.c_str(), "rb");
+        finalTemp = pakFile + ".compact";
+        io = SDL_IOFromFile(finalTemp.c_str(), "wb");
+        if (!src || !io) {
+            if (src) SDL_CloseIO(src);
+            return fail("다시 채우기 파일 열기 실패");
+        }
+        const bool ok = WriteAt(io, 0, &blank, sizeof(blank)) && Compact(src, io, list, layout, stats, error);
+        SDL_CloseIO(src);
+        if (!ok) return fail(error.empty() ? "다시 채우기 실패" : error);
     }
-    ZSTD_freeCCtx(cctx);
-    cctx = nullptr;
-
-    // 2) 목차 (항상 암호화). 목차 논스는 빌드마다 무작위
-    std::string index = nlohmann::json{ { "files", list } }.dump();
-    if (index.size() > pak::kMaxIndexSize) return fail("목차가 너무 큼");
-    std::vector<uint8_t> cipher(index.size());
-    if (!RandomBytes(h.indexNonce, sizeof(h.indexNonce))) return fail("난수 생성 실패");
-    h.indexOffset = offset;
-    h.indexSize = cipher.size();
-    crypto_aead_lock(cipher.data(), h.indexMac, indexKey, h.indexNonce, reinterpret_cast<const uint8_t*>(&h), 16,
-                     reinterpret_cast<const uint8_t*>(index.data()), index.size());
-    crypto_wipe(index.data(), index.size());
-    // 3) 서명 (헤더 + 목차 암호문). 서명 대상 해시 앞 32바이트 = 묶음 식별값
-    uint8_t digest[64], sig[64];
-    pak::SignedDigest(h, cipher.data(), cipher.size(), digest);
-    crypto_ed25519_sign(sig, keys.signSecret, digest, sizeof(digest));
-    std::memcpy(stats.packId, digest, 32);
-    if (SDL_WriteIO(io, cipher.data(), cipher.size()) != cipher.size() || SDL_WriteIO(io, sig, 64) != 64 ||
-        SDL_SeekIO(io, 0, SDL_IO_SEEK_SET) != 0 || SDL_WriteIO(io, &h, sizeof(h)) != sizeof(h))
-        return fail("목차·서명 쓰기 실패");
-    if (!SDL_CloseIO(io)) {
-        SDL_RemovePath(pakFile.c_str());
-        error = "묶음 파일 닫기 실패";
-        return false;
+    // 4) 목차·서명
+    if (!FinishPak(io, list, layout.dataEnd, encrypt, dk, keys, stats, error)) return fail(error);
+    const bool closed = SDL_CloseIO(io);
+    io = nullptr;
+    if (!closed) return fail("묶음 파일 닫기 실패");
+    if (!finalTemp.empty()) {
+        fs::rename(U8(finalTemp), U8(pakFile), ec);
+        if (ec) return fail("다시 채운 묶음 파일 교체 실패: " + ec.message());
     }
     stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return true;
