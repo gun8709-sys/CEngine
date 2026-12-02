@@ -32,6 +32,7 @@ public:
 
     // MCP·자동화용
     EditorViewportClient& ViewportClient() { return m_viewportClient; }
+    const ViewportFrame&  Frame() const { return m_frame; }
     bool CaptureViewport(const std::string& pngPath); // 마지막 뷰포트 렌더 결과를 PNG 로
     bool CaptureEditorWindow(const std::string& pngPath); // 에디터 창 전체 (UI 포함)
     SDL_Window* Window() const { return m_window; }
