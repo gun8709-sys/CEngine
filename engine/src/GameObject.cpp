@@ -60,7 +60,7 @@ Component* GameObject::AddComponent(const TypeInfo& type)
     m_components.push_back(std::move(c));
     // 플레이 중에 붙인 컴포넌트는 바로 BeginPlay (Unity AddComponent 동작)
     // Tick 밖이면 BeginPlay 안의 Destroy·RemoveComponent 를 끝난 뒤로 미룬다 (호출 중 자기 오브젝트 해제 방지)
-    if (m_world && m_world->IsPlaying() && m_begunPlay && raw->enabled) {
+    if (m_world && m_world->IsPlaying() && HasBegunPlay() && raw->enabled) {
         World::DeferScope defer(*m_world);
         raw->BeginPlay();
     }
@@ -85,7 +85,7 @@ int GameObject::AddRequiredComponents(const TypeInfo& type, int depth)
         for (const ComponentRequirement& r : t->requirements) {
             bool has = false;
             for (const auto& c : m_components)
-                if (!c->m_pendingRemove && c->GetType().IsA(*r.type)) has = true;
+                if (!c->IsPendingRemove() && c->GetType().IsA(*r.type)) has = true;
             if (has) continue;
             const TypeInfo& make = r.defaultType ? *r.defaultType : *r.type;
             Component* nc = AddComponent(make);
@@ -103,14 +103,22 @@ void GameObject::RemoveComponent(Component* component)
     if (it == m_components.end()) return;
     if (m_world && m_world->IsPlaying()) {
         // 플레이 중: 예약만 하고 월드가 EndPlay 후 제거 (Tick·EndPlay 도중 벡터 변경·자기 삭제 방지)
-        if (component->m_pendingRemove) return;
-        component->m_pendingRemove = true;
-        m_hasPendingRemovals = true;
-        m_world->m_componentRemovals = true;
-        if (!m_world->m_ticking) m_world->FlushDestroyed(); // Tick 밖이면 바로 정리 (FlushDestroyed 중이면 그쪽 반복에서 처리)
+        if (component->IsPendingRemove()) return;
+        component->SetEngineFlag(ComponentFlags::PendingRemove, true);
+        SetEngineFlag(GameObjectFlags::HasPendingRemovals, true);
+        m_world->Set(WorldFlags::ComponentRemovals, true);
+        if (!m_world->Is(WorldFlags::Ticking)) m_world->FlushDestroyed(); // Tick 밖이면 바로 정리 (FlushDestroyed 중이면 그쪽 반복에서 처리)
         return;
     }
     m_components.erase(it);
+}
+
+std::vector<Component*> GameObject::FindComponentsWithFlags(ComponentFlags f, bool all) const
+{
+    std::vector<Component*> out;
+    for (const auto& c : m_components)
+        if (all ? c->HasAllFlags(f) : c->HasAnyFlags(f)) out.push_back(c.get());
+    return out;
 }
 
 void GameObject::MoveComponent(Component* component, int newIndex)

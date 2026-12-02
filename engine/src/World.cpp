@@ -15,7 +15,7 @@ namespace ce {
 World::World() : m_physics2D(std::make_unique<PhysicsWorld2D>()) {}
 World::~World()
 {
-    if (m_playing) EndPlay();
+    if (Is(WorldFlags::Playing)) EndPlay();
     Clear();
 }
 
@@ -41,7 +41,7 @@ GameObject* World::CreateWithId(uint64_t id, const std::string& objName, GameObj
     obj->m_parent = parent;
     GameObject* raw = obj.get();
     SiblingsOf(parent).push_back(std::move(obj));
-    if (m_playing && beginPlay) {
+    if (Is(WorldFlags::Playing) && beginPlay) {
         // 플레이 중 생성(스폰). BeginPlay 안에서 자기 자신을 지워도 반환 전까지는 해제되지 않게 미룬다
         DeferScope defer(*this);
         BeginPlayObject(*raw);
@@ -51,7 +51,7 @@ GameObject* World::CreateWithId(uint64_t id, const std::string& objName, GameObj
 
 void World::BeginPlaySpawned(GameObject& root)
 {
-    if (!m_playing || root.m_world != this) return;
+    if (!Is(WorldFlags::Playing) || root.m_world != this) return;
     DeferScope defer(*this); // 순회 중 해제 방지 (Tick 밖에서 불려도 안전)
     BeginPlayObject(root);
 }
@@ -84,7 +84,7 @@ bool World::SetParent(GameObject* obj, GameObject* parent, int index, bool keepW
     if (!obj || obj == parent || obj->m_world != this) return false;
     if (parent && parent->IsDescendantOf(obj)) return false;
     // Tick·정리 순회 중에 형제 벡터를 바꾸면 다음 형제를 건너뛰거나 같은 오브젝트를 두 번 돌므로 순회 뒤로 미룬다
-    if (m_ticking || m_flushing) {
+    if (Is(WorldFlags::Ticking) || Is(WorldFlags::Flushing)) {
         m_pendingReparent.push_back({ obj, parent, index, keepWorldTransform });
         return true;
     }
@@ -120,9 +120,9 @@ void EndPlayRecursive(GameObject& obj)
 void World::Destroy(GameObject* obj)
 {
     if (!obj || obj->m_world != this) return;
-    if (m_playing) {
-        if (obj->m_pendingDestroy) return;
-        obj->m_pendingDestroy = true;
+    if (Is(WorldFlags::Playing)) {
+        if (obj->IsPendingDestroy()) return;
+        obj->SetEngineFlag(GameObjectFlags::PendingDestroy, true);
         m_pendingDestroy.push_back(obj);
         // GC: 지우기로 한 순간부터 ObjectPtr 은 nullptr (실제 해제는 프레임 끝). 서브트리·컴포넌트까지
         const std::function<void(GameObject&)> markKill = [&](GameObject& o) {
@@ -131,7 +131,7 @@ void World::Destroy(GameObject* obj)
             for (const auto& ch : o.Children()) markKill(*ch);
         };
         markKill(*obj);
-        if (!m_ticking) FlushDestroyed(); // 정리 중(m_flushing)이면 FlushDestroyed 가 바로 돌아오고 바깥 반복이 처리
+        if (!Is(WorldFlags::Ticking)) FlushDestroyed(); // 정리 중(Flushing)이면 FlushDestroyed 가 바로 돌아오고 바깥 반복이 처리
         return;
     }
     Detach(obj); // unique_ptr 소멸로 자식까지 제거
@@ -140,14 +140,14 @@ void World::Destroy(GameObject* obj)
 void World::FlushDestroyed()
 {
     // 재진입 금지: EndPlay 안의 Destroy·RemoveComponent 는 대기열에만 넣고, 대기열이 빌 때까지 여기서 반복한다
-    if (m_flushing) return;
-    m_flushing = true;
-    while (m_componentRemovals || !m_pendingDestroy.empty() || !m_pendingReparent.empty()) {
+    if (Is(WorldFlags::Flushing)) return;
+    Set(WorldFlags::Flushing, true);
+    while (Is(WorldFlags::ComponentRemovals) || !m_pendingDestroy.empty() || !m_pendingReparent.empty()) {
         ApplyPendingReparents();
         RemovePendingComponents();
         DestroyPendingObjects();
     }
-    m_flushing = false;
+    Set(WorldFlags::Flushing, false);
 }
 
 void World::ApplyPendingReparents()
@@ -155,26 +155,26 @@ void World::ApplyPendingReparents()
     std::vector<PendingReparent> list;
     list.swap(m_pendingReparent);
     for (const PendingReparent& r : list) {
-        if (r.obj->m_pendingDestroy || (r.parent && r.parent->m_pendingDestroy)) continue; // 곧 사라질 대상
+        if (r.obj->IsPendingDestroy() || (r.parent && r.parent->IsPendingDestroy())) continue; // 곧 사라질 대상
         SetParentNow(r.obj, r.parent, r.index, r.keepWorldTransform);
     }
 }
 
 void World::RemovePendingComponents()
 {
-    if (!m_componentRemovals) return;
-    m_componentRemovals = false;
+    if (!Is(WorldFlags::ComponentRemovals)) return;
+    Set(WorldFlags::ComponentRemovals, false);
     ForEach([&](GameObject& o) {
-        if (!o.m_hasPendingRemovals) return true;
-        o.m_hasPendingRemovals = false;
+        if (!o.HasAnyFlags(GameObjectFlags::HasPendingRemovals)) return true;
+        o.SetEngineFlag(GameObjectFlags::HasPendingRemovals, false);
         for (size_t i = 0; i < o.m_components.size();) {
-            if (!o.m_components[i]->m_pendingRemove) {
+            if (!o.m_components[i]->IsPendingRemove()) {
                 ++i;
                 continue;
             }
             std::unique_ptr<Component> c = std::move(o.m_components[i]);
             o.m_components.erase(o.m_components.begin() + static_cast<std::ptrdiff_t>(i));
-            if (m_playing && o.m_begunPlay) c->EndPlay(); // 여기서의 Destroy 는 대기열로 (오브젝트는 아직 살아 있음)
+            if (Is(WorldFlags::Playing) && o.HasBegunPlay()) c->EndPlay(); // 여기서의 Destroy 는 대기열로 (오브젝트는 아직 살아 있음)
         }
         return true;
     });
@@ -194,7 +194,7 @@ void World::DestroyPendingObjects()
         if (!ancestorQueued) roots.push_back(obj);
     }
     for (GameObject* obj : roots) {
-        if (m_playing && obj->m_begunPlay) EndPlayRecursive(*obj);
+        if (Is(WorldFlags::Playing) && obj->HasBegunPlay()) EndPlayRecursive(*obj);
         // EndPlay 중 새로 예약된 것 중 이 오브젝트(또는 자손)는 함께 지워지므로 대기열에서 뺀다 (지운 뒤 접근 방지)
         std::erase_if(m_pendingDestroy, [&](GameObject* p) { return p == obj || p->IsDescendantOf(obj); });
         // EndPlay 중 예약된 SetParent 도 지워질 오브젝트를 가리키면 뺀다 (해제 뒤 ApplyPendingReparents 접근 방지)
@@ -211,7 +211,7 @@ void World::Clear()
 {
     m_pendingDestroy.clear();
     m_pendingReparent.clear();
-    m_componentRemovals = false;
+    Set(WorldFlags::ComponentRemovals, false);
     m_roots.clear();
     m_effects.Clear(); // 되돌리기(WorldFromString→Clear) 뒤 같은 ID 오브젝트를 따라가는 고아 인스턴스가 남지 않게
     m_ui.Reset();      // 지운 오브젝트를 가리키던 UI 상태도 비운다
@@ -261,6 +261,16 @@ size_t World::ObjectCount() const
     return n;
 }
 
+std::vector<GameObject*> World::FindObjectsWithFlags(GameObjectFlags f, bool all) const
+{
+    std::vector<GameObject*> out;
+    ForEach([&](GameObject& go) {
+        if (all ? go.HasAllFlags(f) : go.HasAnyFlags(f)) out.push_back(&go);
+        return true;
+    });
+    return out;
+}
+
 int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeInfo&)>& remap)
 {
     // 먼저 대상을 모은다 (BeginPlay 가 컴포넌트·오브젝트를 더하거나 지워도 순회가 깨지지 않게)
@@ -273,7 +283,7 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
     std::vector<Target> targets;
     ForEach([&](GameObject& go) {
         for (const auto& c : go.m_components) {
-            if (c->m_pendingRemove) continue;
+            if (c->IsPendingRemove()) continue;
             const TypeInfo* nt = remap(c->GetType());
             if (nt && nt != &c->GetType() && nt->factory && nt->IsA(Component::StaticType())) targets.push_back({ &go, c.get(), nt });
         }
@@ -281,7 +291,7 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
     });
     if (targets.empty()) return 0;
     std::optional<DeferScope> defer;
-    if (m_playing) defer.emplace(*this);
+    if (Is(WorldFlags::Playing)) defer.emplace(*this);
     // 세 단계로 한다 — ① 모두 EndPlay ② 모두 바꿔 끼움 ③ 모두 BeginPlay.
     // 한 개씩 하면 먼저 BeginPlay 한 새 컴포넌트가 GetComponent 로 아직 안 바뀐 이전 객체를 잡아 두었다가 곧 지워져 매달린다
     struct Swap
@@ -297,13 +307,13 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
     };
     for (const Target& t : targets) {
         GameObject& go = *t.owner;
-        if (go.m_pendingDestroy) continue;
+        if (go.IsPendingDestroy()) continue;
         auto it = findIn(go, t.component);
-        if (it == go.m_components.end() || (*it)->m_pendingRemove) continue; // 앞선 EndPlay 가 지웠다
+        if (it == go.m_components.end() || (*it)->IsPendingRemove()) continue; // 앞선 EndPlay 가 지웠다
         std::unique_ptr<Component> fresh(static_cast<Component*>(t.type->factory()));
         fresh->m_owner = &go;
         Serialization::CopyProperties(**it, *fresh);
-        const bool live = m_playing && go.m_begunPlay;
+        const bool live = Is(WorldFlags::Playing) && go.HasBegunPlay();
         if (live) (*it)->EndPlay(); // 다른 정리 경로(RemovePendingComponents)처럼 enabled 와 상관없이 (꺼 둔 컴포넌트도 구독·물리 정리)
         swaps.push_back({ &go, t.component, std::move(fresh), live });
     }
@@ -321,7 +331,7 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
     const int replaced = static_cast<int>(olds.size());
     for (const auto& [go, comp] : started) {
         auto it = findIn(*go, comp); // 앞선 BeginPlay 가 지웠을 수 있다
-        if (it != go->m_components.end() && !(*it)->m_pendingRemove && comp->enabled) comp->BeginPlay();
+        if (it != go->m_components.end() && !(*it)->IsPendingRemove() && comp->enabled) comp->BeginPlay();
     }
     // 실행 상태(Transient)는 BeginPlay 뒤에 이어받는다 — BeginPlay 가 지금 위치 등으로 다시 잡은 기준값을 이전 값으로 되돌린다.
     // 새 객체가 앞선 BeginPlay 로 지워졌어도(DeferScope 로 아직 살아 있음) 복사는 무해하다
@@ -332,10 +342,10 @@ int World::ReplaceComponentTypes(const std::function<const TypeInfo*(const TypeI
 
 void World::BeginPlayObject(GameObject& obj)
 {
-    if (obj.m_begunPlay) return;
+    if (obj.HasBegunPlay()) return;
     // 예전 씬·코드로 만든 오브젝트도 필수 컴포넌트를 갖추고 시작 (BeginPlay 전이라 아래 반복에서 함께 시작된다)
     for (size_t i = 0; i < obj.m_components.size(); ++i) obj.AddRequiredComponents(obj.m_components[i]->GetType());
-    obj.m_begunPlay = true;
+    obj.SetEngineFlag(GameObjectFlags::BegunPlay, true);
     // BeginPlay 중 AddComponent 로 붙은 것은 AddComponent 가 이미 BeginPlay 하므로 시작 시점 개수만 돈다
     const size_t n = obj.m_components.size();
     for (size_t i = 0; i < n; ++i)
@@ -345,44 +355,44 @@ void World::BeginPlayObject(GameObject& obj)
 
 void World::BeginPlay()
 {
-    if (m_playing) return;
-    m_playing = true;
+    if (Is(WorldFlags::Playing)) return;
+    Set(WorldFlags::Playing, true);
     m_time = 0.0;
     m_ui.Reset();
     m_events.Reset();
     m_physics2D->Start(*this); // 컴포넌트 BeginPlay 가 몸체를 만든다
-    m_ticking = true; // BeginPlay 안의 Destroy·RemoveComponent 는 순회가 끝난 뒤 정리
+    Set(WorldFlags::Ticking, true); // BeginPlay 안의 Destroy·RemoveComponent 는 순회가 끝난 뒤 정리
     for (size_t i = 0; i < m_roots.size(); ++i) BeginPlayObject(*m_roots[i]);
-    m_ticking = false;
+    Set(WorldFlags::Ticking, false);
     FlushDestroyed();
     CE_LOGI(Scene, "[%s] BeginPlay (오브젝트 %zu개)", name.c_str(), ObjectCount());
 }
 
 void World::Tick(float dt)
 {
-    if (!m_playing) return;
-    m_ticking = true;
+    if (!Is(WorldFlags::Playing)) return;
+    Set(WorldFlags::Ticking, true);
     m_time += dt;
     m_ui.Update(*this); // UI 클릭 이벤트를 먼저 (핸들러 안의 Destroy 는 프레임 끝으로 미뤄진다)
     m_events.SetTime(m_time);
     m_events.Update(dt);   // 지연 실행 이벤트 동작
     m_physics2D->Step(dt); // 2D 물리 → 충돌 알림 → 컴포넌트 Tick 순 (Unity FixedUpdate → Update)
     ForEach([&](GameObject& o) {
-        if (!o.active || o.m_pendingDestroy) return false; // 비활성 오브젝트는 하위까지 쉰다
+        if (!o.active || o.IsPendingDestroy()) return false; // 비활성 오브젝트는 하위까지 쉰다
         for (size_t i = 0; i < o.m_components.size(); ++i) {
             Component* c = o.m_components[i].get();
-            if (c->enabled && !c->m_pendingRemove) c->Tick(dt); // 제거 예약된 것은 건너뜀
+            if (c->enabled && !c->IsPendingRemove()) c->Tick(dt); // 제거 예약된 것은 건너뜀
         }
         return true;
     });
-    m_ticking = false;
+    Set(WorldFlags::Ticking, false);
     FlushDestroyed(); // 예약된 컴포넌트 제거 + 오브젝트 제거
     m_effects.Update(*this, dt);
 }
 
 void World::TickEditor(float dt)
 {
-    if (m_playing) return;
+    if (Is(WorldFlags::Playing)) return;
     ForEach([&](GameObject& o) {
         if (!o.active) return false;
         for (size_t i = 0; i < o.m_components.size(); ++i)
@@ -394,16 +404,16 @@ void World::TickEditor(float dt)
 
 void World::EndPlay()
 {
-    if (!m_playing) return;
+    if (!Is(WorldFlags::Playing)) return;
     // 순회 중 EndPlay 안의 Destroy·RemoveComponent 가 m_roots 를 바꾸지 않도록 대기열에만 넣게 한다
-    m_flushing = true;
+    Set(WorldFlags::Flushing, true);
     for (size_t i = 0; i < m_roots.size(); ++i) EndPlayRecursive(*m_roots[i]);
-    m_flushing = false;
-    m_playing = false;
+    Set(WorldFlags::Flushing, false);
+    Set(WorldFlags::Playing, false);
     FlushDestroyed(); // 예약분 정리 (플레이가 끝났으니 EndPlay 를 다시 부르지 않고 제거만)
     // 같은 월드로 다시 BeginPlay 할 수 있게 시작 표시를 지운다
     ForEach([](GameObject& o) {
-        o.m_begunPlay = false;
+        o.SetEngineFlag(GameObjectFlags::BegunPlay, false);
         return true;
     });
     m_physics2D->Stop();

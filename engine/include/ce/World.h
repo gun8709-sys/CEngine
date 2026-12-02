@@ -15,6 +15,21 @@ namespace ce {
 
 class PhysicsWorld2D;
 
+// 월드 상태 플래그 (하위 16비트 = 엔진 관리, 상위 = 게임 코드 User 비트. GameObjectFlags 와 같은 규칙)
+enum class WorldFlags : uint32_t
+{
+    None              = 0,
+    Playing           = 1u << 0, // BeginPlay ~ EndPlay
+    Ticking           = 1u << 1, // Tick·BeginPlay·DeferScope 안: Destroy·RemoveComponent 는 미뤄진다
+    Flushing          = 1u << 2, // FlushDestroyed 중: Destroy·RemoveComponent 는 대기열에만 넣는다
+    ComponentRemovals = 1u << 3, // 제거 예약된 컴포넌트가 있음
+    EngineMask        = 0x0000FFFFu,
+    User0 = 1u << 16, User1 = 1u << 17, User2 = 1u << 18, User3 = 1u << 19,
+    User4 = 1u << 20, User5 = 1u << 21, User6 = 1u << 22, User7 = 1u << 23,
+    UserMask          = 0xFFFF0000u,
+};
+CE_ENUM_FLAGS(WorldFlags)
+
 // 월드 설정 (UE World Settings + 라이팅·포스트 프로세스 기본값). 리플렉션 → Details·직렬화·MCP 자동
 enum class Tonemapper : int { ACES = 0, None = 1 };
 
@@ -85,6 +100,8 @@ public:
     // 깊이 우선 순회 (부모 → 자식). fn 이 false 를 돌려주면 그 하위는 건너뛴다
     void        ForEach(const std::function<bool(GameObject&)>& fn) const;
     size_t      ObjectCount() const;
+    // 플래그 비트를 하나라도(all=true 면 전부) 가진 오브젝트 (깊이 우선 순서)
+    std::vector<GameObject*> FindObjectsWithFlags(GameObjectFlags f, bool all = false) const;
 
     // 핫 리로드: remap 이 새 타입을 돌려주는 컴포넌트를 그 타입의 새 객체로 바꿔 끼운다 (같은 자리, 리플렉션 속성 복사).
     // 플레이 중이면 이전 것은 EndPlay, 새 것은 BeginPlay 를 받는다. 바꾼 개수를 돌려준다
@@ -94,9 +111,17 @@ public:
     void BeginPlay();
     void Tick(float dt);
     void EndPlay();
-    bool IsPlaying() const { return m_playing; }
+    bool IsPlaying() const { return HasFlag(m_flags, WorldFlags::Playing); }
     // 에디터 미리보기: 컴포넌트 EditorTick + 이펙트 진행 (플레이 중이 아닐 때 에디터가 매 프레임 호출)
     void TickEditor(float dt);
+
+    // --- 플래그 ---
+    WorldFlags GetFlags() const { return m_flags; }
+    bool HasAnyFlags(WorldFlags f) const { return HasAnyFlag(m_flags, f); }
+    bool HasAllFlags(WorldFlags f) const { return HasFlag(m_flags, f); }
+    // User 비트만 기록·해제한다 (엔진 비트는 무시)
+    void SetFlags(WorldFlags f) { m_flags |= (f & WorldFlags::UserMask); }
+    void ClearFlags(WorldFlags f) { m_flags &= ~(f & WorldFlags::UserMask); }
 
     EffectSystem&       Effects() { return m_effects; }
     const EffectSystem& Effects() const { return m_effects; }
@@ -137,10 +162,10 @@ private:
     class DeferScope
     {
     public:
-        explicit DeferScope(World& w) : m_w(w), m_prev(w.m_ticking) { w.m_ticking = true; }
+        explicit DeferScope(World& w) : m_w(w), m_prev(w.Is(WorldFlags::Ticking)) { w.Set(WorldFlags::Ticking, true); }
         ~DeferScope()
         {
-            m_w.m_ticking = m_prev;
+            m_w.Set(WorldFlags::Ticking, m_prev);
             if (m_prev) return;
             try {
                 m_w.FlushDestroyed();
@@ -155,10 +180,9 @@ private:
     };
 
     std::vector<std::unique_ptr<GameObject>> m_roots;
-    bool   m_playing = false;
-    bool   m_ticking = false;
-    bool   m_flushing = false;          // FlushDestroyed 중: Destroy·RemoveComponent 는 대기열에만 넣는다
-    bool   m_componentRemovals = false; // 제거 예약된 컴포넌트가 있음
+    WorldFlags m_flags = WorldFlags::None;
+    bool Is(WorldFlags f) const { return HasFlag(m_flags, f); }
+    void Set(WorldFlags f, bool on) { SetFlag(m_flags, f & WorldFlags::EngineMask, on); }
     double m_time = 0.0;
     std::vector<GameObject*> m_pendingDestroy;
     struct PendingReparent {
