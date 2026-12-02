@@ -52,7 +52,7 @@ $r = X "gc.config abc"
 Check (-not $r.ok -and $r.output -like "*숫자*") "숫자 아님 → 오류"
 $r = X "nosuch.command"
 Check (-not $r.ok) "알 수 없는 명령 → 오류"
-$r = X "gc.config 60 1 9"
+$r = X "gc.config 60 1 512 9"
 Check (-not $r.ok -and $r.output -like "*너무 많*") "인자 초과 → 오류"
 
 $g = G "mcp object_create "

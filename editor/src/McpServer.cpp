@@ -248,8 +248,9 @@ json GcStatsJson()
                  { "gcObjects", s.gcObjects }, { "cachedAssets", s.cachedObjects }, { "rootObjects", s.rootObjects },
                  { "lastMarked", s.lastMarked }, { "lastFreed", s.lastFreed }, { "lastEvicted", s.lastEvicted },
                  { "lastSteps", s.lastSteps }, { "lastTotalMs", s.lastTotalMs }, { "lastMaxStepMs", s.lastMaxStepMs },
-                 { "secondsUntilNext", s.secondsUntilNext },
-                 { "config", { { "enabled", c.enabled }, { "intervalSeconds", c.intervalSeconds }, { "budgetMs", c.budgetMs } } } };
+                 { "secondsUntilNext", s.secondsUntilNext }, { "cacheBytes", s.cacheBytes }, { "pressureCycles", s.pressureCycles },
+                 { "lastTrigger", s.lastTrigger },
+                 { "config", { { "enabled", c.enabled }, { "intervalSeconds", c.intervalSeconds }, { "budgetMs", c.budgetMs }, { "cacheBudgetMB", c.cacheBudgetMB } } } };
 }
 
 struct ToolCtx
@@ -1135,13 +1136,14 @@ const std::vector<Tool>& Tools()
               GC::Collect(a.value("full", true));
               return GcStatsJson();
           } },
-        { "gc_config", "GC 설정 변경: intervalSeconds(기본 60), budgetMs(프레임당 예산, 기본 1), enabled",
-          R"({"intervalSeconds":{"type":"number"},"budgetMs":{"type":"number"},"enabled":{"type":"boolean"}})",
+        { "gc_config", "GC 설정 변경: intervalSeconds(기본 60), budgetMs(프레임당 예산, 기본 1), enabled, cacheBudgetMB(애셋 캐시 메모리 예산 MB, 넘으면 GC 를 앞당김, 0 = 끔, 기본 512)",
+          R"({"intervalSeconds":{"type":"number"},"budgetMs":{"type":"number"},"enabled":{"type":"boolean"},"cacheBudgetMB":{"type":"number"}})",
           [](ToolCtx&, const json& a) {
               GC::Config c = GC::GetConfig();
               c.intervalSeconds = a.value("intervalSeconds", c.intervalSeconds);
               c.budgetMs = a.value("budgetMs", c.budgetMs);
               c.enabled = a.value("enabled", c.enabled);
+              c.cacheBudgetMB = a.value("cacheBudgetMB", c.cacheBudgetMB);
               GC::SetConfig(c);
               return GcStatsJson();
           } },
@@ -1150,6 +1152,67 @@ const std::vector<Tool>& Tools()
               std::string report;
               const bool ok = GC::SelfTest(report);
               return json{ { "ok", ok }, { "report", report } };
+          } },
+        { "gc_objects", "GC 오브젝트 타입별 집계 (UE obj list): 개수·소유(GC·캐시·External)·루트·추정 크기(애셋 픽셀·정점·PCM). filter = 타입 이름 일부, limit = 최대 줄 수(기본 40)",
+          R"({"filter":{"type":"string"},"limit":{"type":"integer"}})",
+          [](ToolCtx&, const json& a) {
+              const std::string filter = a.value("filter", "");
+              const int limit = std::clamp(a.value("limit", 40), 1, 1000);
+              json rows = json::array();
+              size_t total = 0, bytes = 0;
+              for (const GC::TypeCount& c : GC::Census()) {
+                  total += c.count;
+                  bytes += c.bytes;
+                  if (!filter.empty() && std::string(c.type->name).find(filter) == std::string::npos) continue;
+                  if (static_cast<int>(rows.size()) >= limit) continue;
+                  rows.push_back({ { "type", c.type->name }, { "count", c.count }, { "gc", c.gc }, { "cache", c.cache }, { "external", c.external },
+                                   { "rooted", c.rooted }, { "pendingKill", c.pendingKill }, { "bytes", c.bytes } });
+              }
+              return json{ { "total", total }, { "estimatedBytes", bytes }, { "types", rows } };
+          } },
+        { "gc_why", "오브젝트가 왜 살아 있나 — 루트에서 대상까지 가장 짧은 참조 경로 (UE obj refs). id = 오브젝트 ID·이름 (component = 컴포넌트 타입, 같은 타입이 여럿이면 componentIndex) 또는 캐시에 든 애셋 GUID·이름 ('asset:이름' = 애셋만)",
+          R"({"id":{"type":"string"},"component":{"type":"string"},"componentIndex":{"type":"integer"}})",
+          [](ToolCtx& t, const json& a) {
+              if (!a.contains("id") || !a["id"].is_string()) Fail("id(문자열)가 필요합니다 — 'asset:이름' 이면 애셋만");
+              const int index = a.contains("componentIndex") && a["componentIndex"].is_number_integer() ? a["componentIndex"].get<int>() : -1;
+              std::string error;
+              Object* target = t.ctx.FindGcTarget(a["id"].get<std::string>(), a.value("component", ""), index, &error);
+              if (!target) Fail(error);
+              std::vector<GC::PathStep> path;
+              const bool reachable = GC::FindRootPath(target, path);
+              json steps = json::array();
+              for (const GC::PathStep& s : path) steps.push_back({ { "object", GC::Describe(*s.obj) }, { "via", s.via } });
+              return json{ { "target", GC::Describe(*target) }, { "reachable", reachable }, { "path", steps },
+                           { "text", reachable ? GC::FormatPath(path) : "루트에서 닿지 않음 — 다음 GC 에 해제(GC 소유)되거나 캐시에서 내려간다" } };
+          } },
+        { "gc_leaks", "PIE 누수 검사: 지난 PIE 를 멈춘 뒤 남은, 플레이 중 만든 GC 오브젝트·GameObject·컴포넌트와 루트 경로. run=true 면 지금 다시 검사. "
+                      "makeTestLeak=true 는 시험용 누수(루트에 붙인 GC 오브젝트)를 만들고, clearTestLeaks=true 는 그것을 놓아준다. checkOnStop = PIE 정지 때 자동 검사 켜기/끄기",
+          R"({"run":{"type":"boolean"},"makeTestLeak":{"type":"boolean"},"clearTestLeaks":{"type":"boolean"},"checkOnStop":{"type":"boolean"}})",
+          [](ToolCtx& t, const json& a) {
+              static std::vector<ObjectPtr<Object>> s_testLeaks; // 약한 참조 — 루트로만 살린다
+              if (a.value("makeTestLeak", false)) {
+                  Object* o = GC::NewTestObject();
+                  if (!o) Fail("시험 오브젝트를 만들지 못했습니다");
+                  o->AddToRoot();
+                  s_testLeaks.emplace_back(o);
+              }
+              if (a.value("clearTestLeaks", false)) {
+                  for (auto& p : s_testLeaks)
+                      if (Object* o = p.Get()) o->RemoveFromRoot();
+                  s_testLeaks.clear();
+                  GC::Collect(true);
+              }
+              if (a.contains("checkOnStop")) {
+                  if (!a["checkOnStop"].is_boolean()) Fail("checkOnStop 은 true/false");
+                  t.ctx.gcLeakCheckOnStop = a["checkOnStop"].get<bool>();
+              }
+              if (a.value("run", false)) {
+                  std::string error;
+                  if (!t.ctx.RunPieLeakCheck(&error)) Fail(error);
+              }
+              const auto& r = t.ctx.lastPieLeaks;
+              return json{ { "ran", r.ran }, { "count", r.count }, { "leaks", r.leaks }, { "truncated", r.truncated }, { "checkOnStop", t.ctx.gcLeakCheckOnStop },
+                           { "pieBirthMark", t.ctx.PieBirthMark() }, { "birthMark", GC::BirthMark() } };
           } },
         { "serialization_verify", "델타 직렬화 검증: 현재 에디터 월드를 델타로 쓰고 다시 읽어 전체 속성이 같은지, 크기 비교", "{}",
           [](ToolCtx& t, const json&) {

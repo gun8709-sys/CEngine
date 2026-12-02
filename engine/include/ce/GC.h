@@ -5,6 +5,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace ce {
 
@@ -30,11 +31,18 @@ enum class GcOwnership : uint8_t { External = 0, Gc = 1, Cache = 2 };
 class GcCollector
 {
 public:
+    // visitor 가 있으면 표시하지 않고 대상을 visitor 로 넘긴다 (참조 경로 조사·누수 검사용)
+    using Visitor = std::function<void(const Object*)>;
+    GcCollector() = default;
+    explicit GcCollector(const Visitor* visitor) : m_visitor(visitor) {}
     void Add(const Object* obj);
     void AddAsset(const std::string& guid); // 캐시에 올라와 있는 애셋만 (로드하지 않는다)
     template <class P>
         requires(!std::is_pointer_v<P>)
     void Add(const P& ptr) { Add(static_cast<const Object*>(ptr.Get())); } // ObjectPtr<T>
+
+private:
+    const Visitor* m_visitor = nullptr;
 };
 
 namespace GC {
@@ -44,6 +52,8 @@ struct Config
     bool  enabled = true;
     float intervalSeconds = 60.0f; // 한 주기가 끝나고 다음 주기를 시작하기까지 (기본 1분)
     float budgetMs = 1.0f;         // 증분 GC 가 한 프레임에 쓰는 최대 시간 (히칭 방지)
+    // 애셋 캐시 메모리 예산 (MB, 0 = 끔). 캐시에 든 애셋 추정 크기가 넘으면 주기를 기다리지 않고 GC 를 시작해 닿지 않는 애셋을 내린다
+    float cacheBudgetMB = 512.0f;
 };
 
 enum class Phase : uint8_t { Idle, Roots, Mark, Sweep };
@@ -63,6 +73,9 @@ struct Stats
     double   lastTotalMs = 0.0;   // 지난 주기에 쓴 시간 합
     double   lastMaxStepMs = 0.0; // 지난 주기 한 단계 최대 시간 (히칭 지표)
     float    secondsUntilNext = 0.0f;
+    size_t   cacheBytes = 0;          // 캐시에 든 애셋 추정 크기 (마지막으로 잰 값)
+    uint64_t pressureCycles = 0;      // 메모리 예산 초과로 앞당겨 시작한 주기 수
+    const char* lastTrigger = "";     // 지난 주기를 시작한 까닭: "주기" · "메모리" · "수동"
 };
 
 void          SetConfig(const Config& c);
@@ -93,8 +106,62 @@ void SetAssetResolver(Object* (*resolver)(const std::string& guid));
 // Cache 소유 오브젝트를 캐시에서 내린다. 캐시 쪽에서 다시 확인(아직 캐시 항목이 이 객체인지, 밖에서 안 잡혔는지) 후 내린다
 void SetCacheEvictor(bool (*evictor)(Object* obj));
 
+// 캐시에 든 애셋의 추정 크기 합 (바이트). AssetManager 가 등록. 메모리 예산 확인에 쓴다
+void SetCacheBytesProvider(size_t (*provider)());
+
 // 지금 주기 마크 중이면 obj 를 살림 표시 (쓰기 장벽 / 애셋 접근 표시). 마크 중이 아니면 아무것도 안 한다
 void MarkAlive(const Object* obj);
+
+// ─── 조사 도구 (메인 스레드·디버그용 — docs/GC.md "조사 도구") ─────────────
+// 지금까지 만든 오브젝트 수 (생성 순번). 이 값을 기억해 두면 그 뒤에 만든 오브젝트를 가려낼 수 있다 (PIE 누수 검사)
+uint64_t BirthMark();
+struct ObjectInfo
+{
+    Object*     obj = nullptr;
+    GcOwnership ownership = GcOwnership::External;
+    bool        rooted = false;
+    bool        pendingKill = false;
+    uint64_t    birth = 0; // 생성 순번 (1부터)
+};
+// 등록된 오브젝트를 모두 돈다. 목록 잠금을 잡은 채 부르므로 fn 안에서 오브젝트를 만들거나 지우지 않는다
+void ForEachObject(const std::function<void(const ObjectInfo&)>& fn);
+// 루트에서 target 까지 닿는 가장 짧은 참조 경로 (UE obj refs 대응). 닿으면 true, out[0] 이 루트·마지막이 target.
+// via = 앞 항목에서 이 항목으로 온 까닭 (루트 종류 · 속성 이름 · AddReferencedObjects)
+struct PathStep
+{
+    const Object* obj = nullptr;
+    std::string   via;
+};
+bool FindRootPath(const Object* target, std::vector<PathStep>& out);
+// 여러 대상을 너비 우선 탐색 한 번으로 (누수 검사). 반환 [i] = targets[i] 가 닿는가, out[i] = 그 경로
+std::vector<bool> FindRootPaths(const std::vector<const Object*>& targets, std::vector<std::vector<PathStep>>& out);
+// 사람이 읽는 이름: "타입 '이름'" (GameObject·컴포넌트·애셋은 이름, 나머지는 타입과 번호)
+std::string Describe(const Object& obj);
+// 오브젝트가 들고 있는 큰 데이터의 CPU 쪽 추정 크기 (픽셀·정점·PCM 등, 바이트 — GPU 메모리 제외). 모르는 타입은 0
+size_t EstimateBytes(const Object& obj);
+// 타입별 집계 (UE obj list 대응). 개수가 많은 순
+struct TypeCount
+{
+    const TypeInfo* type = nullptr;
+    size_t count = 0, gc = 0, cache = 0, external = 0, rooted = 0, pendingKill = 0;
+    size_t bytes = 0;
+};
+std::vector<TypeCount> Census();
+// 누수 검사: 생성 순번이 (afterBirth, upToBirth] 인 오브젝트 중 아직 살아 있는 GC 소유 오브젝트와 GameObject·컴포넌트.
+// 새 전체 GC 를 한 번 끝까지 돈 뒤 본다 (진행 중이던 증분 주기의 살림 표시에 속지 않게). CDO 와 ignore 가 참인 것은 뺀다.
+// PIE 를 멈춘 뒤 부르면 플레이 중 만들어 놓고 놓아주지 않은 것이 나온다. GC 소유 앞 maxPaths 개는 루트 경로를 붙인다
+// (GameObject·컴포넌트는 C++ 소유라 경로가 늘 자기 자신 — 대신 이름에 주인이 나온다)
+struct Leak
+{
+    const Object*         obj = nullptr;
+    std::string           name;
+    std::vector<PathStep> path; // 비어 있으면 경로를 찾지 않음(maxPaths 초과)
+};
+std::vector<Leak> FindLeaksSince(uint64_t afterBirth, uint64_t upToBirth, const std::function<bool(const Object*)>& ignore = {}, size_t maxPaths = 8);
+// 경로를 한 줄로: "루트 A [C++ 소유] → B (속성 texture) → C"
+std::string FormatPath(const std::vector<PathStep>& path);
+// 시험용 GC 오브젝트 하나 (다른 것을 가리키지 않는 노드). 누수 검사 시험(MCP gc_leaks makeTestLeak)용
+Object* NewTestObject();
 
 // ─── 내부: Object·ObjectPtr 이 쓴다 ─────────────────────────────────────
 namespace detail {

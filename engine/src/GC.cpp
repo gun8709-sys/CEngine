@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -44,6 +46,7 @@ struct Slot
     std::atomic<uint8_t>  ownership{ 0 };
     std::atomic<bool>     rooted{ false };
     std::atomic<bool>     pendingKill{ false };
+    std::atomic<uint64_t> birth{ 0 };     // 생성 순번 (누수 검사용)
 };
 
 struct GcState
@@ -74,6 +77,14 @@ struct GcState
     int nextProviderId = 1;
     Object* (*assetResolver)(const std::string&) = nullptr;
     bool (*cacheEvictor)(Object*) = nullptr;
+    size_t (*cacheBytes)() = nullptr;
+    uint64_t    birthSeq = 0;        // 지금까지 만든 오브젝트 수
+    float       pressureTimer = 0.0f; // 메모리 예산 확인 간격
+    size_t      lastCacheBytes = 0;
+    size_t      pressureFloor = 0;    // 예산을 넘은 채 주기가 끝났으면 이만큼 더 늘어야 다시 앞당긴다 (계속 도는 것 방지)
+    uint64_t    pressureCycles = 0;
+    const char* curTrigger = "";
+    const char* lastTrigger = "";
 };
 
 // 정적 소멸 순서에 얽히지 않도록 끝까지 남긴다 (프로그램 종료 때 전역 Object 소멸자가 Unregister 를 부른다)
@@ -138,7 +149,7 @@ void ApplyEnvOnce()
     }
 }
 
-void StartCycle()
+void StartCycle(const char* why)
 {
     GcState& g = G();
     std::vector<GC::RootProvider> providers;
@@ -154,6 +165,7 @@ void StartCycle()
         g.curSteps = 0;
         g.curTotalMs = g.curMaxStepMs = 0.0;
         g.phase.store(static_cast<uint8_t>(GC::Phase::Roots));
+        g.curTrigger = why;
         for (auto& p : g.providers) providers.push_back(p.second);
     }
     // 추가 루트 (캐시 밖에서 잡힌 애셋, 에디터의 저장 안 한 애셋 등). 콜백 안에서 잠금을 다시 잡는다
@@ -176,9 +188,10 @@ void FinishCycle()
     g.stats.lastSteps = g.curSteps;
     g.stats.lastTotalMs = g.curTotalMs;
     g.stats.lastMaxStepMs = g.curMaxStepMs;
+    g.lastTrigger = g.curTrigger;
     g.gray.clear();
     g.gray.shrink_to_fit();
-    CE_LOGI(GC, "GC 주기 끝: 도달 %zu, 해제 %zu, 캐시에서 내린 애셋 %zu (단계 %u, 합 %.2fms, 최대 단계 %.2fms)", g.curMarked, g.curFreed,
+    CE_LOGI(GC, "GC 주기 끝 (%s): 도달 %zu, 해제 %zu, 캐시에서 내린 애셋 %zu (단계 %u, 합 %.2fms, 최대 단계 %.2fms)", g.curTrigger, g.curMarked, g.curFreed,
             g.curEvicted, g.curSteps, g.curTotalMs, g.curMaxStepMs);
 }
 
@@ -300,7 +313,14 @@ void Step(double budgetMs)
 
 // ─── 수집기 ─────────────────────────────────────────────────────────────────
 
-void GcCollector::Add(const Object* obj) { MarkObject(obj, true); }
+void GcCollector::Add(const Object* obj)
+{
+    if (m_visitor) {
+        if (obj) (*m_visitor)(obj);
+        return;
+    }
+    MarkObject(obj, true);
+}
 
 void GcCollector::AddAsset(const std::string& guid)
 {
@@ -316,6 +336,8 @@ void SetConfig(const Config& c)
     G().config = c;
     G().config.intervalSeconds = std::max(0.0f, c.intervalSeconds);
     G().config.budgetMs = std::max(0.05f, c.budgetMs);
+    G().config.cacheBudgetMB = std::max(0.0f, c.cacheBudgetMB);
+    G().pressureFloor = 0; // 예산을 바꾸면 억제 기준도 처음부터
 }
 
 const Config& GetConfig() { return G().config; }
@@ -343,10 +365,22 @@ bool ApplyConfigString(const char* spec)
         if (key == "interval") c.intervalSeconds = static_cast<float>(v);
         else if (key == "budget") c.budgetMs = static_cast<float>(v);
         else if (key == "enabled") c.enabled = v != 0.0;
+        else if (key == "cacheBudget") c.cacheBudgetMB = static_cast<float>(v);
         else ok = false;
     }
     SetConfig(c);
     return ok;
+}
+
+// 주기가 끝난 뒤: 그래도 예산을 넘으면 (닿는 애셋이 많음) 4분의 1(최소 16MB) 이상 더 늘 때까지 앞당기지 않는다 — 매초 도는 것 방지
+static void UpdatePressureFloor()
+{
+    GcState& g = G();
+    if (!g.cacheBytes || g.config.cacheBudgetMB <= 0.0f) return;
+    g.lastCacheBytes = g.cacheBytes();
+    const auto budget = static_cast<size_t>(static_cast<double>(g.config.cacheBudgetMB) * 1024.0 * 1024.0);
+    g.pressureFloor = g.lastCacheBytes > budget ? g.lastCacheBytes + std::max<size_t>(budget / 4, size_t{ 16 } << 20) : 0;
+    g.pressureTimer = 0.0f;
 }
 
 void Tick(float dt)
@@ -356,19 +390,36 @@ void Tick(float dt)
     if (!g.config.enabled) return;
     if (PhaseNow() == Phase::Idle) {
         g.timer += dt;
-        if (g.timer < g.config.intervalSeconds) return;
-        StartCycle();
+        g.pressureTimer += dt;
+        if (g.timer >= g.config.intervalSeconds) {
+            StartCycle("주기");
+        } else if (g.cacheBytes && g.config.cacheBudgetMB > 0.0f && g.pressureTimer >= 1.0f) {
+            // 메모리 예산: 1초마다 캐시 크기를 재서 넘으면 주기를 앞당긴다
+            g.pressureTimer = 0.0f;
+            g.lastCacheBytes = g.cacheBytes();
+            const auto budget = static_cast<size_t>(static_cast<double>(g.config.cacheBudgetMB) * 1024.0 * 1024.0);
+            if (g.lastCacheBytes <= budget) g.pressureFloor = 0;
+            else if (g.lastCacheBytes > g.pressureFloor) {
+                CE_LOGI(GC, "애셋 캐시 %.2fMB 가 예산 %gMB 를 넘어 GC 를 앞당김", static_cast<double>(g.lastCacheBytes) / (1024.0 * 1024.0),
+                        static_cast<double>(g.config.cacheBudgetMB));
+                ++g.pressureCycles;
+                StartCycle("메모리");
+            }
+        }
+        if (PhaseNow() == Phase::Idle) return;
     }
     Step(static_cast<double>(g.config.budgetMs));
+    if (PhaseNow() == Phase::Idle) UpdatePressureFloor();
 }
 
 void Collect(bool full)
 {
     ApplyEnvOnce();
-    if (PhaseNow() == Phase::Idle) StartCycle();
+    if (PhaseNow() == Phase::Idle) StartCycle("수동");
     if (full) {
         CE_PROFILE_SCOPE("GC 전체");
         while (PhaseNow() != Phase::Idle) Step(0.0);
+        UpdatePressureFloor();
     }
 }
 
@@ -385,6 +436,9 @@ Stats GetStats()
     s.cachedObjects = g.cacheOwned;
     s.rootObjects = g.rooted;
     s.secondsUntilNext = s.phase == Phase::Idle ? std::max(0.0f, g.config.intervalSeconds - g.timer) : 0.0f;
+    s.cacheBytes = g.lastCacheBytes;
+    s.pressureCycles = g.pressureCycles;
+    s.lastTrigger = g.lastTrigger;
     return s;
 }
 
@@ -413,6 +467,133 @@ void RemoveRootProvider(int id)
 
 void SetAssetResolver(Object* (*resolver)(const std::string& guid)) { G().assetResolver = resolver; }
 void SetCacheEvictor(bool (*evictor)(Object* obj)) { G().cacheEvictor = evictor; }
+void SetCacheBytesProvider(size_t (*provider)()) { G().cacheBytes = provider; }
+
+// ─── 조사 도구 ───────────────────────────────────────────────────────────────
+
+uint64_t BirthMark()
+{
+    std::lock_guard<std::recursive_mutex> lock(G().mutex);
+    return G().birthSeq;
+}
+
+void ForEachObject(const std::function<void(const ObjectInfo&)>& fn)
+{
+    GcState& g = G();
+    std::lock_guard<std::recursive_mutex> lock(g.mutex);
+    const uint32_t n = g.count.load();
+    for (uint32_t i = 0; i < n; ++i) {
+        Slot* s = SlotAt(i);
+        Object* o = s ? s->obj.load(std::memory_order_relaxed) : nullptr;
+        if (!o) continue;
+        ObjectInfo info;
+        info.obj = o;
+        info.ownership = static_cast<GcOwnership>(s->ownership.load(std::memory_order_relaxed));
+        info.rooted = s->rooted.load(std::memory_order_relaxed);
+        info.pendingKill = s->pendingKill.load(std::memory_order_relaxed);
+        info.birth = s->birth.load(std::memory_order_relaxed);
+        fn(info);
+    }
+}
+
+namespace {
+// 등록돼 있고 GC 가 지금 "살아 있다" 고 볼 오브젝트인가 (수집기가 넘긴 포인터를 믿기 전에 확인).
+// 정리(스윕) 중에는 Resolve 와 같은 규칙: 이번 주기에 표시되지 않은 GC·캐시 오브젝트는 곧 지워지므로 죽은 것으로 본다
+bool IsLiveLocked(const Object* o)
+{
+    if (!o) return false;
+    Slot* s = SlotAt(o->GcIndex());
+    if (!s || s->obj.load(std::memory_order_relaxed) != o || s->pendingKill.load(std::memory_order_relaxed)) return false;
+    if (PhaseNow() == Phase::Sweep && static_cast<GcOwnership>(s->ownership.load(std::memory_order_relaxed)) != GcOwnership::External &&
+        s->markEpoch.load(std::memory_order_relaxed) != G().epoch.load(std::memory_order_relaxed))
+        return false;
+    return true;
+}
+
+// 마크와 같은 간선을 돈다. via = 속성 이름(리플렉션 Asset 속성) 또는 nullptr(AddReferencedObjects). 문자열을 만들지 않는다
+void ForEachEdge(const Object& obj, const std::function<void(const Object*, const char*)>& fn)
+{
+    GcState& g = G();
+    obj.GetType().ForEachProperty([&](const PropertyInfo& p) {
+        if (p.type != PropertyType::Asset || !g.assetResolver) return;
+        const std::string& guid = p.Get<AssetRef>(&obj).guid;
+        if (guid.empty()) return;
+        if (Object* a = g.assetResolver(guid)) fn(a, p.name);
+    });
+    const GcCollector::Visitor v = [&](const Object* child) { fn(child, nullptr); };
+    GcCollector c(&v);
+    obj.AddReferencedObjects(c);
+}
+
+constexpr const char* kViaExternal = "C++ 소유 (External)";
+constexpr const char* kViaRooted = "AddToRoot";
+constexpr const char* kViaProvider = "루트 제공자 (캐시 밖에서 잡힘·저장 안 한 애셋 등)";
+} // namespace
+
+std::vector<bool> FindRootPaths(const std::vector<const Object*>& targets, std::vector<std::vector<PathStep>>& out)
+{
+    out.assign(targets.size(), {});
+    std::vector<bool> found(targets.size(), false);
+    GcState& g = G();
+    // 탐색 내내 목록 잠금 (메인 스레드 디버그용 — 간선마다 잠그지 않는다)
+    std::lock_guard<std::recursive_mutex> lock(g.mutex);
+    struct Node { const Object* parent; const char* via; bool property; };
+    std::unordered_map<const Object*, Node> seen;
+    std::deque<const Object*> queue;
+    const auto addRoot = [&](const Object* o, const char* via) {
+        if (!o || seen.count(o) || !IsLiveLocked(o)) return;
+        seen.emplace(o, Node{ nullptr, via, false });
+        queue.push_back(o);
+    };
+    // 루트: AddToRoot · External(C++ 소유) · 루트 제공자 (마크와 같은 규칙 — 지울 대상은 루트가 아니다)
+    const uint32_t n = g.count.load();
+    for (uint32_t i = 0; i < n; ++i) {
+        Slot* s = SlotAt(i);
+        Object* o = s ? s->obj.load(std::memory_order_relaxed) : nullptr;
+        if (!o || s->pendingKill.load(std::memory_order_relaxed)) continue;
+        if (s->rooted.load(std::memory_order_relaxed)) addRoot(o, kViaRooted);
+        else if (static_cast<GcOwnership>(s->ownership.load(std::memory_order_relaxed)) == GcOwnership::External) addRoot(o, kViaExternal);
+    }
+    const GcCollector::Visitor rootVisitor = [&](const Object* o) { addRoot(o, kViaProvider); };
+    GcCollector rc(&rootVisitor);
+    for (auto& p : g.providers)
+        if (p.second) p.second(rc);
+    // 너비 우선 한 번으로 모든 대상의 가장 짧은 경로 (대상을 모두 찾으면 멈춘다)
+    size_t remaining = 0;
+    std::unordered_map<const Object*, size_t> wanted;
+    for (size_t i = 0; i < targets.size(); ++i)
+        if (targets[i] && IsLiveLocked(targets[i]) && wanted.emplace(targets[i], i).second && !seen.count(targets[i])) ++remaining; // 루트인 대상은 이미 찾음
+    while (!queue.empty() && remaining > 0) {
+        const Object* o = queue.front();
+        queue.pop_front();
+        ForEachEdge(*o, [&](const Object* child, const char* prop) {
+            if (!child || seen.count(child) || !IsLiveLocked(child)) return;
+            seen.emplace(child, Node{ o, prop ? prop : "AddReferencedObjects", prop != nullptr });
+            queue.push_back(child);
+            if (wanted.count(child)) --remaining;
+        });
+    }
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (!targets[i] || !seen.count(targets[i])) continue;
+        auto& path = out[i];
+        for (const Object* o = targets[i]; o;) {
+            const Node& nd = seen.at(o);
+            path.push_back({ o, nd.property ? std::string("속성 ") + nd.via : std::string(nd.via) });
+            o = nd.parent;
+        }
+        std::reverse(path.begin(), path.end());
+        found[i] = true;
+    }
+    return found;
+}
+
+bool FindRootPath(const Object* target, std::vector<PathStep>& out)
+{
+    std::vector<std::vector<PathStep>> paths;
+    const bool ok = FindRootPaths({ target }, paths)[0];
+    out = std::move(paths[0]);
+    return ok;
+}
 
 void MarkAlive(const Object* obj)
 {
@@ -449,6 +630,7 @@ uint32_t Register(Object* obj)
     s.pendingKill.store(false, std::memory_order_relaxed);
     // 주기 도중 생성 = 검정으로 할당 (이번 주기에는 살린다)
     s.markEpoch.store(PhaseNow() != Phase::Idle ? g.epoch.load() : 0, std::memory_order_relaxed);
+    s.birth.store(++g.birthSeq, std::memory_order_relaxed);
     s.obj.store(obj, std::memory_order_release);
     ++g.live;
     return index;
@@ -574,6 +756,8 @@ public:
 CE_IMPLEMENT_CLASS(GcTestNode, "GC 시험 노드") { type.hiddenInEditor = true; }
 
 namespace GC {
+
+Object* NewTestObject() { return NewObject<GcTestNode>(); }
 
 bool SelfTest(std::string& report)
 {

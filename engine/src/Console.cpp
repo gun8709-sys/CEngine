@@ -701,20 +701,38 @@ struct Builtins
             out.Print("GC 주기 %llu: 도달 %zu · 해제 %zu · 캐시 내림 %zu · %.2fms", static_cast<unsigned long long>(s.cycles), s.lastMarked,
                       s.lastFreed, s.lastEvicted, s.lastTotalMs);
         });
-        Register("gc.stats", "", "GC 상태 (오브젝트 수·지난 주기)", [](const Args&, Output& out) {
+        Register("gc.stats", "", "GC 상태 (오브젝트 수·지난 주기·애셋 캐시 크기)", [](const Args&, Output& out) {
             const GC::Stats s = GC::GetStats();
             out.Print("오브젝트 %zu (GC %zu · 캐시 %zu · 루트 %zu) · 주기 %llu · 다음 %.0f초", s.liveObjects, s.gcObjects, s.cachedObjects,
                       s.rootObjects, static_cast<unsigned long long>(s.cycles), static_cast<double>(s.secondsUntilNext));
-            out.Print("지난 주기: 도달 %zu · 해제 %zu · %u단계 · 합 %.2fms · 최대 단계 %.2fms", s.lastMarked, s.lastFreed, s.lastSteps,
+            out.Print("지난 주기 (%s): 도달 %zu · 해제 %zu · %u단계 · 합 %.2fms · 최대 단계 %.2fms", s.lastTrigger, s.lastMarked, s.lastFreed, s.lastSteps,
                       s.lastTotalMs, s.lastMaxStepMs);
+            out.Print("애셋 캐시 %.1fMB / 예산 %gMB · 메모리로 앞당긴 주기 %llu", static_cast<double>(s.cacheBytes) / (1024.0 * 1024.0),
+                      static_cast<double>(GC::GetConfig().cacheBudgetMB), static_cast<unsigned long long>(s.pressureCycles));
         });
-        Register("gc.config", "[interval:float] [budget:float]", "GC 주기(초)·프레임 예산(ms). 인자 없이 현재 값", [](const Args& args, Output& out) {
+        Register("gc.config", "[interval:float] [budget:float] [cacheBudgetMB:float]", "GC 주기(초)·프레임 예산(ms)·애셋 캐시 예산(MB, 0 끔). 인자 없이 현재 값",
+                 [](const Args& args, Output& out) {
             GC::Config c = GC::GetConfig();
             c.intervalSeconds = args.Float("interval", c.intervalSeconds);
             c.budgetMs = args.Float("budget", c.budgetMs);
+            c.cacheBudgetMB = args.Float("cacheBudgetMB", c.cacheBudgetMB);
             GC::SetConfig(c);
-            out.Print("interval = %g초 · budget = %gms · enabled = %d", static_cast<double>(c.intervalSeconds), static_cast<double>(c.budgetMs),
-                      c.enabled ? 1 : 0);
+            const GC::Config& n = GC::GetConfig();
+            out.Print("interval = %g초 · budget = %gms · cacheBudget = %gMB · enabled = %d", static_cast<double>(n.intervalSeconds),
+                      static_cast<double>(n.budgetMs), static_cast<double>(n.cacheBudgetMB), n.enabled ? 1 : 0);
+        });
+        Register("gc.list", "[filter:string]", "GC 오브젝트 타입별 개수·소유·추정 크기 (UE obj list, filter = 타입 이름 일부)", [](const Args& args, Output& out) {
+            const std::string filter = args.Str("filter");
+            size_t total = 0, bytes = 0, shown = 0;
+            for (const GC::TypeCount& c : GC::Census()) {
+                total += c.count;
+                bytes += c.bytes;
+                if (!filter.empty() && std::string(c.type->name).find(filter) == std::string::npos) continue;
+                if (++shown > 40) continue;
+                const std::string size = c.bytes ? " · " + std::to_string(c.bytes / 1024) + "KB" : "";
+                out.Print("%-28s %6zu개  GC %zu · 캐시 %zu · C++ %zu · 루트 %zu%s", c.type->name, c.count, c.gc, c.cache, c.external, c.rooted, size.c_str());
+            }
+            out.Print("합계 %zu개, 추정 크기 %.1fMB%s", total, static_cast<double>(bytes) / (1024.0 * 1024.0), shown > 40 ? " (40줄까지만)" : "");
         });
     }
 };

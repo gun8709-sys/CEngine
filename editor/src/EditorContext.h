@@ -138,8 +138,24 @@ public:
     PlaySettings play;
     void Play();          // play.mode 에 따라 PIE 또는 외부 실행
     void StartPIE();
-    void StopPIE();
-    void StopAll();       // PIE + 외부 실행 프로세스 모두
+    void StopPIE(bool leakCheck = true); // leakCheck: 끝난 뒤 누수 검사 (씬 열기·새 씬·종료 때는 건너뛴다 — 전체 GC 비용)
+    // PIE 누수 검사: 멈출 때 전체 GC 를 돌고, 플레이 중 만든 GC 오브젝트·GameObject·컴포넌트가 남았으면 경고 (UE 의 PIE 월드 누수 검사 대응)
+    struct PieLeakReport
+    {
+        bool                     ran = false;
+        size_t                   count = 0;
+        std::vector<std::string> leaks; // "이름 — 루트 경로" (GC 소유 앞 8개만 경로, 최대 50줄)
+        bool                     truncated = false;
+    };
+    bool          gcLeakCheckOnStop = true;
+    PieLeakReport lastPieLeaks;
+    uint64_t      PieBirthMark() const { return m_pieBirthMark; }
+    // 지난 PIE (시작~정지 사이에 만든 것) 기준으로 지금 다시 검사 (lastPieLeaks 갱신). 플레이 중이거나 PIE 기록이 없으면 false + error
+    bool          RunPieLeakCheck(std::string* error = nullptr);
+    // GC 조사 대상 찾기: 오브젝트 ID·이름 (component 를 주면 그 타입 컴포넌트), 없으면 캐시에 든 애셋 GUID·이름
+    // "asset:이름" 이면 애셋만. 같은 이름 애셋이 여럿이면 실패하고 error 에 GUID 목록
+    Object*       FindGcTarget(const std::string& key, const std::string& component = {}, int componentIndex = -1, std::string* error = nullptr);
+    void StopAll(bool leakCheck = true);     // PIE + 외부 실행 프로세스 모두
     void SetPaused(bool p) { m_paused = p; }
     void StepFrame() { m_stepOnce = true; }
     void TickPlay(float dt);
@@ -257,6 +273,8 @@ private:
     bool                   m_paused = false;
     bool                   m_stepOnce = false;
     uint64_t               m_selectedId = 0;
+    uint64_t               m_pieBirthMark = 0;
+    uint64_t               m_pieStopMark = 0;
     SDL_Window*            m_pieCaptured = nullptr;
 
     std::vector<HistoryEntry> m_undo;

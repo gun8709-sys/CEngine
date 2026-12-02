@@ -341,7 +341,7 @@ void EditorApp::DrawUnsavedChangesModal()
                         sceneDirty ? "" : " 저장할까요?");
         ImGui::Spacing();
         if (ImGui::Button("저장", ImVec2(120, 0))) {
-            m_ctx.StopPIE();
+            m_ctx.StopPIE(false);
             const bool assetsOk = SaveUnsavedAssets();
             if (!assetsOk) CE_LOGW(Editor, "일부 애셋을 저장하지 못해 동작을 멈췄습니다");
             else if (!sceneDirty || m_ctx.SaveScene()) RunAction(m_pending);
@@ -994,7 +994,7 @@ void EditorApp::Shutdown()
     m_recorder.Stop();
     m_mcp.Stop();
     Steam::Shutdown();
-    m_ctx.StopAll();
+    m_ctx.StopAll(false);
     if (m_gpu.Device()) {
         SDL_WaitForGPUIdle(m_gpu.Device());
         if (ImGui::GetCurrentContext()) {

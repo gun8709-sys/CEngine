@@ -58,6 +58,7 @@ args = ["--port", "8765"]
 | 동영상 | `video_player_status`(재생·프레임·첫 프레임 ms), `video_pack_test`(패키징 압축 시험: 용량·로드 시간 전후), `asset_select` — [VIDEO.md](VIDEO.md) |
 | Steam | `steam_status`, `steam_achievement` |
 | 성능 | `profiler_stats`(프레임·CPU 구간·렌더 통계), `debug_spawn_grid`(부하 시험용 대량 생성) |
+| GC | `gc_stats`(캐시 크기·앞당긴 주기 포함), `gc_collect`, `gc_config`(cacheBudgetMB), `gc_selftest`, `gc_objects`(타입별 집계), `gc_why`(참조 경로), `gc_leaks`(PIE 누수 검사), `serialization_verify` — [GC.md](GC.md) |
 | 2D | `object_create` kind `sprite`·`player2d`·`camera2d`·`ground2d`·`crate2d`·`ball2d`·`trigger2d`·`tilemap2d`, 타일맵 `tilemap_set_tiles`·`tilemap_get`·`tile_tool`·`tilemap_autotile`(자동 타일), 마우스 자동 조작용 `viewport_world_to_screen`, 스프라이트 슬라이스 `texture_slice`·`sprite_editor_open`, 이벤트 `events_recent`·`event_emit`, 텍스처는 `asset_import`(PNG·JPG) — [2D.md](2D.md) |
 | 게임 UI | `object_create` kind `ui_canvas`·`ui_panel`·`ui_text`·`ui_button`·`ui_progress`, `ui_layout`(화면 픽셀 영역·버튼 상태), `ui_click`(플레이 중 버튼 클릭), `ui_events`(최근 UI 이벤트) |
 

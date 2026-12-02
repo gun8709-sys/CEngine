@@ -84,7 +84,7 @@
 
 ### 설정·도구
 - 설정 방법
-  - 환경 변수: `CE_GC="interval=60,budget=1,enabled=1"`
+  - 환경 변수: `CE_GC="interval=60,budget=1,enabled=1,cacheBudget=512"`
   - 코드: `GC::SetConfig`
   - MCP: `gc_config`
 - 즉시 실행
@@ -101,6 +101,30 @@
   | `serialization_verify` | 델타 직렬화 검증 |
 
 - 프로파일러에는 `GC` 구간이 나온다. 로그 카테고리는 `GC` 다 (주기 끝 Info, 애셋 내림 Debug).
+
+### 애셋 캐시 메모리 예산
+- `cacheBudgetMB` (기본 **512**, 0 = 끔): 캐시에 든 애셋의 CPU 쪽 추정 크기 (GPU 메모리 제외 — 텍스처 픽셀·메시 정점/인덱스·애니메이션 키·사운드 PCM·뼈)가 예산을 넘으면 60초 주기를 기다리지 않고 GC 를 시작해 닿지 않는 애셋을 내린다.
+- 1초에 한 번 잰다 (`AssetManager` 가 캐시를 훑어 합산 — 캐시 항목 수만큼만 돈다).
+- 닿는 애셋만으로 예산을 넘어 주기를 마친 뒤에도 넘으면, 그 크기보다 예산의 4분의 1(최소 16MB) 더 늘 때까지 다시 앞당기지 않는다 (매초 GC 가 도는 것 방지).
+- `gc_stats`: `cacheBytes`(마지막으로 잰 크기), `pressureCycles`(앞당긴 주기 수), `lastTrigger`(지난 주기 까닭: 주기·메모리·수동). 로그: "애셋 캐시 …MB 가 예산 …MB 를 넘어 GC 를 앞당김".
+- 설정: `CE_GC="cacheBudget=256"`, `gc_config {cacheBudgetMB}`.
+
+### 조사 도구 (UE `obj list` · `obj refs` · PIE 누수 검사 대응)
+| 도구 | 콘솔 | 하는 일 |
+|---|---|---|
+| `gc_objects {filter, limit}` | `gc.list [filter]` | 타입별 개수 · 소유(GC·캐시·C++) · 루트 · pending-kill · 추정 크기 |
+| `gc_why {id, component, componentIndex}` | `gc.why <id> [component]` | 루트에서 대상까지 가장 짧은 참조 경로. 대상 = 오브젝트 ID·이름(컴포넌트 타입·`componentIndex`) 또는 **캐시에 올라온** 애셋 GUID·이름 (조사하려고 불러오지 않는다). 이름이 겹치면 오브젝트가 먼저, `asset:이름` 은 애셋만. 같은 이름 애셋이 여럿이면 GUID 목록과 함께 실패. 예: `SpriteRenderer ('GcSprite' 의 컴포넌트) [C++ 소유 (External)] → TextureAsset 'Tiles' (속성 texture)` |
+| `gc_leaks {run, checkOnStop}` | `gc.leaks [run]` | PIE 누수 검사 결과 |
+
+- 경로의 간선 이름: `속성 <이름>`(리플렉션 Asset 속성) · `AddReferencedObjects`. 루트 이름: `C++ 소유 (External)` · `AddToRoot` · `루트 제공자`. 정리(Sweep) 단계에 부르면 이번 주기 쓰레기로 판정된 것은 닿지 않는 것으로 본다 (`ObjectPtr` 과 같은 규칙).
+- **PIE 누수 검사**: PIE 를 시작할 때와 멈출 때의 생성 순번(`GC::BirthMark`)을 기억하고, 멈춘 뒤 **새 전체 GC 를 한 번 끝까지** 돈 다음 그 사이에 만든 것 중 아직 살아 있는 **GC 소유 오브젝트 · GameObject · 컴포넌트**를 찾는다.
+  - 빼는 것: 애셋 캐시(남아도 정상), 클래스 기본 오브젝트(CDO — 플레이 월드 복제가 처음 만들 수 있다), 에디터 월드 소속 오브젝트(플레이 중 핫 리로드가 새로 만든 컴포넌트 등).
+  - 있으면 경고 로그. GC 소유 앞 8개는 루트 경로를 붙인다 (GameObject·컴포넌트는 C++ 소유라 경로 대신 이름에 주인이 나온다). 목록은 최대 50줄.
+  - 검사하는 때: 플레이 정지(툴바·Esc·`stop`·`play_stop`). 씬 열기·새 씬·저장 후 동작·에디터 종료로 멈출 때는 전체 GC 비용 때문에 건너뛴다. 외부 실행(Standalone·PIP·트레이)은 대상이 아니다. `run` 은 플레이 중이거나 PIE 기록이 없으면 거절한다.
+  - 끄기: `gc_leaks {checkOnStop:false}` (끈 동안의 플레이도 `run` 으로 검사할 수 있다).
+  - 시험용: `gc_leaks {makeTestLeak:true}` 는 루트에 붙인 GC 오브젝트를 만들고, `{clearTestLeaks:true}` 는 놓아준다.
+- 코드: `GC::ForEachObject` · `GC::FindRootPath` · `GC::FindRootPaths`(여러 대상을 너비 우선 탐색 한 번으로) · `GC::FormatPath` · `GC::Describe` · `GC::EstimateBytes` · `GC::Census` · `GC::FindLeaksSince`. 메인 스레드 디버그용 — `ForEachObject` 는 목록 잠금을 잡은 채 부르므로 콜백 안에서 오브젝트를 만들거나 지우지 않는다.
+- 시험: `tools/mcp/test_gc_tools.ps1`
 
 ### 스레드
 - GC 는 메인 스레드에서만 진행한다.

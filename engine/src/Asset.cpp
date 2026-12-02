@@ -431,6 +431,14 @@ void GcAssetRoots(GcCollector& c)
         if (a.use_count() > 1) c.Add(a.get());
 }
 
+// 캐시에 든 애셋 추정 크기 합 (GC 메모리 예산 확인 — 1초에 한 번)
+size_t GcCacheBytes()
+{
+    size_t total = 0;
+    for (const auto& [guid, a] : g_cache) total += GC::EstimateBytes(*a);
+    return total;
+}
+
 void InstallGcHooks()
 {
     static bool s_installed = false;
@@ -438,6 +446,7 @@ void InstallGcHooks()
     s_installed = true;
     GC::SetAssetResolver(&GcResolveAsset);
     GC::SetCacheEvictor(&GcEvictAsset);
+    GC::SetCacheBytesProvider(&GcCacheBytes);
     GC::AddRootProvider(&GcAssetRoots);
 }
 

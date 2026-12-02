@@ -6,6 +6,7 @@ add_library(ce_engine STATIC
     src/Camera.cpp
     src/Reflection.cpp
     src/GC.cpp
+    src/GcDebug.cpp
     src/GameObject.cpp
     src/World.cpp
     src/Components.cpp

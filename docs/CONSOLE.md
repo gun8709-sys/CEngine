@@ -64,7 +64,8 @@ CE_CONSOLE_VAR(float, g_enemySpeed, "enemy.speed", 1.0f, "적 이동 속도 배�
 | `help [filter]` | 목록 (이름·설명 일부로 거르기). `help <명령>` 은 그 명령의 사용법·enum 값·현재 값 |
 | `history` · `echo <글>` | 기록 · 출력 |
 | `log.level <category\|*> <verbose\|debug\|info\|warn\|error>` | 로그 카테고리 출력 수준 |
-| `gc.collect [full]` · `gc.stats` · `gc.config [interval] [budget]` | GC |
+| `gc.collect [full]` · `gc.stats` · `gc.config [interval] [budget] [cacheBudgetMB]` · `gc.list [filter]` | GC (gc.list = 타입별 개수·크기, 게임에서도) |
+| `gc.why <id> [component]` · `gc.leaks [run]` | GC 참조 경로 · PIE 누수 검사 (에디터) |
 | `play [pie\|standalone\|pip\|tray]` · `stop` · `pause [bool]` · `step` | 플레이 |
 | `scene.open <씬>` · `scene.save` · `scene.new` | 씬 (`scene.open` 후보 = Content/ 의 .scene) |
 | `obj.list [filter]` · `obj.select <obj\|none>` · `obj.focus` · `obj.get` · `obj.delete` | 오브젝트 |

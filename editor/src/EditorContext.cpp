@@ -10,6 +10,8 @@
 #include "ce/Log.h"
 #include "ce/Project.h"
 #include "ce/Serialization.h"
+#include "ce/GC.h"
+#include "ce/dev/SceneTools.h"
 
 #include <algorithm>
 
@@ -83,7 +85,7 @@ EditorContext::EditorContext() : m_editorWorld(std::make_unique<World>()) {}
 EditorContext::~EditorContext()
 {
     try {
-        StopAll();
+        StopAll(false);
     } catch (...) { // NOLINT(bugprone-empty-catch) 종료 중 외부 프로세스 정리 실패는 무시 (소멸자 밖으로 던지면 terminate)
     }
 }
@@ -461,7 +463,7 @@ std::string EditorContext::DefaultSceneDir() const { return Project::ContentDir(
 
 void EditorContext::NewScene(bool demo)
 {
-    StopAll();
+    StopAll(false);
     if (demo) BuildDemoWorld(*m_editorWorld);
     else {
         m_editorWorld->Clear();
@@ -487,7 +489,7 @@ void EditorContext::NewScene(bool demo)
 
 bool EditorContext::OpenScene(const std::string& path)
 {
-    StopAll();
+    StopAll(false);
     Crash::Breadcrumb("Editor", "씬 열기 " + path);
     auto w = std::make_unique<World>();
     std::string err;
@@ -603,6 +605,7 @@ void EditorContext::Play()
 void EditorContext::StartPIE()
 {
     if (m_playWorld) return;
+    m_pieBirthMark = GC::BirthMark(); // 이 뒤에 만든 것 = 플레이 중 만든 것 (멈출 때 누수 검사)
     // 에디터 월드를 직렬화→역직렬화해 복제 (UE 의 PIE 월드 복제와 같은 개념). 에디터 월드는 건드리지 않는다
     auto w = std::make_unique<World>();
     if (!Serialization::WorldFromString(*w, Serialization::WorldToString(*m_editorWorld, false))) {
@@ -621,7 +624,79 @@ void EditorContext::StartPIE()
     m_playWorld->BeginPlay();
 }
 
-void EditorContext::StopPIE()
+bool EditorContext::RunPieLeakCheck(std::string* error)
+{
+    const auto fail = [&](const char* why) {
+        if (error) *error = why;
+        return false;
+    };
+    if (IsPlayingInEditor()) return fail("플레이 중에는 검사할 수 없습니다 (멈춘 뒤 검사)");
+    if (m_pieStopMark == 0) return fail("아직 PIE 를 멈춘 적이 없습니다");
+    // 에디터 월드 소속 오브젝트는 PIE 와 무관 (예: 플레이 중 핫 리로드가 에디터 월드 컴포넌트를 새로 만든다)
+    World* editorWorld = m_editorWorld.get();
+    const auto ignore = [editorWorld](const Object* o) {
+        const GameObject* go = o->Cast<GameObject>();
+        if (const auto* c = o->Cast<Component>()) go = c->Owner();
+        return go && go->GetWorld() == editorWorld;
+    };
+    const auto leaks = GC::FindLeaksSince(m_pieBirthMark, m_pieStopMark, ignore, 8);
+    lastPieLeaks = {};
+    lastPieLeaks.ran = true;
+    lastPieLeaks.count = leaks.size();
+    constexpr size_t kMaxListed = 50; // 결과가 커져도 MCP 응답·로그가 넘치지 않게
+    for (const GC::Leak& l : leaks) {
+        if (lastPieLeaks.leaks.size() >= kMaxListed) {
+            lastPieLeaks.truncated = true;
+            break;
+        }
+        lastPieLeaks.leaks.push_back(l.path.empty() ? l.name : l.name + " — " + GC::FormatPath(l.path));
+    }
+    if (leaks.empty()) {
+        CE_LOGD(GC, "PIE 누수 검사: 플레이 중 만든 오브젝트가 모두 정리됨");
+        return true;
+    }
+    CE_LOGW(GC, "PIE 누수 의심 %zu개 — 플레이를 멈춘 뒤에도 플레이 중 만든 오브젝트가 남아 있음 (MCP gc_leaks · 콘솔 gc.leaks)", leaks.size());
+    for (size_t i = 0; i < lastPieLeaks.leaks.size() && i < 8; ++i) CE_LOGW(GC, "  %s", lastPieLeaks.leaks[i].c_str());
+    return true;
+}
+
+Object* EditorContext::FindGcTarget(const std::string& key, const std::string& component, int componentIndex, std::string* error)
+{
+    const auto fail = [&](const std::string& why) -> Object* {
+        if (error) *error = why;
+        return nullptr;
+    };
+    if (key.empty()) return fail("대상을 지정하세요");
+    const bool assetOnly = key.rfind("asset:", 0) == 0; // 오브젝트와 이름이 겹치는 애셋을 고를 때
+    const std::string name = assetOnly ? key.substr(6) : key;
+    if (!assetOnly) {
+        if (GameObject* go = dev::FindObjectByIdOrName(ActiveWorld(), name)) {
+            if (componentIndex >= 0) {
+                if (static_cast<size_t>(componentIndex) < go->Components().size()) return go->Components()[static_cast<size_t>(componentIndex)].get();
+                return fail("componentIndex 범위 밖");
+            }
+            if (component.empty()) return go;
+            const TypeInfo* type = TypeRegistry::Find(component);
+            for (const auto& c : go->Components())
+                if (type ? c->GetType().IsA(*type) : c->GetType().name == component) return c.get(); // 같은 타입이 여럿이면 첫 번째 (componentIndex 로 고른다)
+            return fail("컴포넌트를 찾지 못했습니다: " + component);
+        }
+    }
+    // 캐시에 든 애셋 (불러오지 않는다 — 조사하려고 불러오면 결과가 바뀐다)
+    std::vector<Object*> found;
+    GC::ForEachObject([&](const GC::ObjectInfo& i) {
+        if (const auto* a = i.obj->Cast<Asset>(); a && (a->guid == name || a->name == name)) found.push_back(i.obj);
+    });
+    if (found.empty()) return fail("대상을 찾지 못했습니다 (오브젝트 ID·이름, 또는 캐시에 올라온 애셋 GUID·이름 — 'asset:이름' 으로 애셋만): " + name);
+    if (found.size() > 1) {
+        std::string list;
+        for (Object* o : found) list += "\n  " + static_cast<Asset*>(o)->guid + " " + GC::Describe(*o);
+        return fail("이름이 같은 애셋이 여럿입니다 — GUID 로 지정하세요:" + list);
+    }
+    return found[0];
+}
+
+void EditorContext::StopPIE(bool leakCheck)
 {
     if (!m_playWorld) return;
     ReleasePieMouse();
@@ -632,14 +707,16 @@ void EditorContext::StopPIE()
     m_activeEditId = 0;
     Input::SetEnabled(false);
     CE_LOGI(Editor, "■ 플레이 정지 — 에디터 월드로 복귀");
+    m_pieStopMark = GC::BirthMark(); // 누수 검사 범위 끝 (이 뒤에 에디터에서 만든 것은 PIE 와 무관)
+    if (leakCheck && gcLeakCheckOnStop) RunPieLeakCheck();
 }
 
 // ce_game 의 "Local\CE_GameQuit_<pid>" 이벤트를 켜서 정상 종료를 요청한다 (정의는 파일 끝 — windows.h 매크로를 이 파일 앞쪽에 퍼뜨리지 않으려고)
 bool RequestGameQuit(Sint64 pid);
 
-void EditorContext::StopAll()
+void EditorContext::StopAll(bool leakCheck)
 {
-    StopPIE();
+    StopPIE(leakCheck);
     // 먼저 정상 종료를 요청한다 (게임이 Shutdown 을 돌아 트레이 아이콘 제거·녹화 mp4 마무리).
     // 2초 안에 안 끝난 것만 강제 종료 — 강제 종료(TerminateProcess)는 Shutdown 을 건너뛴다
     bool requested = false;

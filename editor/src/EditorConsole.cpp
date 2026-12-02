@@ -7,6 +7,7 @@
 
 #include "ce/Components.h"
 #include "ce/Console.h"
+#include "ce/GC.h"
 #include "ce/GameObject.h"
 #include "ce/MediaComponents.h"
 #include "ce/Physics2D.h"
@@ -558,6 +559,34 @@ void InstallCommands()
         const HotReload::VTableReport v = HotReload::CheckVTables(*g_ctx);
         out.Print("CDO %d개 (낡음 %d) · 컴포넌트 %d개 (낡음 %d) · 사라진 클래스 %d개", v.cdos, v.staleCdos, v.instances, v.stale, v.removedClass);
         for (const std::string& p : v.problems) out.Error("%s", p.c_str());
+    });
+    // ── GC 조사 (UE obj list · obj refs 대응) ──
+    Register("gc.why", "<id:object> [component:objcomponent]", "오브젝트(또는 캐시 애셋 GUID·이름)가 왜 살아 있나 — 루트에서의 참조 경로", [](const Args& a, Output& out) {
+        std::string error;
+        Object* target = g_ctx->FindGcTarget(a.Str("id"), a.Str("component"), -1, &error);
+        if (!target) {
+            out.Line(error, true);
+            return;
+        }
+        std::vector<GC::PathStep> path;
+        if (GC::FindRootPath(target, path)) out.Line(GC::FormatPath(path)); // Print 는 버퍼 길이 제한이 있어 긴 경로가 잘린다
+        else out.Print("%s: 루트에서 닿지 않음 — 다음 GC 에 정리된다", GC::Describe(*target).c_str());
+    });
+    Register("gc.leaks", "[run:bool]", "PIE 누수 검사 결과 (run = 지금 다시 검사)", [](const Args& a, Output& out) {
+        if (a.Bool("run", false)) {
+            std::string error;
+            if (!g_ctx->RunPieLeakCheck(&error)) {
+                out.Line(error, true);
+                return;
+            }
+        }
+        const auto& r = g_ctx->lastPieLeaks;
+        if (!r.ran) {
+            out.Print("아직 검사하지 않았습니다 (PIE 를 멈추면 자동 검사)");
+            return;
+        }
+        out.Print("누수 의심 %zu개%s", r.count, r.truncated ? " (앞 50개만)" : "");
+        for (const std::string& l : r.leaks) out.Line(l); // 결과 보고라 오류 줄로 찍지 않는다 (명령 연쇄를 끊지 않게)
     });
     // ── MCP 도구 전부 ──
     Register("mcp", "<tool:mcptool> [args:mcpargs...]", "MCP 도구 직접 호출 (args = JSON 객체, Tab 으로 필드 틀)", [](const Args& a, Output& out) {
