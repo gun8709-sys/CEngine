@@ -38,6 +38,7 @@ public:
 
     void WorldAabb(Vec3& mn, Vec3& mx) const;
     void DrawGizmos(DebugLines& lines, bool selected) const override;
+    bool IsCollisionGizmo() const override { return true; }
 };
 
 // 방향광 (태양). 오브젝트의 -Z(앞) 방향으로 빛이 나간다. 첫 번째로 찾은 것만 쓴다
@@ -100,6 +101,7 @@ public:
     void BeginPlay() override;
     void Tick(float dt) override;
     void DrawGizmos(DebugLines& lines, bool selected) const override;
+    bool IsCollisionGizmo() const override { return true; }
 
     bool  OnGround() const { return m_onGround; }
 

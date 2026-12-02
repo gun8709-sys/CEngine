@@ -465,8 +465,12 @@ void PlatformerController2D::DrawGizmos(DebugLines& lines, bool selected) const
 {
     const Vec3 p = Owner()->WorldPosition();
     const float hw = colliderSize.x * 0.5f;
-    const Color col = selected ? Color{ 0.3f, 1.0f, 0.4f, 1 } : Color{ 0.3f, 0.8f, 0.4f, 0.6f };
-    lines.Box(Mat4::Identity(), { p.x - hw, p.y, p.z - 0.01f }, { p.x + hw, p.y + colliderSize.y, p.z + 0.01f }, col, selected);
+    const Color col = selected ? Color{ 0.3f, 1.0f, 0.4f, 1 } : Color{ 0.2f, 0.62f, 0.32f, 1.0f };
+    const Vec3 a{ p.x - hw, p.y, p.z }, b{ p.x + hw, p.y, p.z }, c{ p.x + hw, p.y + colliderSize.y, p.z }, d{ p.x - hw, p.y + colliderSize.y, p.z };
+    lines.CollisionLine(a, b, col, selected);
+    lines.CollisionLine(b, c, col, selected);
+    lines.CollisionLine(c, d, col, selected);
+    lines.CollisionLine(d, a, col, selected);
 }
 
 // ─── CameraFollow2D ─────────────────────────────────────────────────────────

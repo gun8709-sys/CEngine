@@ -93,6 +93,7 @@ public:
     void BeginPlay() override;
     void EndPlay() override;
     void DrawGizmos(DebugLines& lines, bool selected) const override;
+    bool IsCollisionGizmo() const override { return true; }
     bool GetLocalBounds(Vec3& mn, Vec3& mx) const override;
     bool HasShape() const { return m_shape != 0; }
     // 레이어 규칙상 두 충돌체가 부딪히는가 (플랫포머 이동도 같은 규칙)

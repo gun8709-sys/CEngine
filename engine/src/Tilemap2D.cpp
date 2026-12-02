@@ -370,14 +370,15 @@ void TilemapCollider2D::DrawGizmos(DebugLines& lines, bool selected) const
     const auto* tm = Owner()->GetComponent<Tilemap>();
     if (!tm) return;
     const Mat4 m = Owner()->WorldMatrix();
-    const Color col = isTrigger ? Color{ 1.0f, 0.8f, 0.2f, selected ? 1.0f : 0.5f } : Color{ 0.35f, 0.9f, 0.45f, selected ? 1.0f : 0.5f };
+    const Color col = isTrigger ? (selected ? Color{ 1.0f, 0.85f, 0.2f, 1 } : Color{ 0.75f, 0.58f, 0.12f, 1 })
+                                : (selected ? Color{ 0.4f, 1.0f, 0.5f, 1 } : Color{ 0.2f, 0.62f, 0.32f, 1 }); // 불투명 (굵은 선 이음매가 겹쳐도 얼룩 없음)
     for (const TileRect& r : tm->SolidRects()) {
         const Vec3 a = m.TransformPoint({ r.x0 + offset.x, r.y0 + offset.y, 0 }), b = m.TransformPoint({ r.x1 + offset.x, r.y0 + offset.y, 0 });
         const Vec3 c = m.TransformPoint({ r.x1 + offset.x, r.y1 + offset.y, 0 }), d = m.TransformPoint({ r.x0 + offset.x, r.y1 + offset.y, 0 });
-        lines.Line(a, b, col, selected);
-        lines.Line(b, c, col, selected);
-        lines.Line(c, d, col, selected);
-        lines.Line(d, a, col, selected);
+        lines.CollisionLine(a, b, col, selected);
+        lines.CollisionLine(b, c, col, selected);
+        lines.CollisionLine(c, d, col, selected);
+        lines.CollisionLine(d, a, col, selected);
     }
 }
 

@@ -78,8 +78,9 @@ private:
     SDL_GPUGraphicsPipeline* CreatePipeline(const char* vs, const char* fs, uint32_t vsUniforms, uint32_t fsSamplers, uint32_t fsUniforms,
                                             const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim, SDL_GPUTextureFormat colorFormat,
                                             bool hasColor, bool depthTest, bool depthWrite, int blend /*0 없음 1 알파 2 더하기*/,
-                                            bool depthBias = false, bool hasDepthTarget = true, uint32_t vsStorageBuffers = 0);
-    void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines);
+                                            bool depthBias = false, bool hasDepthTarget = true, uint32_t vsStorageBuffers = 0,
+                                            float pullDepthBias = 0.0f /* 음수 = 카메라 쪽으로 당김 (깊이 단위) */);
+    void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines, const Mat4& viewProj, uint32_t width, uint32_t height);
     GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
     void PruneExpiredCaches();
     void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
@@ -118,6 +119,8 @@ private:
     SDL_GPUGraphicsPipeline* m_tonemapPipeline = nullptr;  // HDR → 출력
     SDL_GPUGraphicsPipeline* m_linePipeline = nullptr;     // 출력, 깊이 테스트
     SDL_GPUGraphicsPipeline* m_overlayLinePipeline = nullptr;
+    SDL_GPUGraphicsPipeline* m_thickLinePipeline = nullptr;   // 굵은 선 (NDC 삼각형), 깊이 테스트
+    SDL_GPUGraphicsPipeline* m_overlayThickPipeline = nullptr;
     SDL_GPUGraphicsPipeline* m_particleAlpha = nullptr;    // HDR
     SDL_GPUGraphicsPipeline* m_particleAdd = nullptr;
     SDL_GPUGraphicsPipeline* m_bloomDown = nullptr;     // 블룸 (HDR, 깊이 없음)
@@ -157,6 +160,12 @@ private:
     SDL_GPUBuffer*           m_lineBuffer = nullptr;
     SDL_GPUTransferBuffer*   m_lineTransfer = nullptr;
     uint32_t                 m_lineCapacity = 0;
+    uint32_t                 m_thickDepthCount = 0;   // 굵은 선 정점 수 (보통 선 뒤에 이어 붙음)
+    uint32_t                 m_thickOverlayCount = 0;
+    uint32_t                 m_lineDepthCount = 0;    // 보통 선 정점 수 (깊이 / 위)
+    uint32_t                 m_lineOverlayCount = 0;
+    std::vector<LineVertex>  m_lineScratch;           // 업로드용 임시 (프레임마다 재사용)
+    std::vector<LineVertex>  m_thickScratch;
     SDL_GPUBuffer*           m_particleBuffer = nullptr;
     SDL_GPUTransferBuffer*   m_particleTransfer = nullptr;
     uint32_t                 m_particleCapacity = 0;

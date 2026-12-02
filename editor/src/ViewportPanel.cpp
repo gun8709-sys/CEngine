@@ -4,6 +4,7 @@
 #include "ViewportRenderer.h"
 #include "AssetWidgets.h"
 #include "HotReload.h"
+#include "EngineSettings.h"
 #include "ce/Components.h"
 #include "ce/InputSim.h"
 #include "ce/MediaComponents.h"
@@ -74,7 +75,7 @@ void PickBounds(const GameObject& o, Vec3& mn, Vec3& mx, bool& localSpace)
     mx = p + Vec3{ r, r, r };
 }
 
-GameObject* Pick(World& world, const Camera& cam, float aspect, float u, float v)
+GameObject* Pick(World& world, const Camera& cam, float aspect, float u, float v, Vec3* outHit = nullptr)
 {
     const float x = u * 2.0f - 1.0f, y = 1.0f - v * 2.0f;
     const Mat4 inv = cam.ViewProjMatrix(aspect).Inverse();
@@ -107,6 +108,50 @@ GameObject* Pick(World& world, const Camera& cam, float aspect, float u, float v
             bestT = t;
             bestPrio = prio;
             best = &o;
+        }
+        return true;
+    });
+    if (best && outHit) *outHit = nearP + dir * bestT;
+    return best;
+}
+
+// 충돌체 외곽선(굵은 선) 클릭 후보: 마우스가 선 굵기 안(+여유)에 있는 가장 가까운 선
+struct LineHit
+{
+    GameObject* obj = nullptr;
+    float       dist = 1e30f; // 선 중심까지 렌더 픽셀
+    float       ndcZ = 1.0f;  // 가장 가까운 점의 깊이
+};
+LineHit PickCollisionLine(World& world, const Camera& cam, float px, float py, float rw, float rh, float widthPx, bool showMeshColliders)
+{
+    const Mat4 viewProj = cam.ViewProjMatrix(rw / rh); // 렌더와 같은 가로세로 비
+    const float tolerance = std::max(widthPx * 0.5f + 3.0f, 5.0f); // 렌더 픽셀
+    static DebugLines s_tmp;
+    LineHit best;
+    best.dist = tolerance;
+    world.ForEach([&](GameObject& o) {
+        if (!o.active) return false;
+        for (const auto& c : o.Components()) {
+            if (!c->enabled || !c->IsCollisionGizmo()) continue;
+            s_tmp.Clear();
+            s_tmp.collisionWidth = widthPx;
+            s_tmp.showMeshColliders = showMeshColliders;
+            c->DrawGizmos(s_tmp, false); // 선택 여부와 무관한 외곽선만 (다각형 조각 나눔선 등 제외)
+            const auto test = [&](const ThickLine& l) {
+                float z = 1.0f;
+                const float d = ThickLineScreenDistance(l, viewProj, rw, rh, px, py, &z);
+                if (d <= best.dist) {
+                    best.dist = d;
+                    best.ndcZ = z;
+                    best.obj = &o;
+                }
+            };
+            for (const ThickLine& l : s_tmp.thickDepth) test(l);
+            for (const ThickLine& l : s_tmp.thickOverlay) test(l);
+            if (widthPx <= 1.0f) // 굵기 1 이하면 충돌선이 보통 선으로 들어간다
+                for (const auto* v : { &s_tmp.depthTested, &s_tmp.overlay })
+                    for (size_t i = 0; i + 1 < v->size(); i += 2)
+                        test({ { (*v)[i].x, (*v)[i].y, (*v)[i].z }, { (*v)[i + 1].x, (*v)[i + 1].y, (*v)[i + 1].z }, {}, 1.0f });
         }
         return true;
     });
@@ -616,7 +661,26 @@ void DrawViewportPanel(bool* open, EditorContext& ctx, ViewportFrame& frame)
                     uiHit = s_nodes[i].obj;
                     break;
                 }
-            ctx.Select(uiHit ? uiHit : Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y));
+            // 그다음 충돌체 외곽선 (보조선이 보일 때만) 과 경계 상자를 비교한다
+            Vec3 boundsAt;
+            GameObject* boundsHit = uiHit ? nullptr : Pick(world, frame.camera, aspect, (mp.x - origin.x) / avail.x, (mp.y - origin.y) / avail.y, &boundsAt);
+            GameObject* lineHit = nullptr;
+            if (!uiHit && ctx.showGizmoIcons) {
+                const EngineSettings& es = EngineSettings::Get();
+                const LineHit lh = PickCollisionLine(world, frame.camera, px, py, rw, rh, es.collisionLineWidth, es.showMeshColliders);
+                lineHit = lh.obj;
+                if (lineHit && boundsHit && boundsHit != lineHit) {
+                    // 앞 물체에 가려진 선은 고르지 않는다 (카메라 앞쪽 거리 비교, 5cm 여유 — 2D 같은 평면은 통과)
+                    const Mat4 vp = frame.camera.ViewProjMatrix(rw / rh);
+                    const Vec3 lineAt = vp.Inverse().TransformPoint({ px / rw * 2.0f - 1.0f, 1.0f - py / rh * 2.0f, lh.ndcZ });
+                    const Vec3 camPos = frame.camera.Position(), fwd = frame.camera.ForwardVec();
+                    const bool occluded = Dot(lineAt - camPos, fwd) > Dot(boundsAt - camPos, fwd) + 0.05f;
+                    // 다른 물체 위에서는 여유 없이 선 굵기 안을 눌렀을 때만 (바닥·타일맵 선이 위 물체 클릭을 가로채지 않게)
+                    const bool loose = lh.dist > es.collisionLineWidth * 0.5f + 1.0f;
+                    if (occluded || loose) lineHit = nullptr;
+                }
+            }
+            ctx.Select(uiHit ? uiHit : lineHit ? lineHit : boundsHit);
         }
     }
     if (hovered && !pie && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ctx.Selected()) ctx.focusRequested = true;

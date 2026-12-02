@@ -134,6 +134,7 @@ public:
     void BeginPlay() override;
     void Tick(float dt) override;
     void DrawGizmos(DebugLines& lines, bool selected) const override;
+    bool IsCollisionGizmo() const override { return true; }
     bool GetLocalBounds(Vec3& mn, Vec3& mx) const override;
 
 private:

@@ -881,10 +881,10 @@ void Collider2D::DrawGizmos(DebugLines& lines, bool selected) const
     LocalOutline(pts);
     if (pts.size() < 2) return;
     const Mat4 m = Owner()->WorldMatrix();
-    const Color col = isTrigger ? (selected ? Color{ 1.0f, 0.85f, 0.2f, 1 } : Color{ 1.0f, 0.8f, 0.2f, 0.5f })
-                                : (selected ? Color{ 0.4f, 1.0f, 0.5f, 1 } : Color{ 0.35f, 0.85f, 0.45f, 0.5f });
+    const Color col = isTrigger ? (selected ? Color{ 1.0f, 0.85f, 0.2f, 1 } : Color{ 0.75f, 0.58f, 0.12f, 1.0f })
+                                : (selected ? Color{ 0.4f, 1.0f, 0.5f, 1 } : Color{ 0.2f, 0.62f, 0.32f, 1.0f });
     const auto toWorld = [&](const Vec2& p) { return m.TransformPoint({ p.x, p.y, 0.0f }); };
-    for (size_t i = 0; i < pts.size(); ++i) lines.Line(toWorld(pts[i]), toWorld(pts[(i + 1) % pts.size()]), col, selected);
+    for (size_t i = 0; i < pts.size(); ++i) lines.CollisionLine(toWorld(pts[i]), toWorld(pts[(i + 1) % pts.size()]), col, selected);
 }
 
 // ─── 모양 ───────────────────────────────────────────────────────────────────

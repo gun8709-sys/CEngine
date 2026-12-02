@@ -52,6 +52,8 @@ add_executable(ce_editor
     src/EditorConsole.cpp
     src/ProjectTools.h
     src/ProjectTools.cpp
+    src/EngineSettings.h
+    src/EngineSettings.cpp
     src/ProjectBrowser.h
     src/ProjectBrowser.cpp)
 # 에디터는 Shipping(출시용) 구성으로 빌드하지 않는다 (콘솔·시험용 크래시가 빠져 에디터 기능이 죽는다). ALL_BUILD 에서 제외

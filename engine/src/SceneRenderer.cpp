@@ -223,7 +223,8 @@ SDL_GPUTexture* CreateTarget(SDL_GPUDevice* d, SDL_GPUTextureFormat fmt, SDL_GPU
 SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const char* fsName, uint32_t vsUniforms, uint32_t fsSamplers,
                                                        uint32_t fsUniforms, const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim,
                                                        SDL_GPUTextureFormat colorFormat, bool hasColor, bool depthTest, bool depthWrite,
-                                                       int blend, bool depthBias, bool hasDepthTarget, uint32_t vsStorageBuffers)
+                                                       int blend, bool depthBias, bool hasDepthTarget, uint32_t vsStorageBuffers,
+                                                       float pullDepthBias)
 {
     SDL_GPUShader* vs = m_gpu->LoadShader({ vsName, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, vsStorageBuffers, vsUniforms });
     SDL_GPUShader* fs = m_gpu->LoadShader({ fsName, SDL_GPU_SHADERSTAGE_FRAGMENT, fsSamplers, 0, 0, fsUniforms });
@@ -257,6 +258,10 @@ SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const
         pi.rasterizer_state.enable_depth_bias = true;
         pi.rasterizer_state.depth_bias_constant_factor = 1.0f;
         pi.rasterizer_state.depth_bias_slope_factor = 1.75f;
+    } else if (pullDepthBias != 0.0f) { // 굵은 보조선: 겹치는 면보다 살짝 앞으로 당겨 반쯤 묻히지 않게
+        pi.rasterizer_state.enable_depth_bias = true;
+        pi.rasterizer_state.depth_bias_constant_factor = pullDepthBias;
+        pi.rasterizer_state.depth_bias_slope_factor = pullDepthBias * 0.1f;
     }
     pi.depth_stencil_state.enable_depth_test = depthTest;
     pi.depth_stencil_state.enable_depth_write = depthWrite;
@@ -332,6 +337,10 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     m_bloomUp = CreatePipeline("fullscreen.vert", "bloom_up.frag", 0, 1, 1, noInput, TRI, m_hdrFormat, true, false, false, 2, false, false);
     m_linePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, SDL_GPU_PRIMITIVETYPE_LINELIST, m_outputFormat, true, true, false, 1);
     m_overlayLinePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, SDL_GPU_PRIMITIVETYPE_LINELIST, m_outputFormat, true, false, false, 1);
+    // 굵은 선 (충돌체): CPU 가 NDC 삼각형으로 펼친 것을 단위 행렬로 그린다
+    m_thickLinePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, TRI, m_outputFormat, true, true, false, 1, false, true, 0, -24.0f);
+    m_overlayThickPipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, TRI, m_outputFormat, true, false, false, 1);
+    if (!m_thickLinePipeline || !m_overlayThickPipeline) CE_LOGW(Render, "굵은 보조선 파이프라인 생성 실패 — 굵은 선을 1px 선으로 그립니다");
     if (!m_skinnedPipeline || !m_shadowSkinned || !m_skyPipeline || !m_particleAlpha || !m_particleAdd || !m_spriteAlpha || !m_spriteAdd ||
         !m_tonemapPipeline || !m_linePipeline || !m_overlayLinePipeline || !m_bloomDown || !m_bloomUp || !m_meshInst || !m_shadowInst)
         return false;
@@ -395,7 +404,7 @@ void SceneRenderer::Shutdown()
     for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer, &m_instanceTransfer, &m_boneTransfer, &m_spriteTransfer })
         if (*t) SDL_ReleaseGPUTransferBuffer(d, *t), *t = nullptr;
     for (SDL_GPUGraphicsPipeline** p : { &m_skinnedPipeline, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
-                                         &m_linePipeline, &m_overlayLinePipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst, &m_spriteAlpha, &m_spriteAdd })
+                                         &m_linePipeline, &m_overlayLinePipeline, &m_thickLinePipeline, &m_overlayThickPipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst, &m_spriteAlpha, &m_spriteAdd })
         if (*p) SDL_ReleaseGPUGraphicsPipeline(d, *p), *p = nullptr;
     for (auto& [k, gt] : m_textures) {
         if (gt.texture) SDL_ReleaseGPUTexture(d, gt.texture);
@@ -498,10 +507,44 @@ bool UploadDynamic(SDL_GPUDevice* d, SDL_GPUCommandBuffer* cmd, SDL_GPUBuffer*& 
 }
 } // namespace
 
-void SceneRenderer::UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines)
+void SceneRenderer::UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines, const Mat4& viewProj, uint32_t width, uint32_t height)
 {
-    UploadDynamic(m_gpu->Device(), cmd, m_lineBuffer, m_lineTransfer, m_lineCapacity, lines.depthTested.data(), lines.depthTested.size(),
-                  lines.overlay.data(), lines.overlay.size());
+    // 버퍼 배치: [보통 깊이][보통 위][굵은 깊이][굵은 위] (정점 수는 m_line*/m_thick* Count)
+    m_lineDepthCount = static_cast<uint32_t>(lines.depthTested.size());
+    m_lineOverlayCount = static_cast<uint32_t>(lines.overlay.size());
+    m_thickDepthCount = m_thickOverlayCount = 0;
+    if (lines.thickDepth.empty() && lines.thickOverlay.empty()) {
+        if (!UploadDynamic(m_gpu->Device(), cmd, m_lineBuffer, m_lineTransfer, m_lineCapacity, lines.depthTested.data(), lines.depthTested.size(),
+                           lines.overlay.data(), lines.overlay.size()))
+            m_lineDepthCount = m_lineOverlayCount = 0;
+        return;
+    }
+    std::vector<LineVertex>& thin = m_lineScratch;
+    std::vector<LineVertex>& thick = m_thickScratch;
+    thin.clear();
+    thick.clear();
+    thin.insert(thin.end(), lines.depthTested.begin(), lines.depthTested.end());
+    if (m_thickLinePipeline && m_overlayThickPipeline) {
+        thin.insert(thin.end(), lines.overlay.begin(), lines.overlay.end());
+        ExpandThickLines(lines.thickDepth, viewProj, static_cast<float>(width), static_cast<float>(height), thick);
+        m_thickDepthCount = static_cast<uint32_t>(thick.size());
+        ExpandThickLines(lines.thickOverlay, viewProj, static_cast<float>(width), static_cast<float>(height), thick);
+        m_thickOverlayCount = static_cast<uint32_t>(thick.size()) - m_thickDepthCount;
+    } else { // 굵은 선 파이프라인이 없으면 1px 선으로 대신
+        const auto addThin = [&](const std::vector<ThickLine>& v) {
+            for (const ThickLine& l : v) {
+                thin.push_back({ l.a.x, l.a.y, l.a.z, l.c.r, l.c.g, l.c.b, l.c.a });
+                thin.push_back({ l.b.x, l.b.y, l.b.z, l.c.r, l.c.g, l.c.b, l.c.a });
+            }
+        };
+        addThin(lines.thickDepth);
+        m_lineDepthCount = static_cast<uint32_t>(thin.size());
+        thin.insert(thin.end(), lines.overlay.begin(), lines.overlay.end());
+        addThin(lines.thickOverlay);
+        m_lineOverlayCount = static_cast<uint32_t>(thin.size()) - m_lineDepthCount;
+    }
+    if (!UploadDynamic(m_gpu->Device(), cmd, m_lineBuffer, m_lineTransfer, m_lineCapacity, thin.data(), thin.size(), thick.data(), thick.size()))
+        m_lineDepthCount = m_lineOverlayCount = m_thickDepthCount = m_thickOverlayCount = 0;
 }
 
 void SceneRenderer::BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera)
@@ -708,7 +751,8 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     const WorldSettings& ws = world.settings;
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
 
-    if (options.lines) UploadLines(cmd, *options.lines);
+    m_lineDepthCount = m_lineOverlayCount = m_thickDepthCount = m_thickOverlayCount = 0;
+    if (options.lines) UploadLines(cmd, *options.lines, camera.ViewProjMatrix(aspect), width, height);
     BuildAndUploadParticles(cmd, world, camera);
     BuildAndUploadSprites(cmd, world, camera);
 
@@ -1343,14 +1387,29 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             SDL_BindGPUGraphicsPipeline(pass, m_linePipeline);
             SDL_DrawGPUPrimitives(pass, m_gridVertexCount, 1, 0, 0);
         }
-        const uint32_t nDepth = options.lines ? static_cast<uint32_t>(options.lines->depthTested.size()) : 0;
-        const uint32_t nOver = options.lines ? static_cast<uint32_t>(options.lines->overlay.size()) : 0;
-        if ((nDepth || nOver) && m_lineBuffer) {
+        // 그리는 순서: 보통 깊이 → 굵은 깊이 → 굵은 위 → 보통 위 (선택 외곽선 같은 보통 '위' 선이 항상 맨 마지막)
+        const uint32_t nDepth = m_lineDepthCount, nOver = m_lineOverlayCount;
+        if ((nDepth || nOver || m_thickDepthCount || m_thickOverlayCount) && m_lineBuffer) {
             SDL_GPUBufferBinding vb{ m_lineBuffer, 0 };
             SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
             if (nDepth) {
                 SDL_BindGPUGraphicsPipeline(pass, m_linePipeline);
                 SDL_DrawGPUPrimitives(pass, nDepth, 1, 0, 0);
+            }
+            if (m_thickDepthCount || m_thickOverlayCount) {
+                const Mat4 identity = Mat4::Identity(); // 이미 NDC 로 펼친 정점
+                SDL_PushGPUVertexUniformData(cmd, 0, identity.m, sizeof(identity.m));
+                const uint32_t first = nDepth + nOver;
+                if (m_thickDepthCount) {
+                    SDL_BindGPUGraphicsPipeline(pass, m_thickLinePipeline);
+                    SDL_DrawGPUPrimitives(pass, m_thickDepthCount, 1, first, 0);
+                }
+                if (m_thickOverlayCount) {
+                    SDL_BindGPUGraphicsPipeline(pass, m_overlayThickPipeline);
+                    SDL_DrawGPUPrimitives(pass, m_thickOverlayCount, 1, first + m_thickDepthCount, 0);
+                }
+                m_stats.drawCalls += (m_thickDepthCount ? 1u : 0u) + (m_thickOverlayCount ? 1u : 0u);
+                SDL_PushGPUVertexUniformData(cmd, 0, viewProj.m, sizeof(viewProj.m)); // 뒤 그리기용으로 되돌린다
             }
             if (nOver) {
                 SDL_BindGPUGraphicsPipeline(pass, m_overlayLinePipeline);

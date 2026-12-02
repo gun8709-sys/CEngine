@@ -293,6 +293,10 @@ void InstallCommands()
         else g_ctx->LaunchExternal(m == "pip" ? PlayMode::Pip : m == "tray" ? PlayMode::Tray : PlayMode::Standalone);
         out.Print("플레이 시작 (%s)", m.empty() ? PlayModeName(g_ctx->play.mode) : m.c_str());
     });
+    Register("view.2d", "[on:bool]", "에디터 뷰포트 2D 보기 켜기/끄기 (생략 = 전환)", [](const Args& a, Output& out) {
+        g_ctx->view2D = a.Has("on") ? a.Bool("on") : !g_ctx->view2D;
+        out.Print("2D 보기 %s", g_ctx->view2D ? "켬" : "끔");
+    });
     Register("stop", "", "플레이 정지 (PIE·외부 실행 모두)", [](const Args&, Output& out) {
         g_ctx->StopAll();
         out.Print("정지");
@@ -333,8 +337,13 @@ void InstallCommands()
         });
         out.Print("%d개", n);
     });
-    Register("obj.select", "<name:object>", "오브젝트 선택", [](const Args& a, Output& out) {
+    Register("obj.select", "<name:object>", "오브젝트 선택 (none = 선택 해제)", [](const Args& a, Output& out) {
         GameObject* o = FindObj(a.Str("name"));
+        if (!o && a.Str("name") == "none") { // 이름이 none 인 오브젝트가 없을 때만 선택 해제
+            g_ctx->Select(nullptr);
+            out.Print("선택 해제");
+            return;
+        }
         if (!o) {
             out.Error("오브젝트가 없습니다: %s", a.Str("name").c_str());
             return;

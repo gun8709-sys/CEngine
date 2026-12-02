@@ -106,9 +106,13 @@ void BoxCollider::WorldAabb(Vec3& mn, Vec3& mx) const
 
 void BoxCollider::DrawGizmos(DebugLines& lines, bool selected) const
 {
-    if (!selected) return;
+    // 선택하면 진하게·맨 위. 선택 안 됐으면: 메시 없는 충돌체(보이지 않는 벽·영역)는 항상, 메시에 붙은 것은 엔진 설정을 켰을 때만
+    if (!selected && !lines.showMeshColliders) {
+        if (const auto* mr = Owner()->GetComponent<MeshRenderer>(); mr && mr->enabled) return;
+    }
     const Vec3 h = size * 0.5f;
-    lines.Box(Owner()->WorldMatrix(), center - h, center + h, { 0.45f, 1.0f, 0.45f, 1.0f });
+    const Color col = selected ? Color{ 0.45f, 1.0f, 0.45f, 1.0f } : Color{ 0.2f, 0.62f, 0.32f, 1.0f };
+    lines.Box(Owner()->WorldMatrix(), center - h, center + h, col, selected, lines.collisionWidth);
 }
 
 // ─── DirectionalLight ───────────────────────────────────────────────────────
@@ -298,12 +302,12 @@ void FirstPersonController::DrawGizmos(DebugLines& lines, bool selected) const
     const Vec3 p = Owner()->WorldPosition();
     const Color c = selected ? Color{ 0.4f, 1.0f, 0.5f, 1 } : Color{ 0.3f, 0.7f, 0.4f, 1 };
     const Vec3 u{ radius, 0, 0 }, v{ 0, 0, radius };
-    lines.Circle(p, u, v, c, 20);
-    lines.Circle(p + Vec3{ 0, height, 0 }, u, v, c, 20);
+    lines.Circle(p, u, v, c, 20, false, lines.collisionWidth);
+    lines.Circle(p + Vec3{ 0, height, 0 }, u, v, c, 20, false, lines.collisionWidth);
     for (int i = 0; i < 4; ++i) {
         const float a = i * kPi * 0.5f;
         const Vec3 o = u * std::cos(a) + v * std::sin(a);
-        lines.Line(p + o, p + o + Vec3{ 0, height, 0 }, c);
+        lines.CollisionLine(p + o, p + o + Vec3{ 0, height, 0 }, c);
     }
     // 정면 방향
     const Vec3 f = Normalize(-Owner()->WorldMatrix().GetAxis(2));

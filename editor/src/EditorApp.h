@@ -66,6 +66,8 @@ private:
     void BuildEditorLines();
     void UpdateTitle();
     void DrawProjectSettings();
+    void DrawEngineSettings();
+    void SaveEngineSettingsIfDirty();
     void DrawProjectMenu();                 // 파일 메뉴의 프로젝트 항목 (열기·솔루션·C++ 컴포넌트)
     void DrawNewCppComponent();
     void RememberRect(const char* name); // 직전 ImGui 항목 위치를 MCP editor_ui_rect 용으로 기록
@@ -89,6 +91,8 @@ private:
     SDL_GPUTexture*      m_editorCapture = nullptr; // 에디터 창 녹화 중 ImGui 를 여기에 그린 뒤 스왑체인으로 복사
     uint32_t             m_editorCaptureW = 0, m_editorCaptureH = 0;
     bool                 m_showProjectSettings = false;
+    bool                 m_showEngineSettings = false;
+    bool                 m_engineSettingsDirty = false;
     bool                 m_showPackageWindow = false;
     bool                 m_showNewCpp = false;
     std::string          m_newCppName = "MyComponent";

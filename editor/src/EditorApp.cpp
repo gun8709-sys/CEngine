@@ -6,6 +6,7 @@
 #include "EditorLog.h"
 #include "EditorStyle.h"
 #include "ProjectTools.h"
+#include "EngineSettings.h"
 #include "ce/Asset.h"
 #include "ce/Project.h"
 #include "ce/Steam.h"
@@ -96,6 +97,7 @@ bool EditorApp::Init(int argc, char** argv)
     }
     RegisterEngineTypes();
     Project::Initialize();                     // <프로젝트>.ceproject
+    EngineSettings::Get().Load();              // 엔진(에디터) 설정 — 사용자 폴더
     HotReload::Initialize();                  // C++ 프로젝트: 모듈 DLL 로드 (시작 씬보다 먼저 — 프로젝트 컴포넌트 타입 등록)
     AssetManager::Initialize(Project::ContentDir()); // content/ 애셋 목록 (GUID)
     // Steam: App ID 가 있으면 에디터에서도 연결 (PIE 에서 업적 시험)
@@ -382,6 +384,7 @@ void EditorApp::DrawMainMenu()
         if (ImGui::MenuItem("다른 이름으로 저장...", "Ctrl+Shift+S", false, !pie)) Save(true);
         ImGui::Separator();
         if (ImGui::MenuItem("프로젝트 설정...")) m_showProjectSettings = true;
+        if (ImGui::MenuItem("엔진 설정...")) m_showEngineSettings = true;
         DrawProjectMenu();
         if (ImGui::BeginMenu("다른 엔진에서 가져오기")) {
             if (ImGui::MenuItem("Unity 프로젝트...")) OpenPortWindow(0);
@@ -640,18 +643,32 @@ void EditorApp::FocusSelected()
 }
 
 // UE "show collision" 대응: PIE 게임 카메라 화면에도 2D 충돌체 외곽을 그린다 (시연·디버그)
-CE_CONSOLE_VAR(bool, g_showCollision, "show.collision", false, "PIE 게임 화면에 2D 충돌체 외곽선 표시");
+CE_CONSOLE_VAR(bool, g_showCollision, "show.collision", false, "PIE 게임 화면에 충돌체(2D·3D) 외곽선 표시");
 
 void EditorApp::BuildEditorLines()
 {
     m_lines.Clear();
-    if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) { // 게임 화면에는 에디터 보조선 없음 (show.collision 이면 2D 충돌체만)
+    m_lines.collisionWidth = EngineSettings::Get().collisionLineWidth;
+    m_lines.showMeshColliders = EngineSettings::Get().showMeshColliders;
+    if (m_ctx.IsPlayingInEditor() && m_frame.usingGameCamera) { // 게임 화면에는 에디터 보조선 없음 (show.collision 이면 충돌체만)
         if (g_showCollision) {
+            m_lines.showMeshColliders = true; // 충돌 보기는 모든 충돌체
             const uint64_t sel = m_ctx.SelectedId();
+            const Vec3 camPos = m_frame.camera.Position();
             m_ctx.ActiveWorld().ForEach([&](GameObject& o) {
                 if (!o.active) return false;
-                for (const auto& c : o.Components())
-                    if (c->enabled && c->IsA<Collider2D>()) c->DrawGizmos(m_lines, o.Id() == sel);
+                for (const auto& c : o.Components()) {
+                    if (!c->enabled || !c->IsCollisionGizmo()) continue;
+                    // 1인칭: 카메라가 들어 있는 자기 캡슐은 화면을 가로질러 가리므로 뺀다
+                    if (const auto* fpc = dynamic_cast<const FirstPersonController*>(c.get())) {
+                        const Vec3 p = o.WorldPosition();
+                        const float dx = camPos.x - p.x, dz = camPos.z - p.z;
+                        if (dx * dx + dz * dz <= (fpc->radius + 0.1f) * (fpc->radius + 0.1f) && camPos.y >= p.y - 0.1f &&
+                            camPos.y <= p.y + fpc->height + 0.1f)
+                            continue;
+                    }
+                    c->DrawGizmos(m_lines, o.Id() == sel);
+                }
                 return true;
             });
         }
@@ -674,10 +691,10 @@ void EditorApp::BuildEditorLines()
         const Color orange{ 1.0f, 0.6f, 0.1f, 1.0f };
         Vec3 mn, mx;
         if (DrawableLocalBounds(*sel, mn, mx)) {
-            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true);
+            m_lines.Box(sel->WorldMatrix(), mn, mx, orange, true, 2.0f); // 2px: 같은 자리 굵은 충돌선 위에서도 주황 심이 보이게 (굵은 위 선 중 마지막)
         } else {
             const Vec3 p = sel->WorldPosition();
-            m_lines.Box(Mat4::Identity(), p - Vec3{ 0.2f, 0.2f, 0.2f }, p + Vec3{ 0.2f, 0.2f, 0.2f }, orange, true);
+            m_lines.Box(Mat4::Identity(), p - Vec3{ 0.2f, 0.2f, 0.2f }, p + Vec3{ 0.2f, 0.2f, 0.2f }, orange, true, 2.0f);
         }
         // 자식들은 옅게
         const Color childCol{ 1.0f, 0.6f, 0.1f, 0.35f };
@@ -797,6 +814,7 @@ SDL_AppResult EditorApp::Tick()
     DrawEnsembleEditor(&m_ctx.showEnsembleEditor, m_ctx);
     DrawControlsHelp();
     DrawProjectSettings();
+    DrawEngineSettings();
     DrawNewCppComponent();
     DrawPackageWindow();
     DrawUnsavedChangesModal();
@@ -970,6 +988,7 @@ void EditorApp::UpdateRecording()
 
 void EditorApp::Shutdown()
 {
+    SaveEngineSettingsIfDirty();
     HotReload::Shutdown();
     m_hotkeys.Stop();
     m_recorder.Stop();
@@ -1101,6 +1120,31 @@ bool EditorApp::CaptureEditorWindow(const std::string& pngPath)
 #include "ce/Project.h"
 
 namespace ce::editor {
+
+void EditorApp::SaveEngineSettingsIfDirty()
+{
+    if (!m_engineSettingsDirty) return;
+    m_engineSettingsDirty = false;
+    if (!EngineSettings::Get().Save()) CE_LOGW(Editor, "엔진 설정 저장 실패: %s", EngineSettings::Path().c_str());
+}
+
+void EditorApp::DrawEngineSettings()
+{
+    // 끌기가 끝났거나 창을 닫았으면 한 번 저장 (끌기 중 매 프레임 쓰지 않게)
+    if (m_engineSettingsDirty && (!m_showEngineSettings || !ImGui::IsAnyItemActive())) SaveEngineSettingsIfDirty();
+    if (!m_showEngineSettings) return;
+    ImGui::SetNextWindowSize(ImVec2(460, 220), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("엔진 설정", &m_showEngineSettings)) {
+        EngineSettings& es = EngineSettings::Get();
+        ImGui::TextDisabled("%s", EngineSettings::Path().c_str());
+        ImGui::TextDisabled("이 PC 의 모든 프로젝트에 적용 (바꾸면 바로 저장)");
+        if (DrawReflectedProperties(m_ctx, es, true)) {
+            es.Sanitize();
+            m_engineSettingsDirty = true;
+        }
+    }
+    ImGui::End();
+}
 
 void EditorApp::DrawProjectSettings()
 {

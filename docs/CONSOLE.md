@@ -67,12 +67,14 @@ CE_CONSOLE_VAR(float, g_enemySpeed, "enemy.speed", 1.0f, "적 이동 속도 배�
 | `gc.collect [full]` · `gc.stats` · `gc.config [interval] [budget]` | GC |
 | `play [pie\|standalone\|pip\|tray]` · `stop` · `pause [bool]` · `step` | 플레이 |
 | `scene.open <씬>` · `scene.save` · `scene.new` | 씬 (`scene.open` 후보 = Content/ 의 .scene) |
-| `obj.list [filter]` · `obj.select` · `obj.focus` · `obj.get` · `obj.delete` | 오브젝트 |
+| `obj.list [filter]` · `obj.select <obj\|none>` · `obj.focus` · `obj.get` · `obj.delete` | 오브젝트 |
 | `obj.spawn <kind> [name]` · `obj.set <obj> <name\|active\|position\|rotation\|scale> <값>` | 생성·트랜스폼 (`position 1 2 3`) |
 | `comp.add <obj> <type>` · `comp.remove <obj> <comp>` · `comp.set <obj> <comp> <prop> <값>` | 컴포넌트 (속성 후보에 현재 값) |
 | `types [filter]` | 컴포넌트 추가 메뉴의 타입 |
 | `collider2d.fit <obj> [tolerance] [maxPoints]` · `collider2d.set <obj> <점...>` · `collider2d.info <obj>` | 2D 다각형 충돌체: 스프라이트 외곽에 맞추기 · 점 바꾸기(플레이 중이면 모양 즉시 재생성) · 상태. 모두 실행 취소 가능 |
-| `show.collision [bool]` | PIE 게임 화면에도 2D 충돌체 외곽선 표시 (UE `show collision` 대응) |
+| `show.collision [bool]` | PIE 게임 화면에도 충돌체(2D·3D, 메시 충돌체 포함) 외곽선 표시 (UE `show collision` 대응). 1인칭 카메라가 든 자기 캡슐은 뺀다 |
+| `settings.collisionWidth [px]` | 충돌체 선 굵기(1~16 화면 픽셀) 보기·바꾸기. 엔진 설정(파일 > 엔진 설정...)에 저장. 뷰포트에서 선을 클릭하면 그 오브젝트를 고른다 |
+| `view.2d [bool]` | 에디터 뷰포트 2D 보기 켜기/끄기 (생략 = 전환) |
 | `model.bonescale <obj> <뼈\|clear> [x] [y] [z]` | 개발 도구: 뼈에 축별 크기를 곱한다 (저장·실행 취소 없음, 자식도 따라감, 메시를 바꾸면 해제). 비균등 스케일 스키닝 법선 확인용 — 컬링 경계·뼈 보조선은 반영 안 함 |
 | `undo` · `redo` | 실행 취소 |
 | `hotreload` · `livecoding <bool>` | C++ 모듈 핫 리로드 |

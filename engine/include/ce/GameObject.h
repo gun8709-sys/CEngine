@@ -75,6 +75,8 @@ public:
 
     // 에디터 뷰포트에 보조선 그리기 (Unity OnDrawGizmos 대응). selected = 소유 오브젝트가 선택됨
     virtual void DrawGizmos(DebugLines& /*lines*/, bool /*selected*/) const {}
+    // DrawGizmos 가 충돌 모양을 그리는 컴포넌트 (show.collision 표시·선 클릭 선택 대상)
+    virtual bool IsCollisionGizmo() const { return false; }
 
     // 화면에 그려지는 로컬 공간 경계 상자 (에디터 선택·초점용). 그릴 것이 없으면 false
     virtual bool GetLocalBounds(Vec3& /*mn*/, Vec3& /*mx*/) const { return false; }
