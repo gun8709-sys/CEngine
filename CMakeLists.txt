@@ -102,6 +102,46 @@ if(NOT stb_POPULATED)
     FetchContent_Populate(stb)
 endif()
 
+
+# --- Monocypher (콘텐츠 묶음 파일 암호화·서명: XChaCha20-Poly1305, BLAKE2b, Ed25519. CC0-1.0 또는 BSD-2-Clause 중 BSD-2 로 사용) ---
+# 4.0.3 이후 master 고정: 상수 시간 비교 타이밍 누수 수정(55158d3) 포함. 감사(Cure53, 2020)는 3.1.1 기준이라
+# 엔진 쪽에서 RFC 시험 벡터 자가 진단(ce::pak::SelfTest)을 패키징·게임 시작 때 돌린다 (docs/PACKAGE_PROTECTION.md)
+FetchContent_Declare(monocypher
+    GIT_REPOSITORY https://github.com/LoupVaillant/Monocypher.git
+    GIT_TAG        cb85237e5c149221c2c527ac22d4b6ca523b80d6 # 2026-11-29 master
+    GIT_SHALLOW    FALSE)
+FetchContent_GetProperties(monocypher)
+if(NOT monocypher_POPULATED)
+    FetchContent_Populate(monocypher)
+endif()
+add_library(monocypher STATIC
+    ${monocypher_SOURCE_DIR}/src/monocypher.c
+    ${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c)
+target_include_directories(monocypher PUBLIC ${monocypher_SOURCE_DIR}/src ${monocypher_SOURCE_DIR}/src/optional)
+set_target_properties(monocypher PROPERTIES FOLDER ThirdParty)
+if(MSVC)
+    target_compile_options(monocypher PRIVATE /utf-8)
+endif()
+
+# --- zstd (콘텐츠 묶음 파일 압축. BSD-3-Clause 또는 GPLv2 중 BSD-3 로 사용) ---
+FetchContent_Declare(zstd
+    GIT_REPOSITORY https://github.com/facebook/zstd.git
+    GIT_TAG        v1.5.7
+    GIT_SHALLOW    TRUE)
+FetchContent_GetProperties(zstd)
+if(NOT zstd_POPULATED)
+    FetchContent_Populate(zstd)
+endif()
+file(GLOB CE_ZSTD_SOURCES
+    ${zstd_SOURCE_DIR}/lib/common/*.c
+    ${zstd_SOURCE_DIR}/lib/compress/*.c
+    ${zstd_SOURCE_DIR}/lib/decompress/*.c)
+add_library(ce_zstd STATIC ${CE_ZSTD_SOURCES})
+target_include_directories(ce_zstd PUBLIC ${zstd_SOURCE_DIR}/lib)
+# 어셈블리 파일(huf_decompress_amd64.S)은 MSVC 가 못 쓰므로 C 경로만. 멀티스레드 압축 불필요
+target_compile_definitions(ce_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_MULTITHREAD=0)
+set_target_properties(ce_zstd PROPERTIES FOLDER ThirdParty)
+
 # --- Dear ImGui (docking 브랜치, 에디터 UI) ---
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git

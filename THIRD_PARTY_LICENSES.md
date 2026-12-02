@@ -17,6 +17,8 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | stb_truetype | 6b5799b (2026) | 글꼴 래스터화 (TTF·OTF) — 게임 UI 글자 | MIT 또는 Public Domain (선택) | 정적 (헤더) |
 | Noto Sans KR (글꼴) | Noto CJK 2.004 | UI 기본 글꼴 `resources/fonts/NotoSansKR-Regular.otf` | SIL Open Font License 1.1 (상업 사용·번들 가능, 글꼴 단독 판매 금지) — `resources/fonts/OFL-NotoSansKR.txt` | 게임에 포함 |
 | DirectXShaderCompiler (dxc) | tools/dxc | 빌드 시 HLSL → DXIL/SPIR-V | LLVM Release License (NCSA) + MIT, dxil.dll 은 MS 재배포 허용 | 빌드 도구 (게임에 미포함) |
+| Monocypher | cb85237 (2026-11-29 master, 4.0.3 + 상수 시간 비교 수정) | 콘텐츠 묶음 파일 암호화·서명 (XChaCha20-Poly1305, BLAKE2b, Ed25519) | CC0-1.0 또는 BSD-2-Clause (선택, BSD-2 로 사용) — Copyright (c) 2017-2023 Loup Vaillant, Michael Savage, Fabio Scotoni | 정적 링크 |
+| zstd | 1.5.7 | 콘텐츠 묶음 파일 압축 | BSD-3-Clause 또는 GPLv2 (선택, BSD-3 로 사용) — Copyright (c) Meta Platforms, Inc. and affiliates | 정적 링크 |
 
 새 의존성을 추가할 때는 이 표에 먼저 기록한다.
 
@@ -24,3 +26,75 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | 라이브러리 | 용도 | 라이선스 | 비고 |
 |---|---|---|---|
 | OGG 디코더 (stb_vorbis 등) | 압축 사운드 | Public Domain / MIT | 현재는 WAV 만 (SDL3 내장) |
+
+## 라이선스 원문 (바이너리 배포 시 고지 의무가 있는 것)
+
+### Monocypher (BSD-2-Clause 로 사용)
+
+```
+Copyright (c) 2017-2023, Loup Vaillant
+Copyright (c) 2017-2019, Michael Savage
+Copyright (c) 2017-2023, Fabio Scotoni
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+```
+
+### zstd (BSD-3-Clause 로 사용)
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

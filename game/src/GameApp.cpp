@@ -1,5 +1,6 @@
 #include "GameApp.h"
 #include "ce/Asset.h"
+#include "ce/Pak.h"
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
 #include "ce/GC.h"
@@ -22,9 +23,14 @@ void LoadSceneFromArgs(World& world, int argc, char** argv, void (*fallback)(Wor
     std::string path;
     for (int i = 1; i + 1 < argc; ++i)
         if (SDL_strcmp(argv[i], "--scene") == 0) path = argv[i + 1];
+    // 묶음 파일을 쓰는 패키지에서는 묶음 파일 안 씬만 (외부 씬 파일로 서명 검사를 우회하지 않게)
+    if (!path.empty() && Vfs::IsMounted() && !Vfs::IsProtectedPath(path)) {
+        CE_LOGW(Game, "--scene 무시: 묶음 파일 밖 경로 %s", path.c_str());
+        path.clear();
+    }
     if (path.empty()) {
         const std::string def = Project::StartScenePath(); // 패키지: game.json 의 시작 씬
-        if (SDL_GetPathInfo(def.c_str(), nullptr)) path = def;
+        if (Vfs::Exists(def) && (!Vfs::IsMounted() || Vfs::IsProtectedPath(def))) path = def; // 묶음 파일 안일 수 있다
     }
     if (!path.empty() && Serialization::LoadWorld(world, path)) return;
     if (!path.empty()) CE_LOGW(Game, "씬을 읽지 못해 기본 씬으로 시작합니다: %s", path.c_str());
@@ -59,6 +65,7 @@ bool GameApp::Init(int argc, char** argv)
         return false;
     }
     RegisterEngineTypes();
+    if (!Vfs::MountPackagedOrReport(Project::ContentDir())) return false; // 콘텐츠 묶음 파일 (docs/PACKAGE_PROTECTION.md)
     AssetManager::Initialize(Project::ContentDir()); // 패키지면 실행 파일 옆 content/
     Audio::Init();
 

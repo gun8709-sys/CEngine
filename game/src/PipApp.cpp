@@ -1,6 +1,7 @@
 #include "PipApp.h"
 #include "GameApp.h" // LoadSceneFromArgs
 #include "ce/Asset.h"
+#include "ce/Pak.h"
 #include "ce/Audio.h"
 #include "ce/DemoScene.h"
 #include "ce/GC.h"
@@ -511,6 +512,7 @@ bool PipApp::Init(int argc, char** argv)
     // --scene 이 있으면 그 씬(에디터에서 PIP 로 플레이), 없으면 회전하는 녹색 큐브 데모
     RegisterEngineTypes();
     Project::Initialize();
+    if (!Vfs::MountPackagedOrReport(Project::ContentDir())) return false; // 콘텐츠 묶음 파일 (docs/PACKAGE_PROTECTION.md)
     AssetManager::Initialize(Project::ContentDir());
     Audio::Init();
     LoadSceneFromArgs(m_world, argc, argv, BuildPipDemoWorld);

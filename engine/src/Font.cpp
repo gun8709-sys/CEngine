@@ -1,5 +1,6 @@
 #include "ce/Font.h"
 #include "ce/Log.h"
+#include "ce/Pak.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -31,14 +32,11 @@ Font::~Font() { delete m_impl; }
 
 bool Font::Load(const std::string& path)
 {
-    size_t size = 0;
-    void* data = SDL_LoadFile(path.c_str(), &size);
-    if (!data) {
+    if (!Vfs::ReadFile(path, m_data)) {
         CE_LOGE(UI, "글꼴 읽기 실패 %s: %s", path.c_str(), SDL_GetError());
+        m_data.clear();
         return false;
     }
-    m_data.assign(static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
-    SDL_free(data);
     const int offset = stbtt_GetFontOffsetForIndex(m_data.data(), 0);
     if (offset < 0 || !stbtt_InitFont(&m_impl->info, m_data.data(), offset)) {
         CE_LOGE(UI, "글꼴 형식 오류: %s", path.c_str());

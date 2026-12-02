@@ -2,6 +2,7 @@
 #include "ce/CrashReporter.h"
 #include "ce/GC.h"
 #include "ce/Log.h"
+#include "ce/Pak.h"
 #include "JsonUtil.h"
 
 #include <SDL3/SDL.h>
@@ -461,10 +462,10 @@ std::string Normalize(std::string p)
 // 파일 → (헤더 JSON, 블롭)
 bool ReadAssetFile(const std::string& path, json& header, std::vector<uint8_t>& blob)
 {
-    size_t size = 0;
-    void* data = SDL_LoadFile(path.c_str(), &size);
-    if (!data) return false;
-    const auto* bytes = static_cast<const uint8_t*>(data);
+    std::vector<uint8_t> file; // 묶음 파일이 올라가 있으면 거기서 (docs/PACKAGE_PROTECTION.md)
+    if (!Vfs::ReadFile(path, file)) return false;
+    const size_t size = file.size();
+    const uint8_t* bytes = file.data();
     bool ok = false;
     if (size >= 12 && std::memcmp(bytes, kMagic, 8) == 0) {
         uint32_t jsonLen = 0;
@@ -479,13 +480,16 @@ bool ReadAssetFile(const std::string& path, json& header, std::vector<uint8_t>& 
         blob.clear();
         ok = !header.is_discarded();
     }
-    SDL_free(data);
     return ok;
 }
 
 // 헤더만 (목록 작성용) — 바이너리 컨테이너는 앞부분만 읽는다
 bool ReadAssetHeader(const std::string& path, json& header)
 {
+    if (Vfs::IsProtectedPath(path)) { // 묶음 파일은 파일 단위로 복호하므로 통째로 읽는다
+        std::vector<uint8_t> blob;
+        return ReadAssetFile(path, header, blob);
+    }
     SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "rb");
     if (!io) return false;
     char magic[8] = {};
@@ -554,6 +558,11 @@ void AssetManager::Initialize(const std::string& contentDir)
     g_contentDir = Normalize(contentDir);
     // 패키지된 게임은 매니페스트로 (모바일 애셋 폴더는 탐색이 안 될 수 있다)
     if (LoadManifest(g_contentDir + "/manifest.json")) return;
+    if (Vfs::IsMounted()) { // 묶음 파일을 쓰는데 매니페스트가 없으면 디스크를 훑지 않는다
+        CE_LOGE(Asset, "묶음 파일에 애셋 매니페스트가 없음 — 애셋 목록 비어 있음");
+        g_entries.clear();
+        return;
+    }
     SDL_CreateDirectory(g_contentDir.c_str());
     Rescan();
 }

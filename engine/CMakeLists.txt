@@ -35,6 +35,7 @@ add_library(ce_engine STATIC
     src/MediaComponents.cpp
     src/Video.cpp
     src/Ensemble.cpp
+    src/Pak.cpp
     src/JsonUtil.h
     include/ce/Log.h
     include/ce/CrashReporter.h
@@ -73,9 +74,10 @@ add_library(ce_engine STATIC
     include/ce/Effects.h
     include/ce/MediaComponents.h
     include/ce/Video.h
-    include/ce/Ensemble.h)
+    include/ce/Ensemble.h
+    include/ce/Pak.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
-target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d)
+target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d monocypher ce_zstd)
 # 엔진 루트 (Steam DLL·패키징 스크립트·라이선스 등 엔진 파일 위치). 콘텐츠는 실행 시 프로젝트(.ceproject)에서 정한다
 target_compile_definitions(ce_engine PUBLIC CE_ENGINE_DIR="${CE_ENGINE_DIR}")
 if(MSVC)

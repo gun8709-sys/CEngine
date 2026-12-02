@@ -3,12 +3,15 @@
 #include "ce/Log.h"
 #include "ce/Project.h"
 #include "ce/Video.h"
+#include "PakWriter.h"
 #include "ProjectTools.h"
 
 #include <SDL3/SDL.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -347,6 +350,17 @@ bool Packager::Start(const std::string& platform, PackageLevel level)
     m_steamDllDir = Project::SteamDllDir();
     m_gameJson = SavedDir() + "package_game.json";
     m_manifestTemp = SavedDir() + "package_manifest.json";
+    // 콘텐츠 보호 (docs/PACKAGE_PROTECTION.md): Shipping 은 항상(끔이어도 IndexOnly), Development 는 선택, Debug 는 끔
+    {
+        const int setting = std::clamp(ps.contentProtection, 0, 2);
+        int p = 0;
+        if (level == PackageLevel::Shipping) p = std::max(setting, 1);
+        else if (level == PackageLevel::Development && ps.protectDevelopment) p = setting;
+        m_protection = static_cast<ContentProtection>(p);
+    }
+    m_keyFile = PakKeyFile(SavedDir() + "Keys/ContentKeys.json");
+    if (platform != "windows" && m_protection != ContentProtection::Off)
+        CE_LOGW(Package, "콘텐츠 보호(묶음 파일)는 아직 Windows 패키지만 지원합니다 — %s 패키지는 원본 content 로 나갑니다", platform.c_str());
     // 폴더를 먼저 만든다 (WriteFileAtomic 은 폴더를 만들지 않아 첫 패키징에 game.json 이 빠졌다)
     SDL_CreateDirectory(SavedDir().c_str());
     AssetManager::Rescan();
@@ -393,6 +407,64 @@ void Packager::RunScript(const std::string& script, const std::vector<std::strin
     SetStatus(ok ? "완료" : "실패 (Output Log 참고, 코드 " + std::to_string(code) + ")", 1.0f);
     m_succeeded = ok;
     m_running = false;
+}
+
+// content/·shaders/·fonts/·game.json → content.cepak (+ 실행 시와 같은 경로로 전체 검증) → 실행 파일에 키 주입 → 원본 폴더 삭제.
+// 어느 단계든 실패하면 묶음 파일을 지우고 원본을 남긴다 (패키징은 실패로 보고). note 에 결과 또는 실패 이유
+bool Packager::ProtectContent(const std::string& out, std::string& note)
+{
+    const std::string pakFile = out + "/content.cepak";
+    auto fail = [&](const std::string& why) {
+        note = why;
+        SDL_RemovePath(pakFile.c_str());
+        return false;
+    };
+    std::string why;
+    if (!pak::SelfTest(&why)) return fail("암호 자가 진단 실패: " + why); // 감사받지 않은 라이브러리 버전 대비: RFC 시험 벡터
+    const std::string exe = out + "/" + m_gameName + ".exe";
+    if (CountPakMarkers(exe) != 1) return fail("게임 실행 파일의 키 자리 표식이 1곳이 아님 (빌드 최적화가 표식을 바꿨을 수 있음)");
+    PakKeys keys;
+    bool created = false;
+    if (!LoadOrCreatePakKeys(m_keyFile, keys, created, why)) return fail(why);
+    if (created)
+        CE_LOGW(Package, "새 콘텐츠 키를 만들었습니다: %s — 따로 백업하고 저장소·패키지에 넣지 마세요. 팀·CI 는 CE_PAK_KEY_FILE 로 같은 키를 쓰세요",
+                m_keyFile.c_str());
+    const std::vector<PakSource> sources = { { "content", out + "/content" }, { "shaders", out + "/shaders" }, { "fonts", out + "/fonts" },
+                                             { "game.json", out + "/game.json" } };
+    PakStats st;
+    if (!WritePak(sources, pakFile, m_protection, keys, m_level == PackageLevel::Shipping ? 12 : 3, st, why)) return fail(why);
+    // 실행 시와 같은 경로로 전부 다시 읽어 검증 (서명·짝 확인·복호·압축 풀기·해시) + 매니페스트의 모든 애셋을 경로로 찾을 수 있는지
+    const auto t0 = SDL_GetTicksNS();
+    {
+        pak::RuntimeKeys rk;
+        std::memcpy(rk.master, keys.master, 32);
+        std::memcpy(rk.signPublic, keys.signPublic, 32);
+        std::memcpy(rk.packId, st.packId, 32);
+        rk.checkPackId = true;
+        PakReader reader;
+        if (!reader.Open(pakFile, rk, why)) return fail("만든 묶음 파일 검증 실패: " + why);
+        std::vector<uint8_t> buf;
+        for (const PakReader::Entry& e : reader.Entries())
+            if (!reader.Read(e.path, buf, &why)) return fail("만든 묶음 파일 검증 실패 (" + e.path + "): " + why);
+        if (!reader.Read("content/manifest.json", buf, &why)) return fail("묶음 파일에 매니페스트가 없음");
+        const nlohmann::json man = nlohmann::json::parse(buf.begin(), buf.end(), nullptr, false);
+        if (man.is_object() && man.contains("assets") && man["assets"].is_array())
+            for (const auto& a : man["assets"])
+                if (a.is_object() && a.contains("path") && a["path"].is_string() && !reader.Find("content/" + a["path"].get<std::string>()))
+                    return fail("매니페스트의 애셋이 묶음 파일에 없음: " + a["path"].get<std::string>());
+    }
+    const double verifySec = static_cast<double>(SDL_GetTicksNS() - t0) / 1e9;
+    if (!InjectPakKeys(exe, keys, st.packId, why)) return fail(why);
+    RemoveTree(out + "/content");
+    RemoveTree(out + "/shaders");
+    RemoveTree(out + "/fonts");
+    const double mb = static_cast<double>(st.rawBytes) / (1024.0 * 1024.0);
+    char buf2[256];
+    SDL_snprintf(buf2, sizeof(buf2), "%s: 파일 %d개, %.1fMB → %.1fMB, 묶기 %.2f초, 검증 %.2f초 (%.0f MB/s)", ContentProtectionName(m_protection), st.files, mb,
+                 static_cast<double>(st.storedBytes) / (1024.0 * 1024.0), st.seconds, verifySec, verifySec > 0 ? mb / verifySec : 0.0);
+    note = buf2;
+    CE_LOGI(Package, "콘텐츠 보호 %s", note.c_str());
+    return true;
 }
 
 void Packager::RunWindows()
@@ -463,7 +535,21 @@ void Packager::RunWindows()
         m_running = false;
         return;
     }
-    SDL_CopyFile((engine + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str());
+    if (!SDL_CopyFile((engine + "/THIRD_PARTY_LICENSES.md").c_str(), (out + "/THIRD_PARTY_LICENSES.md").c_str())) {
+        SetStatus("라이선스 고지(THIRD_PARTY_LICENSES.md) 복사 실패 — BSD 고지 의무 때문에 패키징을 멈춥니다", 1.0f);
+        m_running = false;
+        return;
+    }
+    // 6) 콘텐츠 보호: content/ → content.cepak, 실행 파일에 키 주입
+    std::string protectNote = "콘텐츠 보호 끔";
+    if (m_protection != ContentProtection::Off) {
+        SetStatus(std::string("콘텐츠 묶기 (") + ContentProtectionName(m_protection) + ")...", 0.85f);
+        if (!ProtectContent(out, protectNote)) {
+            SetStatus("콘텐츠 보호 실패: " + protectNote, 1.0f);
+            m_running = false;
+            return;
+        }
+    }
     // Steam: App ID 가 있으면 steam_api64.dll (+ 테스트용 steam_appid.txt)
     if (m_steamAppId > 0) {
         const std::string dll = m_steamDllDir + "/steam_api64.dll";
@@ -478,7 +564,7 @@ void Packager::RunWindows()
             CE_LOGW(Package, "Steam App ID 는 있지만 %s 가 없습니다 — Steam 없이 패키징 (Steamworks SDK 의 redistributable_bin/win64 에서 복사)", dll.c_str());
         }
     }
-    SetStatus("완료 (" + levelName + (shipping ? ", 출시용" : ", 개발 도구 포함 — 게임 MCP 127.0.0.1:8766") + "): " + out + " (콘텐츠 파일 " + std::to_string(files) + "개)", 1.0f);
+    SetStatus("완료 (" + levelName + (shipping ? ", 출시용" : ", 개발 도구 포함 — 게임 MCP 127.0.0.1:8766") + "): " + out + " (콘텐츠 파일 " + std::to_string(files) + "개, " + protectNote + ")", 1.0f);
     m_succeeded = true;
     m_running = false;
 }

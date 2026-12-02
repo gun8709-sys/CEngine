@@ -24,6 +24,8 @@ add_executable(ce_editor
     src/TextureImporter.cpp
     src/Packager.h
     src/Packager.cpp
+    src/PakWriter.h
+    src/PakWriter.cpp
     src/ContentBrowserPanel.cpp
     src/AssetWidgets.h
     src/AssetWidgets.cpp
@@ -52,7 +54,7 @@ add_executable(ce_editor
     src/ProjectTools.cpp
     src/ProjectBrowser.h
     src/ProjectBrowser.cpp)
-target_link_libraries(ce_editor PRIVATE ce_engine ce_devtools imgui ufbx meshoptimizer nlohmann_json::nlohmann_json)
+target_link_libraries(ce_editor PRIVATE ce_engine ce_devtools imgui ufbx meshoptimizer nlohmann_json::nlohmann_json monocypher ce_zstd bcrypt)
 # MCP 서버가 엔진 내부 리플렉션↔JSON 유틸(engine/src/JsonUtil.h)을 쓴다
 target_include_directories(ce_editor PRIVATE ${CE_ENGINE_DIR}/engine/src ${stb_SOURCE_DIR})
 if(MSVC)

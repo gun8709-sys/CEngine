@@ -3,6 +3,7 @@
 #include "ce/Audio.h"
 #include "ce/Components.h"
 #include "ce/Log.h"
+#include "ce/Pak.h"
 #include "ce/UI.h"
 #include "ce/World.h"
 
@@ -14,6 +15,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <map>
+#include <memory>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -140,6 +143,99 @@ const char* CodecName(const GUID& g)
     return "기타";
 }
 
+// 묶음 파일에서 복호한 동영상 바이트를 복사 없이 읽는 IStream (리더 여러 개가 같은 버퍼를 공유)
+class SharedBytesStream final : public IStream
+{
+public:
+    explicit SharedBytesStream(std::shared_ptr<const std::vector<uint8_t>> b, ULONGLONG pos = 0) : m_bytes(std::move(b)), m_pos(pos) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IStream) || riid == __uuidof(ISequentialStream)) {
+            *ppv = static_cast<IStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_ref; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG r = --m_ref;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const ULONGLONG size = m_bytes->size();
+        const ULONG n = m_pos >= size ? 0 : static_cast<ULONG>(std::min<ULONGLONG>(cb, size - m_pos));
+        if (n) std::memcpy(pv, m_bytes->data() + m_pos, n);
+        m_pos += n;
+        if (pcbRead) *pcbRead = n;
+        return n == cb ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* newPos) override
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        LONGLONG base = 0;
+        if (origin == STREAM_SEEK_CUR) base = static_cast<LONGLONG>(m_pos);
+        else if (origin == STREAM_SEEK_END) base = static_cast<LONGLONG>(m_bytes->size());
+        else if (origin != STREAM_SEEK_SET) return STG_E_INVALIDFUNCTION;
+        const LONGLONG p = base + move.QuadPart;
+        if (p < 0) return STG_E_INVALIDFUNCTION;
+        m_pos = static_cast<ULONGLONG>(p);
+        if (newPos) newPos->QuadPart = m_pos;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* st, DWORD) override
+    {
+        if (!st) return E_POINTER;
+        *st = {};
+        st->type = STGTY_STREAM;
+        st->cbSize.QuadPart = m_bytes->size();
+        st->grfMode = STGM_READ;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream** out) override
+    {
+        if (!out) return E_POINTER;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        *out = new SharedBytesStream(m_bytes, m_pos);
+        return S_OK;
+    }
+
+private:
+    ~SharedBytesStream() = default;
+    std::shared_ptr<const std::vector<uint8_t>> m_bytes;
+    ULONGLONG          m_pos = 0;
+    std::atomic<ULONG> m_ref{ 1 };
+    std::mutex         m_mutex;
+};
+
+// 같은 동영상을 여는 리더들(정보 확인·영상·소리)이 복호한 바이트 하나를 함께 쓴다 (살아 있는 동안만)
+std::shared_ptr<const std::vector<uint8_t>> PackedVideoBytes(const std::string& path)
+{
+    static std::mutex m;
+    static std::map<std::string, std::weak_ptr<const std::vector<uint8_t>>> cache;
+    std::lock_guard<std::mutex> lock(m);
+    if (auto hit = cache[path].lock()) return hit;
+    auto bytes = std::make_shared<std::vector<uint8_t>>();
+    if (!Vfs::ReadFile(path, *bytes)) return nullptr;
+    std::shared_ptr<const std::vector<uint8_t>> shared = std::move(bytes);
+    cache[path] = shared;
+    for (auto it = cache.begin(); it != cache.end();) it = it->second.expired() ? cache.erase(it) : std::next(it);
+    return shared;
+}
+
 // processing: 0 = 없음, 1 = 영상 처리(색 변환·크기 조절)
 HRESULT CreateReader(const std::string& path, ComPtr<IMFSourceReader>& reader)
 {
@@ -148,6 +244,20 @@ HRESULT CreateReader(const std::string& path, ComPtr<IMFSourceReader>& reader)
     if (FAILED(hr)) return hr;
     attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE); // YUV → RGB32/NV12 변환, 크기 조절
     attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    if (Vfs::IsProtectedPath(path)) {
+        // 묶음 파일 안의 동영상: 복호한 바이트를 메모리에서 (디스크에 풀지 않고, 원본 파일로 우회하지 않는다)
+        auto bytes = PackedVideoBytes(path);
+        if (!bytes) return E_FAIL;
+        ComPtr<IStream> mem;
+        mem.Attach(new SharedBytesStream(std::move(bytes)));
+        ComPtr<IMFByteStream> bs;
+        hr = MFCreateMFByteStreamOnStream(mem.Get(), &bs);
+        if (FAILED(hr)) return hr;
+        ComPtr<IMFAttributes> bsAttrs;
+        if (SUCCEEDED(bs.As(&bsAttrs))) // 형식 판별용 원래 이름 (확장자)
+            bsAttrs->SetString(MF_BYTESTREAM_ORIGIN_NAME, W(path.substr(path.find_last_of('/') + 1)).c_str());
+        return MFCreateSourceReaderFromByteStream(bs.Get(), attrs.Get(), &reader);
+    }
     return MFCreateSourceReaderFromURL(W(path).c_str(), attrs.Get(), &reader);
 }
 

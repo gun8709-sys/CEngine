@@ -6,6 +6,7 @@
 #include <thread>
 #include <vector>
 
+#include "ce/Pak.h"
 #include "ce/Project.h"
 
 namespace ce::editor {
@@ -53,6 +54,7 @@ public:
 private:
     void RunWindows();
     int  PackVideos(const std::string& outContent); // 출력 content 의 동영상 애셋을 압축. 처리한 수
+    bool ProtectContent(const std::string& out, std::string& note); // content/ → content.cepak + 키 주입 (docs/PACKAGE_PROTECTION.md)
     void RunScript(const std::string& script, const std::vector<std::string>& args);
     void SetStatus(const std::string& s, float progress);
     bool RunProcess(const std::vector<std::string>& args, int& exitCode);
@@ -66,6 +68,8 @@ private:
     std::string       m_outputDir;
     // 시작 시 메인 스레드에서 확정해 두는 값
     PackageLevel      m_level = PackageLevel::Development;
+    ContentProtection m_protection = ContentProtection::Off;
+    std::string       m_keyFile;
     std::string       m_gameName;
     std::string       m_gameJson;
     std::string       m_manifestTemp;

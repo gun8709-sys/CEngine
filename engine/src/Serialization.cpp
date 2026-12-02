@@ -2,6 +2,7 @@
 #include "ce/CrashReporter.h"
 #include "ce/GameObject.h"
 #include "ce/Log.h"
+#include "ce/Pak.h"
 #include "ce/World.h"
 #include "JsonUtil.h"
 
@@ -236,12 +237,7 @@ bool WriteTextFile(const std::string& path, const std::string& text)
 
 bool ReadTextFile(const std::string& path, std::string& out)
 {
-    size_t size = 0;
-    void* data = SDL_LoadFile(path.c_str(), &size);
-    if (!data) return false;
-    out.assign(static_cast<const char*>(data), size);
-    SDL_free(data);
-    return true;
+    return Vfs::ReadText(path, out); // content 아래는 묶음 파일이 올라가 있으면 거기서
 }
 
 } // namespace ce::detail

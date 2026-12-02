@@ -19,6 +19,7 @@
 <게임 이름>.exe          단계별 빌드 (ce_game, Debug / Release / Shipping 구성)
 shaders/                 DXIL + SPIR-V (+ MSL)
 content/                 애셋·씬 (프로젝트 Content/, Content/source 의 원본 FBX·이미지는 제외) + manifest.json
+                         (콘텐츠 보호를 켜면 content.cepak 하나로 묶인다 — docs/PACKAGE_PROTECTION.md. Shipping 은 항상)
 game.json                프로젝트 설정 (실행 시 패키지 모드 판단)
 THIRD_PARTY_LICENSES.md
 ```

@@ -57,6 +57,11 @@ CE_IMPLEMENT_CLASS(ProjectSettings, "프로젝트 설정")
                       { { 0, "Debug", "디버그 (개발 도구 포함)" }, { 1, "Development", "개발 (개발 도구 포함)" }, { 2, "Shipping", "출시 (개발 도구 제외)" } })
         .Category("패키징")
         .Tooltip("개발 도구 = 게임 내장 MCP 서버(입력 재현·화면 캡처·상태 조회). 최종 출시용은 Shipping");
+    type.EnumProperty(&ProjectSettings::contentProtection, "contentProtection", "콘텐츠 보호",
+                      { { 0, "Off", "끔 (content/ 원본 그대로)" }, { 1, "IndexOnly", "목차 암호화 + 서명 (데이터는 압축만, 빠름)" }, { 2, "Full", "목차 + 데이터 암호화 + 서명" } })
+        .Category("패키징")
+        .Tooltip("content/ 를 content.cepak 하나로 묶는다 (docs/PACKAGE_PROTECTION.md). Shipping 은 끔이어도 IndexOnly 로 적용");
+    type.Property(&ProjectSettings::protectDevelopment, "protectDevelopment", "Development 에도 보호").Category("패키징").Tooltip("Debug 패키지는 항상 보호하지 않는다");
 }
 
 namespace Project {

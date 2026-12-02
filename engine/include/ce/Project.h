@@ -38,6 +38,8 @@ public:
     bool steamAppIdFileInPackage = true; // 패키지에 steam_appid.txt 포함 (Steam 밖에서 실행 테스트용, 출시 전 끄기)
     // 패키징
     PackageLevel packageLevel = PackageLevel::Development; // 메뉴·MCP 에서 고르지 않을 때의 기본 단계
+    int  contentProtection = 2;      // ContentProtection (ce/Pak.h): 0 Off, 1 IndexOnly, 2 Full. Shipping 은 Off 여도 IndexOnly 로 올린다
+    bool protectDevelopment = false; // Development 패키지에도 콘텐츠 보호 적용 (Debug 는 항상 끔)
     // 엔진 (UE EngineAssociation 대응) — 이 프로젝트를 여는 엔진 루트 폴더. 비우면 연 엔진을 그대로 쓴다
     std::string engineAssociation;
 };

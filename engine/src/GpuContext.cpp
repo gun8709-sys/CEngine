@@ -1,6 +1,8 @@
 #include "ce/GpuContext.h"
 #include "ce/Log.h"
+#include "ce/Pak.h"
 #include <cstring>
+#include <vector>
 
 namespace ce {
 
@@ -68,9 +70,11 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
     SDL_snprintf(path, sizeof(path), "%sshaders/%s.%s", SDL_GetBasePath(), desc.name, ext);
 #endif
 
-    size_t size = 0;
-    void* code = SDL_LoadFile(path, &size);
-    if (!code) {
+    std::vector<uint8_t> codeBytes; // 패키지에서는 묶음 파일 안 (docs/PACKAGE_PROTECTION.md)
+    const bool loaded = Vfs::ReadFile(path, codeBytes);
+    const size_t size = codeBytes.size();
+    const void* code = codeBytes.data();
+    if (!loaded) {
         CE_LOGE(Render, "셰이더 파일 읽기 실패 %s: %s", path, SDL_GetError());
         return nullptr;
     }
@@ -87,7 +91,6 @@ SDL_GPUShader* GpuContext::LoadShader(const ShaderDesc& desc) const
     info.num_uniform_buffers = desc.numUniformBuffers;
 
     SDL_GPUShader* shader = SDL_CreateGPUShader(m_device, &info);
-    SDL_free(code);
     if (!shader) CE_LOGE(Render, "SDL_CreateGPUShader 실패 %s: %s", path, SDL_GetError());
     return shader;
 }

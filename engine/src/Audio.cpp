@@ -1,6 +1,7 @@
 #include "ce/Audio.h"
 #include "ce/Asset.h"
 #include "ce/Log.h"
+#include "ce/Pak.h"
 
 #include <SDL3/SDL.h>
 #include <vector>
@@ -40,7 +41,8 @@ bool DecodeSound(SoundAsset& s)
     SDL_AudioSpec spec{};
     Uint8* buf = nullptr;
     Uint32 len = 0;
-    if (!SDL_LoadWAV(file.c_str(), &spec, &buf, &len)) {
+    std::vector<uint8_t> bytes; // 묶음 파일이 올라가 있으면 거기서
+    if (!Vfs::ReadFile(file, bytes) || !SDL_LoadWAV_IO(SDL_IOFromConstMem(bytes.data(), bytes.size()), true, &spec, &buf, &len)) {
         CE_LOGW(Audio, "사운드 디코딩 실패 %s: %s", file.c_str(), SDL_GetError());
         return false;
     }
