@@ -2,6 +2,7 @@
 #include "ce/Asset.h"
 #include "ce/Pak.h"
 #include "ce/Audio.h"
+#include "ce/Console.h"
 #include "ce/DemoScene.h"
 #include "ce/GC.h"
 #include "ce/Project.h"
@@ -197,6 +198,7 @@ void GameApp::UpdateTitle(float dt)
 
 SDL_AppResult GameApp::Tick()
 {
+    Console::LimitFrameRate(m_lastTicks); // t.maxfps
     const Uint64 now = SDL_GetTicksNS();
     const float dt = std::min(static_cast<float>(now - m_lastTicks) * 1e-9f, 0.05f); // 끊김 시 순간이동 방지
     m_lastTicks = now;

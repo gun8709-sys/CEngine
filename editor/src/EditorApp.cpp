@@ -727,6 +727,7 @@ void EditorApp::UpdateTitle()
 SDL_AppResult EditorApp::Tick()
 {
     if (m_quit) return SDL_APP_SUCCESS;
+    Console::LimitFrameRate(m_lastTicks); // t.maxfps
     const Uint64 now = SDL_GetTicksNS();
     const float dt = std::min(static_cast<float>(now - m_lastTicks) * 1e-9f, 0.1f);
     Profiler::BeginFrame();

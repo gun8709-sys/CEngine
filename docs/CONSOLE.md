@@ -77,6 +77,7 @@ CE_CONSOLE_VAR(float, g_enemySpeed, "enemy.speed", 1.0f, "적 이동 속도 배�
 | `settings.collisionWidth [px]` | 충돌체 선 굵기(1~16 화면 픽셀, 100% 배율 기준) 보기·바꾸기. 엔진 설정(파일 > 엔진 설정...)에 저장. 뷰포트에서 선을 클릭하면 그 오브젝트를 고른다 |
 | `view.2d [bool]` | 에디터 뷰포트 2D 보기 켜기/끄기 (생략 = 전환) |
 | `model.bonescale <obj> <뼈\|clear> [x] [y] [z]` | 개발 도구: 뼈에 축별 크기를 곱한다 (저장·실행 취소 없음, 자식도 따라감, 메시를 바꾸면 해제). 비균등 스케일 스키닝 법선 확인용 — 컬링 경계·뼈 보조선은 반영 안 함 |
+| `t.maxfps [fps]` | 프레임률 상한 보기·바꾸기 (0 = 제한 없음, 기본 0). 에디터·게임 메인 루프가 프레임 맨 앞에서 정밀하게 잔다. 프레임률 의존성 시험용 (tools/mcp/test_fps_*.ps1 -Fps) |
 | `undo` · `redo` | 실행 취소 |
 | `hotreload` · `livecoding <bool>` | C++ 모듈 핫 리로드 |
 | `mcp <도구> [JSON]` | **모든 MCP 도구**를 직접 호출. 도구를 고른 뒤 `Tab` 을 누르면 스키마로 만든 JSON 틀이 들어간다 |

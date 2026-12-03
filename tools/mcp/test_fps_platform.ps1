@@ -1,4 +1,4 @@
-param([int]$Port = 8765)
+param([int]$Port = 8765, [int]$Fps = 0) # Fps: 프레임률 상한 (t.maxfps, 0 = 제한 없음). 시험 시작에 걸고 끝에 0 으로 되돌린다
 # FirstPersonController 이동 발판 시험 (에디터 ce_editor 가 켜져 있어야 한다).
 #  1) 수직 발판 위에 서 있기 (발판 먼저/플레이어 먼저 생성 두 순서)
 #  2) 수평 발판 따라 이동 (두 순서)
@@ -8,7 +8,7 @@ param([int]$Port = 8765)
 #  6) 수평으로 움직이는 블록이 서 있는 플레이어를 옆으로 밂 (위로 순간 이동 금지) (두 순서)
 #  7) 천장 블록이 눌러 내림 (벽·바닥과 사이에 끼면 밀지 않음, 위로 순간 이동 금지)
 #  8) 움직이는 블록과 정적 벽 사이에 낌 (벽 속·벽 위로 튀지 않음)
-#  9) 제자리 회전 발판 (플레이어가 끌려가지 않음)
+#  9) 제자리 회전 발판 (플레이어가 발판과 함께 돎)
 # 10) 플레이어가 움직이는 발판의 자식 (이중 이동 없음)
 # 11) 움직이는 발판 가장자리로 걸어 나가면 속도 이어받음
 # 12) 벽에 막히면 이어받은 속도가 끝남
@@ -49,6 +49,18 @@ function Check([bool]$ok, [string]$msg) { if ($ok) { "  통과: $msg" } else { "
 $sw = [Diagnostics.Stopwatch]::StartNew()
 function MM($vals) { @($vals) | Measure-Object -Minimum -Maximum }
 function F([double]$v) { $v.ToString("0.000", [Globalization.CultureInfo]::InvariantCulture) }
+$kDeg = 180.0 / [Math]::PI
+# 각도(도) 열의 누적 변화량 (360 도 경계를 넘어도 이어서 센다)
+function UnwrapTotal($vals) {
+    $v = @($vals); $tot = 0.0
+    for ($i = 1; $i -lt $v.Count; $i++) {
+        $d = [double]$v[$i] - [double]$v[$i - 1]
+        while ($d -gt 180.0) { $d -= 360.0 }
+        while ($d -lt -180.0) { $d += 360.0 }
+        $tot += $d
+    }
+    $tot
+}
 
 function PlayStart {
     $r = M play_start @{ mode = "viewport"; captureMouse = $false }
@@ -95,6 +107,8 @@ function AddBox([string]$name, [double]$x, [double]$y, [double]$z, [double]$sx, 
 }
 function OrderName([bool]$platFirst) { if ($platFirst) { "발판 먼저 생성" } else { "플레이어 먼저 생성" } }
 
+$null = M console_exec @{ command = "t.maxfps $Fps" }
+"프레임률 상한: $(if ($Fps -gt 0) { "$Fps fps" } else { "제한 없음" })"
 try {
     foreach ($platFirst in @($true, $false)) {
         $ord = OrderName $platFirst
@@ -145,8 +159,10 @@ try {
             $sn = Snap @("PlatJ", "Player")
             $y = (P $sn "Player")[1]
             if ($y -gt 1.4 -and -not $off) {
+                if ($air.Count -eq 0) { $airT0 = $sw.ElapsedMilliseconds }
                 $air += $sn
-                if ($air.Count -ge 6) { X "obj.set PlatJ active off"; $off = $true } # 발판을 치워 이어받은 속도만으로 날게 한다 (다시 발판에 내려앉지 않게)
+                # 표본 수만이 아니라 시간도 채운다 (fps 가 높으면 MCP 응답이 빨라 6개가 0.1초 안에 모여 발판이 거의 안 움직인다)
+                if ($air.Count -ge 6 -and ($sw.ElapsedMilliseconds - $airT0) -ge 350) { X "obj.set PlatJ active off"; $off = $true } # 발판을 치워 이어받은 속도만으로 날게 한다 (다시 발판에 내려앉지 않게)
             }
             if ($off -and $y -lt 0.05) { $landed = $sn; break }
         }
@@ -271,7 +287,7 @@ try {
     Check ($maxY -lt 0.02) ("벽 위·블록 위로 순간 이동하지 않음 (최대 |y| {0}m)" -f (F $maxY))
     Check ($maxZ -lt 0.02) ("옆(z)으로 튀지 않음 (최대 |z| {0}m)" -f (F $maxZ))
 
-    "9) 제자리 회전 발판(4x0.5x1, Rotator 0 90 0): 가운데 근처에 선 플레이어가 끌려가지 않음"
+    "9) 제자리 회전 발판(4x0.5x1, Rotator 0 90 0): 중심에서 벗어나 선 플레이어가 발판과 함께 돎 (중심까지 거리 유지, 미끄러져 나가지 않음)"
     NewScene
     AddPlatform "PlatR" 0 1 0 4 1 $null 0
     X "comp.add PlatR Rotator; comp.set PlatR Rotator degreesPerSecond 0 90 0"
@@ -282,10 +298,16 @@ try {
     Check ($s.Count -ge 25) ("샘플 수 충분 ({0}개 >= 25)" -f $s.Count)
     $rot = MM ($s | ForEach-Object { $_.o["PlatR"].rotation[1] })
     Check (($rot.Maximum - $rot.Minimum) -gt 30) ("발판이 실제로 회전함 (회전 y {0} ~ {1})" -f (F $rot.Minimum), (F $rot.Maximum))
-    $drift = (MM ($s | ForEach-Object { [Math]::Max([Math]::Abs((P $_ "Player")[0] - 0.2), [Math]::Abs((P $_ "Player")[2] - 0.1)) })).Maximum
+    $r0 = [Math]::Sqrt(0.2 * 0.2 + 0.1 * 0.1)
+    $drift = (MM ($s | ForEach-Object { $p = P $_ "Player"; [Math]::Abs([Math]::Sqrt($p[0] * $p[0] + $p[2] * $p[2]) - $r0) })).Maximum
     $dy = (MM ($s | ForEach-Object { [Math]::Abs((P $_ "Player")[1] - 1.0) })).Maximum
-    Check ($drift -lt 0.1) ("끌려가지 않음 (XZ 최대 이동 {0}m < 0.1)" -f (F $drift))
+    Check ($drift -lt 0.05) ("중심까지 거리 유지 (처음 {0}m, 최대 어긋남 {1}m < 0.05)" -f (F $r0), (F $drift))
     Check ($dy -lt 0.02) ("발판 위에 계속 섬 (y 최대 어긋남 {0}m)" -f (F $dy))
+    # 반지름만 유지해도 통과하는 허점을 막는다: 플레이어의 중심 둘레 각도가 발판의 누적 회전과 같아야 실제로 실려 도는 것이다
+    $platRot = UnwrapTotal ($s | ForEach-Object { $_.o["PlatR"].rotation[1] })
+    $ang = UnwrapTotal ($s | ForEach-Object { $c = P $_ "PlatR"; $p = P $_ "Player"; [Math]::Atan2(-($p[2] - $c[2]), $p[0] - $c[0]) * $kDeg })
+    Check ($platRot -gt 300) ("발판이 실제로 회전함 (누적 {0}도 > 300)" -f (F $platRot))
+    Check ([Math]::Abs($ang - $platRot) -lt 25) ("플레이어가 발판과 같은 각도만큼 돎 (플레이어 {0}도 / 발판 {1}도, 차이 < 25)" -f (F $ang), (F $platRot))
 
     "10) 플레이어가 움직이는 발판의 자식: 발판 속도로 움직임 (이중 이동 없음)"
     NewScene
@@ -364,5 +386,6 @@ try {
 } finally {
     PlayStop
     try { M scene_new @{ force = $true } | Out-Null } catch {}
+    try { M console_exec @{ command = "t.maxfps 0" } | Out-Null } catch {}
 }
 if ($script:fail) { "이동 발판 시험 실패 $($script:fail) 건"; exit 1 } else { "이동 발판 시험 모두 통과" }

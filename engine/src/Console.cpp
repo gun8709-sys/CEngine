@@ -16,6 +16,7 @@
 namespace ce::Console {
 
 namespace {
+float s_maxFps = 0.0f; // t.maxfps
 #ifdef CE_SHIPPING
 constexpr bool kEnabled = false; // 출시판: 명령·변수 등록과 실행을 막는다 (docs/DEV_TOOLS.md)
 #else
@@ -640,6 +641,7 @@ struct Builtins
 {
     Builtins()
     {
+        RegisterVar("t.maxfps", &s_maxFps, "프레임률 상한 (0 = 제한 없음). 프레임률 의존성 시험용");
         RegisterCandidates("command", [](const std::string&, const std::vector<std::string>&) {
             std::vector<std::pair<std::string, std::string>> v;
             for (const auto& [k, e] : Entries()) v.emplace_back(e.name, e.help);
@@ -739,5 +741,14 @@ struct Builtins
 const Builtins s_builtins;
 } // namespace
 #endif
+
+void LimitFrameRate(uint64_t prevFrameStartNs)
+{
+    const float fps = s_maxFps;
+    if (!(fps >= 1.0f)) return;
+    const uint64_t target = prevFrameStartNs + static_cast<uint64_t>(1e9 / static_cast<double>(std::min(fps, 100000.0f)));
+    const uint64_t now = SDL_GetTicksNS();
+    if (now < target) SDL_DelayPrecise(target - now);
+}
 
 } // namespace ce::Console

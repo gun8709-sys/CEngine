@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -122,6 +123,9 @@ struct CommandInfo
     std::string value; // 변수면 현재 값
 };
 std::vector<CommandInfo> List(const std::string& filter = {});
+
+// 프레임률 상한 (콘솔 변수 t.maxfps, 0 = 제한 없음). 메인 루프 맨 앞에서 부른다: 이전 프레임 시작 시각(SDL_GetTicksNS)으로부터 1/maxfps 초가 지날 때까지 정밀하게 잔다
+void LimitFrameRate(uint64_t prevFrameStartNs);
 
 namespace detail {
 struct AutoRegister
