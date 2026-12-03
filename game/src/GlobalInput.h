@@ -18,7 +18,8 @@ namespace ce::game {
 // 제스처에 쓰인 버튼 입력은 다른 프로그램에 하나도 전달하지 않는다 (바탕화면 선택 사각형·우클릭 메뉴 방지).
 // 이를 위해 조합 키를 누른 채 첫 버튼을 누르면 그 입력을 잠깐 보류하고, 두 번째 버튼이 오지 않은 채
 // kPendingMs 가 지나거나 커서가 kPendingMovePx 넘게 움직이거나 버튼을 떼면 보류한 입력을 그대로 다시 보낸다
-// (Ctrl+클릭·Ctrl+끌기 같은 원래 동작은 유지된다).
+// (Ctrl+클릭·Ctrl+끌기 같은 원래 동작은 유지된다). 버튼이 하나인 조합(예: Ctrl+우)은 누름을 보류했다가 커서가 kPendingMovePx 넘게 움직이면 시작하고, 그 전에 떼면 보통 클릭으로 돌려준다.
+// 조합 키에 Alt·Win 이 있으면 제스처 시작 때 빈 키(0xE8)를 한 번 넣어 그 키를 뗄 때 메뉴·시작 메뉴가 열리지 않게 한다.
 class GlobalInput
 {
 public:
@@ -47,12 +48,15 @@ public:
 
     ~GlobalInput() { Stop(); }
 
-    // Start() 전에 등록한다. mods = kMod* 조합, buttons = kMouse* 조합(2개 이상 권장).
+    // Start() 전에 등록한다. mods = kMod* 조합, buttons = kMouse* 조합.
+    // 버튼이 하나뿐이면 조합 키가 눌린 채 그 버튼을 누르고 움직이면 시작한다 (mods 가 0 이면 모든 클릭을 가로채므로 등록을 거부).
     // onBegin 이 있으면 조합이 시작될 때(버튼을 누르고 있는 동안) 한 번 불린다
-    void BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin = nullptr, CancelCallback onCancel = nullptr);
+    bool BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin = nullptr, CancelCallback onCancel = nullptr);
+    void ClearBindings(); // Stop() 뒤에만 (단축키 다시 걸기)
 
     bool Start();
-    void Stop();
+    void Stop(); // 아직 처리 안 된 이벤트를 마저 처리하고, 끝나지 못한 제스처는 취소로 알린다 (메인 스레드)
+    bool IsRunning() const { return m_thread.joinable(); }
 
     // 메인 스레드 이벤트 처리에서 호출. 이 클래스의 이벤트면 콜백을 부르고 true
     bool Dispatch(const SDL_Event& event);
@@ -77,6 +81,7 @@ private:
     static constexpr int kBeginFlag = 0x10000; // 이벤트 code 에 이 비트가 있으면 "조합 시작" 알림
     static constexpr int kCancelFlag = 0x20000; // 이 비트가 있으면 "조합 취소" 알림
     void            EmitCancel();            // 시작한 채 끝나지 못한 제스처를 취소로 알린다 (훅 스레드)
+    void            BeginGesture(size_t index, int x, int y, uint32_t swallowed); // 조합 완성: 제스처 시작 (훅 스레드)
     void            Reconcile(uint32_t bit); // 놓친 뗌으로 꼬인 상태를 실제 버튼 상태·경과 시간으로 바로잡는다 (누름 직전)
     static uint32_t PhysicalButtons();       // GetAsyncKeyState 로 읽은 논리 버튼(kMouse*) 상태
 
@@ -94,6 +99,7 @@ private:
     uint32_t             m_swallowed = 0; // 누름을 삼켜서 뗌도 삼켜야 하는 버튼
     int                  m_startX = 0, m_startY = 0;
     uint32_t             m_pending = 0;   // 보류 중인 첫 버튼 (0 = 없음)
+    int                  m_pendingSingle = -1; // 보류 중인 것이 버튼 하나짜리 조합의 누름이면 그 바인딩 (움직이면 확정, 시간 제한 없음)
     uint64_t             m_pendingTick = 0;
     int                  m_pendingX = 0, m_pendingY = 0;
     uintptr_t            m_timer = 0;

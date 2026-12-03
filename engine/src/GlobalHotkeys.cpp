@@ -78,6 +78,16 @@ bool ParseKeys(const std::string& text, uint32_t& mods, uint32_t& vk)
 #endif
 } // namespace
 
+bool GlobalHotkeys::ParseKeys(const std::string& keys, uint32_t& mods, uint32_t& vk)
+{
+#ifdef _WIN32
+    return ce::ParseKeys(keys, mods, vk);
+#else
+    (void)keys; (void)mods; (void)vk;
+    return false;
+#endif
+}
+
 struct GlobalHotkeys::Impl
 {
     std::vector<Binding> bindings;

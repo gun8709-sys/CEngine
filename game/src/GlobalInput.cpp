@@ -33,6 +33,21 @@ LRESULT CALLBACK MouseHookProc(int code, WPARAM wParam, LPARAM lParam)
 }
 
 constexpr UINT kInjectMsg = WM_APP + 1;
+constexpr UINT kMaskMsg = WM_APP + 2; // 메뉴 가림 키 입력 요청
+
+// Alt·Win 을 누른 채 한 클릭을 삼키면, 그 키를 뗄 때 앱은 사이에 아무 입력도 못 본 채 Alt(Win) 단독 누름으로 여겨
+// 메뉴 표시줄(시작 메뉴)을 연다. 할당 안 된 가상 키(0xE8)를 한 번 눌렀다 떼어 단독 누름이 아니게 만든다
+void SendMaskKey()
+{
+    INPUT in[2]{};
+    for (int i = 0; i < 2; ++i) {
+        in[i].type = INPUT_KEYBOARD;
+        in[i].ki.wVk = 0xE8;
+        in[i].ki.dwExtraInfo = kReplayTag;
+    }
+    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, in, sizeof(INPUT));
+}
 
 // 보류했던 버튼 입력을 다시 보낸다. at 이 있으면 그 지점에서 누른 것으로 보내고 커서는 지금 위치로 되돌린다
 // (Ctrl+끌기 등이 처음 누른 곳에서 시작하도록)
@@ -112,13 +127,56 @@ void UnpackPoint(const void* p, int& x, int& y)
 #endif
 } // namespace
 
-void GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin, CancelCallback onCancel)
+bool GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin, CancelCallback onCancel)
 {
     if (m_thread.joinable()) {
         CE_LOGE(Input, "GlobalInput: Start() 이후에는 바인딩을 추가할 수 없습니다");
-        return;
+        return false;
+    }
+    const bool single = buttons && (buttons & (buttons - 1)) == 0;
+    if (!buttons || (single && !mods)) {
+        CE_LOGE(Input, "GlobalInput: 버튼이 없거나, 조합 키 없이 버튼 하나만 지정했습니다 (mods=%u buttons=%u)", mods, buttons);
+        return false;
     }
     m_bindings.push_back({ mods, buttons, std::move(callback), std::move(onBegin), std::move(onCancel) });
+    return true;
+}
+
+void GlobalInput::ClearBindings()
+{
+    if (m_thread.joinable()) {
+        CE_LOGE(Input, "GlobalInput: 실행 중에는 바인딩을 지울 수 없습니다 (Stop 먼저)");
+        return;
+    }
+    m_bindings.clear();
+}
+
+void GlobalInput::BeginGesture(size_t i, int x, int y, uint32_t swallowed)
+{
+#ifdef _WIN32
+    m_active = static_cast<int>(i);
+    m_activeTick = SDL_GetTicksNS();
+    m_fired = false;
+    m_swallowed = swallowed;
+    m_startX = x;
+    m_startY = y;
+    m_path.clear();
+    m_path.push_back({ m_startX, m_startY, 0 });
+    m_pending = 0;
+    m_pendingSingle = -1;
+    if (m_timer) KillTimer(nullptr, m_timer);
+    m_timer = 0;
+    if (m_bindings[i].mods & (kModAlt | kModWin)) PostThreadMessageW(GetCurrentThreadId(), kMaskMsg, 0, 0); // Alt·Win 뗌이 메뉴·시작 메뉴를 열지 않게
+    if (m_bindings[i].onBegin) { // 시작 알림: 메인 스레드에서 콜백 (code 의 kBeginFlag 로 구분)
+        SDL_Event ev{};
+        ev.type = m_eventType;
+        ev.user.code = static_cast<Sint32>(i) | kBeginFlag;
+        ev.user.data1 = PackPoint(m_startX, m_startY);
+        SDL_PushEvent(&ev);
+    }
+#else
+    (void)i; (void)x; (void)y; (void)swallowed;
+#endif
 }
 
 void GlobalInput::EmitCancel()
@@ -157,6 +215,7 @@ bool GlobalInput::Start()
     m_swallowed = 0;
     m_pending = 0;
     m_pendingTick = 0;
+    m_pendingSingle = -1;
     m_timer = 0; // 죽은 스레드의 타이머 ID 는 의미 없다
     m_activeTick = 0;
     m_path.clear();
@@ -177,6 +236,10 @@ bool GlobalInput::Start()
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) { // 저수준 훅은 이 스레드의 메시지 대기 중에 불린다
             if (msg.message == WM_TIMER && !msg.hwnd) {
                 OnTimer();
+                continue;
+            }
+            if (msg.message == kMaskMsg && !msg.hwnd) {
+                SendMaskKey();
                 continue;
             }
             if (msg.message == kInjectMsg && !msg.hwnd) {
@@ -219,6 +282,12 @@ void GlobalInput::Stop()
     PostThreadMessageW(m_threadId, WM_QUIT, 0, 0);
     m_thread.join();
     g_instance = nullptr;
+    // 훅 스레드가 넣었지만 메인이 아직 처리하지 못한 이벤트(시작·끝·취소)를 지금 처리한다. 다시 Start 하면 새 이벤트 타입을 받아
+    // 옛 이벤트는 무시되므로, 여기서 처리하지 않으면 "시작은 받았는데 끝·취소를 못 받은" 제스처가 앱에 남는다
+    if (m_eventType) {
+        SDL_Event ev;
+        while (SDL_PeepEvents(&ev, 1, SDL_GETEVENT, m_eventType, m_eventType) > 0) Dispatch(ev);
+    }
     // 시작만 하고 끝나지 못한 제스처는 취소로 알린다 (스레드가 끝났으니 경합 없음. 이벤트 큐는 더 안 돌 수 있어 직접 부른다)
     if (m_active >= 0 && !m_fired) {
         const size_t index = static_cast<size_t>(m_active);
@@ -250,8 +319,14 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
 
     if (!bit) { // 이동·휠은 그대로 통과 (이동을 막으면 커서가 멈춘다)
         if (message == WM_MOUSEMOVE && m_active >= 0 && !m_fired) AddPathPoint(x, y, SDL_GetTicksNS()); // 제스처 중(뗌 전)이면 궤적에 기록
-        if (m_pending && (std::abs(x - m_pendingX) > kPendingMovePx || std::abs(y - m_pendingY) > kPendingMovePx))
-            FlushPending(false); // 한 버튼으로 끄는 중 → 원래 동작(Ctrl+끌기 등)으로 돌려준다
+        if (m_pending && (std::abs(x - m_pendingX) > kPendingMovePx || std::abs(y - m_pendingY) > kPendingMovePx)) {
+            if (m_pendingSingle >= 0) { // 버튼 하나짜리 조합: 움직이기 시작하면 제스처로 확정 (누른 자리부터)
+                BeginGesture(static_cast<size_t>(m_pendingSingle), m_pendingX, m_pendingY, m_pending);
+                AddPathPoint(x, y, SDL_GetTicksNS());
+            } else {
+                FlushPending(false); // 한 버튼으로 끄는 중 → 원래 동작(Ctrl+끌기 등)으로 돌려준다
+            }
+        }
         return false;
     }
 
@@ -266,24 +341,8 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
             for (size_t i = 0; i < m_bindings.size(); ++i) {
                 const Binding& b = m_bindings[i];
                 if ((b.buttons & bit) && (b.buttons & m_pending) && (m_down & b.buttons) == b.buttons && ModsHeld(b.mods)) {
-                    m_active = static_cast<int>(i); // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작
-                    m_activeTick = SDL_GetTicksNS();
-                    m_fired = false;
-                    m_swallowed = m_pending | bit;
-                    m_startX = m_pendingX;
-                    m_startY = m_pendingY;
-                    m_path.clear();
-                    m_path.push_back({ m_startX, m_startY, 0 });
-                    m_pending = 0;
-                    if (m_timer) KillTimer(nullptr, m_timer);
-                    m_timer = 0;
-                    if (b.onBegin) { // 시작 알림: 메인 스레드에서 콜백 (code 의 kBeginFlag 로 구분)
-                        SDL_Event ev{};
-                        ev.type = m_eventType;
-                        ev.user.code = static_cast<Sint32>(i) | kBeginFlag;
-                        ev.user.data1 = PackPoint(m_startX, m_startY);
-                        SDL_PushEvent(&ev);
-                    }
+                    // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작
+                    BeginGesture(i, m_pendingX, m_pendingY, m_pending | bit);
                     return true;
                 }
             }
@@ -292,6 +351,19 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
             QueueInject(bit, true);
             m_injectQueued |= bit;
             return true;
+        }
+        for (size_t i = 0; i < m_bindings.size(); ++i) {
+            const Binding& b = m_bindings[i];
+            // 버튼 하나짜리 조합 + 조합 키 → 보류. 움직이면(kPendingMovePx) 제스처로 확정, 그 전에 떼면 보통 클릭으로 돌려준다
+            // (낚시 휘두르기는 어차피 크게 움직이므로 손실이 없고, Ctrl+클릭 같은 평소 동작은 살아 있다). 시간 제한은 두지 않는다 (조준하며 멈춰 있을 수 있음)
+            if (b.buttons == bit && ModsHeld(b.mods)) {
+                m_pending = bit;
+                m_pendingSingle = static_cast<int>(i);
+                m_pendingTick = GetTickCount64();
+                m_pendingX = x;
+                m_pendingY = y;
+                return true;
+            }
         }
         for (const Binding& b : m_bindings) {
             // 조합의 첫 버튼 (이 버튼 말고는 조합 버튼이 안 눌림) + 조합 키 → 보류
@@ -364,6 +436,7 @@ void GlobalInput::FlushPending(bool withRelease)
     m_timer = 0;
     const uint32_t bit = m_pending;
     m_pending = 0;
+    m_pendingSingle = -1;
     if (!bit) return;
     const POINT at{ m_pendingX, m_pendingY };
     QueueInject(bit, true, &at); // 처음 누른 자리에서
@@ -377,7 +450,7 @@ void GlobalInput::FlushPending(bool withRelease)
 void GlobalInput::OnTimer()
 {
 #ifdef _WIN32
-    if (m_pending && GetTickCount64() - m_pendingTick >= kPendingMs) FlushPending(false); // 길게 누름 → 원래 동작
+    if (m_pending && m_pendingSingle < 0 && GetTickCount64() - m_pendingTick >= kPendingMs) FlushPending(false); // 길게 누름 → 원래 동작
 #endif
 }
 

@@ -34,6 +34,10 @@ public:
     int RegisteredCount() const; // 실제로 등록된 단축키 수 (실행 중이 아니면 0)
     void Poll(); // 메인 스레드에서 매 프레임
 
+    // 키 문자열 해석만 한다 (등록 없음). mods = MOD_ALT(1)|MOD_CONTROL(2)|MOD_SHIFT(4)|MOD_WIN(8), vk = Windows 가상 키.
+    // 해석하지 못하거나 Windows 가 아니면 false
+    static bool ParseKeys(const std::string& keys, uint32_t& mods, uint32_t& vk);
+
     // 등록 목록 (로그·도움말용) "Ctrl+Alt+F9 — 녹화 시작/정지" 줄들
     std::string Describe() const;
 
