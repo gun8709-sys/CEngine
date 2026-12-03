@@ -9,6 +9,7 @@ set(CE_GAME_SOURCES
     src/IApp.h)
 if(WIN32)
     list(APPEND CE_GAME_SOURCES
+       
         src/PipApp.h
         src/PipApp.cpp
         src/GlobalInput.h
