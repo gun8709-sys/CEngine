@@ -76,6 +76,8 @@ public:
     std::vector<Mat4>          inverseBind; // 스켈레톤 뼈 수만큼 (이 메시의 바인드 포즈 기준)
     Vec3                       boundsMin{ -0.5f, -0.5f, -0.5f };
     Vec3                       boundsMax{ 0.5f, 0.5f, 0.5f };
+    // 런타임 전용 (저장 안 함): 코드가 정점·인덱스를 바꾸면 증가 → 렌더러가 GPU 버퍼를 다시 올린다 (천·물결 같은 절차적 메시)
+    uint32_t                   revision = 0;
 
     bool IsSkinned() const { return skeleton.IsSet() && !inverseBind.empty(); }
     // GC: 스켈레톤·서브메시 머티리얼(GUID 문자열)도 이 메시가 살아 있는 동안 캐시에 남긴다

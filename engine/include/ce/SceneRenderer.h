@@ -72,7 +72,13 @@ private:
         std::weak_ptr<MeshAsset> source;
         SDL_GPUBuffer*           vb = nullptr;
         SDL_GPUBuffer*           ib = nullptr;
+        uint32_t                 revision = 0; // MeshAsset::revision (바뀌면 다시 올린다)
+        // 코드가 매 프레임 바꾸는 메시 (revision > 0): 버퍼를 다시 만들지 않고 프레임 커맨드 버퍼로 제자리 업로드
+        SDL_GPUTransferBuffer*   vbUpload = nullptr;
+        SDL_GPUTransferBuffer*   ibUpload = nullptr;
+        uint32_t                 vbCap = 0, ibCap = 0; // 원소 수
     };
+    void ReleaseGpuMesh(GpuMesh& gm);
     struct MeshRange { uint32_t first = 0, count = 0; };
 
     SDL_GPUGraphicsPipeline* CreatePipeline(const char* vs, const char* fs, uint32_t vsUniforms, uint32_t fsSamplers, uint32_t fsUniforms,
@@ -114,6 +120,7 @@ private:
 
     // 파이프라인
     SDL_GPUGraphicsPipeline* m_skinnedPipeline = nullptr;  // FBX 모델 PBR (HDR)
+    SDL_GPUGraphicsPipeline* m_skinnedAlpha = nullptr;     // 반투명 모델 (알파 합성, 깊이 쓰기 없음)
     SDL_GPUGraphicsPipeline* m_shadowSkinned = nullptr;
     SDL_GPUGraphicsPipeline* m_skyPipeline = nullptr;      // 하늘 (HDR)
     SDL_GPUGraphicsPipeline* m_tonemapPipeline = nullptr;  // HDR → 출력
@@ -183,6 +190,7 @@ private:
     SDL_GPUSampler*          m_shadowSampler = nullptr;
 
     std::unordered_map<const MeshAsset*, GpuMesh> m_meshes; // 애셋별 GPU 버퍼 캐시
+    SDL_GPUCommandBuffer*    m_frameCmd = nullptr;          // Render 중인 커맨드 버퍼 (런타임 메시 제자리 업로드용)
     struct GpuTexture
     {
         std::weak_ptr<TextureAsset> source;

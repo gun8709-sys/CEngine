@@ -24,6 +24,15 @@ public:
     AssetRef materialOverride;     // 지정하면 모든 서브메시에 이 머티리얼
     bool     showBones = false;    // 에디터 보조선으로 뼈 표시
 
+    // ── 런타임 전용 (저장·리플렉션 안 함): 코드가 만든 절차적 메시·텍스처를 애셋 파일 없이 그린다 ──
+    std::shared_ptr<MeshAsset>    runtimeMesh;    // 있으면 mesh 대신. 정점을 바꾸면 runtimeMesh->revision 을 올린다
+    std::shared_ptr<TextureAsset> runtimeTexture; // 있으면 베이스 컬러 맵 (머티리얼 맵 대신, 텍스처 알파는 반투명 패스에서만 쓰인다)
+    bool     unlit = false;        // 조명 없이 색·텍스처 그대로 (화면 캡처를 붙인 메시 등)
+    // 반투명: 켜져 있으면 불투명 모델·스프라이트 뒤에 알파 합성으로 그린다 (tint.a·머티리얼·텍스처 알파 사용, 깊이 쓰기·그림자 없음, 시선 깊이로 먼 것부터).
+    // 그리기 순서는 불투명 → 스프라이트 → 반투명 모델 → 파티클 고정 (서로 깊이 정렬하지 않는다)
+    bool     translucent = false;
+    bool     castShadows = true;
+
     std::shared_ptr<MeshAsset>     Mesh() const;
     std::shared_ptr<SkeletonAsset> Skeleton() const;
     // 렌더러용 스키닝 행렬 (뼈 수만큼). 정적 메시면 비어 있음

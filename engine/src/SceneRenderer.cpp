@@ -324,6 +324,7 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
 
     const auto TRI = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     m_skinnedPipeline = CreatePipeline("skinned.vert", "mesh.frag", 1, 5, 2, skinInput, TRI, m_hdrFormat, true, true, true, 0, false, true, 1);
+    m_skinnedAlpha = CreatePipeline("skinned.vert", "mesh_alpha.frag", 1, 5, 2, skinInput, TRI, m_hdrFormat, true, true, false, 1, false, true, 1);
     m_meshInst = CreatePipeline("mesh_inst.vert", "mesh_inst.frag", 1, 5, 2, meshInput, TRI, m_hdrFormat, true, true, true, 0, false, true, 1);
     m_shadowInst = CreatePipeline("mesh_inst.vert", "shadow.frag", 1, 0, 0, meshInput, TRI, m_hdrFormat, false, true, true, 0, true, true, 1);
     m_shadowSkinned = CreatePipeline("skinned.vert", "shadow.frag", 1, 0, 0, skinInput, TRI, m_hdrFormat, false, true, true, 0, true, true, 1);
@@ -341,6 +342,7 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     m_thickLinePipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, TRI, m_outputFormat, true, true, false, 1, false, true, 0, -24.0f);
     m_overlayThickPipeline = CreatePipeline("triangle.vert", "triangle.frag", 1, 0, 0, lineInput, TRI, m_outputFormat, true, false, false, 1);
     if (!m_thickLinePipeline || !m_overlayThickPipeline) CE_LOGW(Render, "굵은 보조선 파이프라인 생성 실패 — 굵은 선을 1px 선으로 그립니다");
+    if (!m_skinnedAlpha) CE_LOGW(Render, "반투명 모델 파이프라인 생성 실패 (mesh_alpha 셰이더?) — 반투명 모델을 불투명으로 그립니다");
     if (!m_skinnedPipeline || !m_shadowSkinned || !m_skyPipeline || !m_particleAlpha || !m_particleAdd || !m_spriteAlpha || !m_spriteAdd ||
         !m_tonemapPipeline || !m_linePipeline || !m_overlayLinePipeline || !m_bloomDown || !m_bloomUp || !m_meshInst || !m_shadowInst)
         return false;
@@ -403,7 +405,7 @@ void SceneRenderer::Shutdown()
         if (*b) SDL_ReleaseGPUBuffer(d, *b), *b = nullptr;
     for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer, &m_instanceTransfer, &m_boneTransfer, &m_spriteTransfer })
         if (*t) SDL_ReleaseGPUTransferBuffer(d, *t), *t = nullptr;
-    for (SDL_GPUGraphicsPipeline** p : { &m_skinnedPipeline, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
+    for (SDL_GPUGraphicsPipeline** p : { &m_skinnedPipeline, &m_skinnedAlpha, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
                                          &m_linePipeline, &m_overlayLinePipeline, &m_thickLinePipeline, &m_overlayThickPipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst, &m_spriteAlpha, &m_spriteAdd })
         if (*p) SDL_ReleaseGPUGraphicsPipeline(d, *p), *p = nullptr;
     for (auto& [k, gt] : m_textures) {
@@ -415,10 +417,7 @@ void SceneRenderer::Shutdown()
         if (*t) SDL_ReleaseGPUTexture(d, *t), *t = nullptr;
     for (SDL_GPUSampler** s : { &m_linearClamp, &m_shadowSampler, &m_linearRepeat, &m_pointClamp, &m_pointRepeat })
         if (*s) SDL_ReleaseGPUSampler(d, *s), *s = nullptr;
-    for (auto& [k, gm] : m_meshes) {
-        if (gm.vb) SDL_ReleaseGPUBuffer(d, gm.vb);
-        if (gm.ib) SDL_ReleaseGPUBuffer(d, gm.ib);
-    }
+    for (auto& [k, gm] : m_meshes) ReleaseGpuMesh(gm);
     m_meshes.clear();
     m_lineCapacity = m_particleCapacity = m_instanceCapacity = m_boneCapacity = m_spriteCapacity = 0;
     m_spriteBatches.clear();
@@ -688,19 +687,59 @@ void SceneRenderer::BuildAndUploadSprites(SDL_GPUCommandBuffer* cmd, const World
     m_stats.sprites = static_cast<uint32_t>(items.size());
 }
 
+void SceneRenderer::ReleaseGpuMesh(GpuMesh& gm)
+{
+    SDL_GPUDevice* d = m_gpu->Device();
+    if (gm.vb) SDL_ReleaseGPUBuffer(d, gm.vb); // 사용 중인 버퍼는 SDL_GPU 가 다 쓴 뒤 해제
+    if (gm.ib) SDL_ReleaseGPUBuffer(d, gm.ib);
+    if (gm.vbUpload) SDL_ReleaseGPUTransferBuffer(d, gm.vbUpload);
+    if (gm.ibUpload) SDL_ReleaseGPUTransferBuffer(d, gm.ibUpload);
+    gm = GpuMesh{};
+}
+
 SceneRenderer::GpuMesh* SceneRenderer::GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh)
 {
     if (!mesh || mesh->vertices.empty() || mesh->indices.empty()) return nullptr;
     auto it = m_meshes.find(mesh.get());
-    if (it != m_meshes.end()) {
-        if (!it->second.source.expired()) return &it->second;
-        // 같은 주소에 새 애셋이 들어온 경우 (재임포트) — 이전 버퍼 해제
-        SDL_ReleaseGPUBuffer(m_gpu->Device(), it->second.vb);
-        SDL_ReleaseGPUBuffer(m_gpu->Device(), it->second.ib);
+    if (it != m_meshes.end() && it->second.source.expired()) { // 같은 주소에 새 애셋이 들어온 경우 (재임포트)
+        ReleaseGpuMesh(it->second);
+        m_meshes.erase(it);
+        it = m_meshes.end();
+    }
+    if (it != m_meshes.end() && it->second.revision == mesh->revision) return &it->second;
+
+    // 코드가 바꾸는 런타임 메시 (revision > 0): 이 프레임 커맨드 버퍼로 제자리 업로드 (크기가 커질 때만 버퍼를 다시 만든다)
+    if (mesh->revision > 0 && m_frameCmd) {
+        GpuMesh& gm = m_meshes[mesh.get()];
+        gm.source = mesh;
+        SDL_GPUDevice* d = m_gpu->Device();
+        const uint32_t nv = static_cast<uint32_t>(mesh->vertices.size()), ni = static_cast<uint32_t>(mesh->indices.size());
+        void* vdst = MapDynamic(d, gm.vb, gm.vbUpload, gm.vbCap, nv, sizeof(SkinnedVertex), SDL_GPU_BUFFERUSAGE_VERTEX);
+        if (vdst) {
+            std::memcpy(vdst, mesh->vertices.data(), nv * sizeof(SkinnedVertex));
+            UnmapAndUpload(d, m_frameCmd, gm.vb, gm.vbUpload, nv * static_cast<uint32_t>(sizeof(SkinnedVertex)));
+        }
+        void* idst = vdst ? MapDynamic(d, gm.ib, gm.ibUpload, gm.ibCap, ni, sizeof(uint32_t), SDL_GPU_BUFFERUSAGE_INDEX) : nullptr;
+        if (idst) {
+            std::memcpy(idst, mesh->indices.data(), ni * sizeof(uint32_t));
+            UnmapAndUpload(d, m_frameCmd, gm.ib, gm.ibUpload, ni * static_cast<uint32_t>(sizeof(uint32_t)));
+        }
+        if (!vdst || !idst) {
+            ReleaseGpuMesh(gm);
+            m_meshes.erase(mesh.get());
+            return nullptr;
+        }
+        gm.revision = mesh->revision;
+        return &gm;
+    }
+
+    if (it != m_meshes.end()) { // 애셋 메시를 코드가 바꾼 경우 — 다시 만든다
+        ReleaseGpuMesh(it->second);
         m_meshes.erase(it);
     }
     GpuMesh gm;
     gm.source = mesh;
+    gm.revision = mesh->revision;
     gm.vb = m_gpu->CreateBufferWithData(SDL_GPU_BUFFERUSAGE_VERTEX, mesh->vertices.data(),
                                         static_cast<uint32_t>(mesh->vertices.size() * sizeof(SkinnedVertex)));
     gm.ib = m_gpu->CreateBufferWithData(SDL_GPU_BUFFERUSAGE_INDEX, mesh->indices.data(),
@@ -719,8 +758,7 @@ void SceneRenderer::PruneExpiredCaches()
     SDL_GPUDevice* d = m_gpu->Device();
     for (auto it = m_meshes.begin(); it != m_meshes.end();) {
         if (it->second.source.expired()) {
-            SDL_ReleaseGPUBuffer(d, it->second.vb);
-            SDL_ReleaseGPUBuffer(d, it->second.ib);
+            ReleaseGpuMesh(it->second);
             it = m_meshes.erase(it);
         } else {
             ++it;
@@ -760,7 +798,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     // 렌더 앞단(수집·컬링·머티리얼·인스턴스 채우기)은 잡 시스템으로 병렬 처리한다.
     // 병렬 구간에서는 SDL_GPU·AssetManager·Profiler 를 부르지 않는다 (그런 일은 앞뒤 직렬 구간에서).
     struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true, needsAsset = false; const VideoPlayer* video = nullptr; };
-    struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; uint32_t boneOffset = 0, boneCount = 1; };
+    struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; uint32_t boneOffset = 0, boneCount = 1; bool translucent = false; float sortDist = 0.0f; };
     struct PointDraw { const PointLight* l; Vec3 pos; float dist; };
     struct ModelCand { ModelRenderer* mr; Mat4 model; };
     struct GatherOut { std::vector<PrimDraw> prims; std::vector<ModelCand> models; std::vector<PointDraw> points; const DirectionalLight* sun; };
@@ -855,6 +893,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         // 조각 순서대로 합치기 (prims 는 병렬 복사)
         static std::vector<uint32_t> s_offsets;
         s_offsets.assign(nChunks + 1, 0);
+        m_frameCmd = cmd; // 런타임 메시 업로드 (렌더 패스 전이라 복사 패스를 열 수 있다)
         for (uint32_t c = 0; c < nChunks; ++c) {
             s_offsets[c + 1] = s_offsets[c] + static_cast<uint32_t>(s_gatherOut[c].prims.size());
             for (const ModelCand& mc : s_gatherOut[c].models) {
@@ -863,12 +902,15 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                     Vec3 lmn, lmx;
                     mc.mr->LocalBounds(lmn, lmx);
                     TransformAabb(mc.model, lmn, lmx, d.mn, d.mx);
+                    d.translucent = mc.mr->translucent && m_skinnedAlpha; // 명시 플래그만 (tint.a 만으로는 바뀌지 않는다)
+                    if (d.translucent || !mc.mr->castShadows) d.shadowVis = false; // 반투명·그림자 끔 모델은 그림자를 드리우지 않는다
                     models.push_back(d);
                 }
             }
             points.insert(points.end(), s_gatherOut[c].points.begin(), s_gatherOut[c].points.end());
             if (!sun) sun = s_gatherOut[c].sun;
         }
+        m_frameCmd = nullptr;
         prims.resize(s_offsets[nChunks]);
         Jobs::ParallelFor(nChunks, 1, [&](uint32_t begin, uint32_t end) {
             for (uint32_t c = begin; c < end; ++c)
@@ -933,7 +975,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         m_stats.shadowCulled = shadowCulled;
         for (ModelDraw& md : models) {
             if (!(md.vis = camFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.culled;
-            if (shadowsOn && !(md.shadowVis = shadowFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.shadowCulled;
+            if (shadowsOn && md.shadowVis && !(md.shadowVis = shadowFrustum.IntersectsAabb(md.mn, md.mx))) ++m_stats.shadowCulled;
         }
         // 화면 크기 기반 LOD 선택 (경계 구 반지름 / (거리 · tan(시야각/2)) = 화면 높이 대비 크기)
         const float tanHalf = std::tan(camera.fovY * 0.5f);
@@ -992,7 +1034,10 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                 mb.uniforms[0] *= ToLinear(mr->tint.r);
                 mb.uniforms[1] *= ToLinear(mr->tint.g);
                 mb.uniforms[2] *= ToLinear(mr->tint.b);
+                mb.uniforms[3] *= mr->tint.a;
             }
+            if (mr->runtimeTexture) mb.textures[0] = GetTexture(mr->runtimeTexture, m_white); // 코드가 만든 텍스처 (화면 캡처 등)
+            if (mr->unlit) mb.uniforms[7] = 1.0f;
             modelMats[mi].push_back(mb);
         }
     }
@@ -1283,15 +1328,11 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             }
         }
 
-        // FBX 모델 (스키닝, 정적 메시는 뼈 0 = 단위 행렬)
-        SDL_BindGPUGraphicsPipeline(pass, m_skinnedPipeline);
-        SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
-        if (m_boneBuffer) SDL_BindGPUVertexStorageBuffers(pass, 0, &m_boneBuffer, 1);
-        for (size_t mi = 0; mi < models.size(); ++mi) {
+        // FBX 모델 (스키닝, 정적 메시는 뼈 0 = 단위 행렬). 반투명 모델은 스프라이트 뒤에 따로
+        auto drawModel = [&](size_t mi) {
             ModelDraw& md = models[mi];
-            if (!md.vis || !m_boneBuffer) continue;
             auto mesh = md.gm->source.lock();
-            if (!mesh) continue;
+            if (!mesh) return;
             SDL_GPUBufferBinding vb{ md.gm->vb, 0 };
             SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
             SDL_GPUBufferBinding ib{ md.gm->ib, 0 };
@@ -1311,6 +1352,23 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                 SDL_DrawGPUIndexedPrimitives(pass, sm.indexCount, 1, sm.indexStart, 0, 0);
                 ++m_stats.drawCalls;
                 m_stats.triangles += sm.indexCount / 3;
+            }
+        };
+        static std::vector<size_t> s_translucent;
+        const Vec3 camFwd = camera.ForwardVec();
+        s_translucent.clear();
+        if (m_boneBuffer) {
+            SDL_BindGPUGraphicsPipeline(pass, m_skinnedPipeline);
+            SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
+            SDL_BindGPUVertexStorageBuffers(pass, 0, &m_boneBuffer, 1);
+            for (size_t mi = 0; mi < models.size(); ++mi) {
+                if (!models[mi].vis) continue;
+                if (models[mi].translucent) {
+                    models[mi].sortDist = Dot((models[mi].mn + models[mi].mx) * 0.5f - eye, camFwd); // 시선 깊이 (스프라이트 정렬과 같은 기준)
+                    s_translucent.push_back(mi);
+                    continue;
+                }
+                drawModel(mi);
             }
         }
 
@@ -1332,6 +1390,15 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                 ++m_stats.drawCalls;
                 m_stats.triangles += b.count / 3;
             }
+        }
+
+        // 반투명 모델 (깊이 테스트, 깊이 쓰기 없음) — 먼 것부터
+        if (!s_translucent.empty()) {
+            std::stable_sort(s_translucent.begin(), s_translucent.end(), [](size_t a, size_t b) { return models[a].sortDist > models[b].sortDist; });
+            SDL_BindGPUGraphicsPipeline(pass, m_skinnedAlpha);
+            SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
+            SDL_BindGPUVertexStorageBuffers(pass, 0, &m_boneBuffer, 1);
+            for (size_t mi : s_translucent) drawModel(mi);
         }
 
         // 파티클 (깊이 테스트, 깊이 쓰기 없음) — 반투명 먼저, 더하기 나중

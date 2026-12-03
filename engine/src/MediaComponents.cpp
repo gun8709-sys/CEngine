@@ -47,7 +47,7 @@ CE_IMPLEMENT_CLASS(AudioSource, "오디오 소스")
 
 // ─── ModelRenderer ──────────────────────────────────────────────────────────
 
-std::shared_ptr<MeshAsset> ModelRenderer::Mesh() const { return AssetManager::Get<MeshAsset>(mesh); }
+std::shared_ptr<MeshAsset> ModelRenderer::Mesh() const { return runtimeMesh ? runtimeMesh : AssetManager::Get<MeshAsset>(mesh); }
 
 std::shared_ptr<SkeletonAsset> ModelRenderer::Skeleton() const
 {

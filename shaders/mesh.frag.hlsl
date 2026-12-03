@@ -152,8 +152,14 @@ float4 main(PSIn i) : SV_Target0
     float2 uv = i.uv * gUv.xy;
     float4 baseTex = BaseColorMap.Sample(BaseColorSamp, uv);
     float3 albedo = gBaseColor.rgb * baseTex.rgb;
-    // 불투명 파이프라인(블렌드 없음)만 이 셰이더를 쓴다 — 알파를 1로 내보내야 톤매핑 출력(뷰포트·PIP 투명 창)에 구멍이 나지 않는다
+    // 불투명 파이프라인(블렌드 없음)은 알파를 1로 내보내야 톤매핑 출력(뷰포트·PIP 투명 창)에 구멍이 나지 않는다.
+    // 반투명 파이프라인(mesh_alpha.frag, CE_TRANSLUCENT)만 머티리얼·텍스처 알파를 쓴다
+#ifdef CE_TRANSLUCENT
+    const float alpha = saturate(gBaseColor.a * baseTex.a);
+    if (alpha <= 0.002) discard;
+#else
     const float alpha = 1.0;
+#endif
     float3 emissive = gEmissive.rgb * EmissiveMap.Sample(EmissiveSamp, uv).rgb;
     if (gParams.w > 0.5) return float4(albedo + emissive, alpha);
 
