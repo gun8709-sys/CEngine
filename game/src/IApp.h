@@ -25,6 +25,8 @@ public:
     virtual World*      DevWorld() { return nullptr; }       // 씬 조회 (없는 모드면 nullptr)
     virtual SDL_Window* DevWindow() { return nullptr; }
     virtual bool        DevCapture(const std::string&) { return false; } // 지금 화면을 PNG 로
+    // composite=true 면 같은 순간의 바탕화면 캡처 위에 오버레이를 겹쳐 담는다 (바탕화면이 비치는 오버레이 모드용). 기본은 DevCapture
+    virtual bool        DevCaptureEx(const std::string& pngPath, bool /*composite*/) { return DevCapture(pngPath); }
 #endif
 };
 

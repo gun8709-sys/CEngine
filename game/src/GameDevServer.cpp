@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -38,16 +39,12 @@ constexpr const char* kBuildLevel = "Development";
 constexpr const char* kBuildLevel = "Debug";
 #endif
 
-struct ToolError : std::runtime_error
-{
-    using std::runtime_error::runtime_error;
-};
 
 struct GameTool
 {
-    const char* name;
-    const char* description;
-    const char* schema;
+    std::string name;
+    std::string description;
+    std::string schema;
     std::function<json(const json& args, json& extraContent)> run;
 };
 
@@ -61,6 +58,14 @@ struct State
     dev::McpEndpoint   endpoint;
 };
 State* g = nullptr;
+
+// RegisterTool 로 더한 도구 (서버 Start 전에 등록돼도 남도록 State 와 따로 둔다. Stop 에서 비운다).
+// deque 라 핸들러가 실행 중에 RegisterTool 로 도구를 더해도 이미 잡은 항목의 참조·포인터가 깨지지 않는다
+std::deque<GameTool>& ExtraTools()
+{
+    static std::deque<GameTool> v;
+    return v;
+}
 
 World& NeedWorld()
 {
@@ -128,11 +133,11 @@ std::vector<GameTool> MakeTools()
                       }
                       return j;
                   } });
-    t.push_back({ "game_capture", "게임 화면(렌더 결과)을 PNG 로 캡처해 이미지로 돌려준다. path 를 주면 그 파일로 (기본 Saved/mcp_game_capture.png)",
-                  R"({"path":{"type":"string"}})",
+    t.push_back({ "game_capture", "게임 화면(렌더 결과)을 PNG 로 캡처해 이미지로 돌려준다. path 를 주면 그 파일로 (기본 Saved/mcp_game_capture.png). composite=true 면 같은 순간의 바탕화면 위에 겹쳐 담는다 (낚시 오버레이 모드)",
+                  R"({"path":{"type":"string"},"composite":{"type":"boolean"}})",
                   [](const json& a, json& extra) {
                       const std::string path = CapturePath(a);
-                      if (!g->app->DevCapture(path)) throw ToolError("캡처 실패 (창이 최소화됐거나 이 모드는 캡처를 지원하지 않음)");
+                      if (!g->app->DevCaptureEx(path, a.value("composite", false))) throw ToolError("캡처 실패 (창이 최소화됐거나 이 모드는 캡처를 지원하지 않음)");
                       if (json img = dev::McpImageContent(path); !img.is_null()) extra.push_back(std::move(img));
                       return json{ { "path", path } };
                   } });
@@ -186,21 +191,33 @@ std::vector<GameTool> MakeTools()
     return t;
 }
 
+// 기본 도구 + RegisterTool 로 더한 도구 (이름이 겹치면 기본 도구가 먼저)
+std::vector<const GameTool*> AllTools()
+{
+    std::vector<const GameTool*> all;
+    for (const GameTool& t : g->tools) all.push_back(&t);
+    for (const GameTool& t : ExtraTools()) all.push_back(&t);
+    return all;
+}
+
 std::optional<json> CallTool(const std::string& name, const json& args)
 {
-    for (const GameTool& t : g->tools) {
-        if (name != t.name) continue;
+    for (const GameTool* tp : AllTools()) {
+        if (name != tp->name) continue;
+        // 이름·핸들러를 복사해 두고 부른다 (핸들러가 도구를 더하거나 Stop 이 목록을 비워도 안전)
+        const std::string toolName = tp->name;
+        const auto run = tp->run;
         json extra = json::array();
         try {
-            json r = dev::McpTextResult(t.run(args, extra));
+            json r = dev::McpTextResult(run(args, extra));
             for (auto& c : extra) r["content"].push_back(std::move(c));
-            CE_LOGD(MCP, "%s", t.name);
+            CE_LOGD(MCP, "%s", toolName.c_str());
             return r;
         } catch (const ToolError& e) {
-            CE_LOGW(MCP, "%s 실패: %s", t.name, e.what());
+            CE_LOGW(MCP, "%s 실패: %s", toolName.c_str(), e.what());
             return dev::McpErrorResult(e.what());
         } catch (const std::exception& e) {
-            CE_LOGW(MCP, "%s 잘못된 인자: %s", t.name, e.what());
+            CE_LOGW(MCP, "%s 잘못된 인자: %s", toolName.c_str(), e.what());
             return dev::McpErrorResult(std::string("잘못된 인자: ") + e.what());
         }
     }
@@ -208,6 +225,28 @@ std::optional<json> CallTool(const std::string& name, const json& args)
 }
 
 } // namespace
+
+bool RegisterTool(const std::string& name, const std::string& description, const std::string& schema, ToolHandler handler)
+{
+    // 기본 도구(서버 시작 전에도 이름은 알 수 있다)나 이미 더한 도구와 이름이 겹치면 거절한다
+    static const std::vector<std::string> defaultNames = [] {
+        std::vector<std::string> n;
+        for (const GameTool& t : MakeTools()) n.push_back(t.name);
+        return n;
+    }();
+    const bool dup = std::find(defaultNames.begin(), defaultNames.end(), name) != defaultNames.end() ||
+                     std::any_of(ExtraTools().begin(), ExtraTools().end(), [&](const GameTool& t) { return t.name == name; });
+    if (dup) {
+        CE_LOGW(MCP, "도구 이름이 겹쳐 등록하지 않습니다: %s", name.c_str());
+        return false;
+    }
+    if (!handler) {
+        CE_LOGW(MCP, "핸들러가 없어 등록하지 않습니다: %s", name.c_str());
+        return false;
+    }
+    ExtraTools().push_back({ name, description, schema, [h = std::move(handler)](const json& a, json&) { return h(a); } });
+    return true;
+}
 
 void Start(int argc, char** argv, IApp& app, const char* mode)
 {
@@ -232,7 +271,7 @@ void Start(int argc, char** argv, IApp& app, const char* mode)
                                "출시용(Shipping) 빌드에는 이 서버가 없다.";
     g->endpoint.listTools = [] {
         json list = json::array();
-        for (const GameTool& t : g->tools) list.push_back({ { "name", t.name }, { "description", t.description }, { "inputSchema", dev::McpSchema(t.schema) } });
+        for (const GameTool* t : AllTools()) list.push_back({ { "name", t->name }, { "description", t->description }, { "inputSchema", dev::McpSchema(t->schema.c_str()) } });
         return list;
     };
     g->endpoint.callTool = &CallTool;
@@ -256,6 +295,7 @@ void Stop()
     g->server.Stop();
     delete g;
     g = nullptr;
+    ExtraTools().clear();
 }
 
 bool QuitRequested() { return g && g->quit; }

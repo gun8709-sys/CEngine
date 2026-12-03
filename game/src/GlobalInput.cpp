@@ -112,13 +112,27 @@ void UnpackPoint(const void* p, int& x, int& y)
 #endif
 } // namespace
 
-void GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback)
+void GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin, CancelCallback onCancel)
 {
     if (m_thread.joinable()) {
         CE_LOGE(Input, "GlobalInput: Start() 이후에는 바인딩을 추가할 수 없습니다");
         return;
     }
-    m_bindings.push_back({ mods, buttons, std::move(callback) });
+    m_bindings.push_back({ mods, buttons, std::move(callback), std::move(onBegin), std::move(onCancel) });
+}
+
+void GlobalInput::EmitCancel()
+{
+#ifdef _WIN32
+    // 시작 알림을 보냈고(onBegin 이 있으면) 아직 끝 이벤트를 보내지 않은 제스처만 취소로 알린다
+    if (m_active < 0 || m_fired) return;
+    const Binding& b = m_bindings[static_cast<size_t>(m_active)];
+    if (!b.onCancel) return;
+    SDL_Event ev{};
+    ev.type = m_eventType;
+    ev.user.code = m_active | kCancelFlag;
+    SDL_PushEvent(&ev);
+#endif
 }
 
 bool GlobalInput::Start()
@@ -145,6 +159,11 @@ bool GlobalInput::Start()
     m_pendingTick = 0;
     m_timer = 0; // 죽은 스레드의 타이머 ID 는 의미 없다
     m_activeTick = 0;
+    m_path.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_doneMutex);
+        m_doneQueue.clear();
+    }
     std::promise<bool> ready;
     std::future<bool> result = ready.get_future();
     DWORD hookError = 0; // 훅 스레드의 GetLastError (promise 가 넘겨주는 순간 이전에 쓰므로 메인에서 읽어도 안전)
@@ -200,6 +219,12 @@ void GlobalInput::Stop()
     PostThreadMessageW(m_threadId, WM_QUIT, 0, 0);
     m_thread.join();
     g_instance = nullptr;
+    // 시작만 하고 끝나지 못한 제스처는 취소로 알린다 (스레드가 끝났으니 경합 없음. 이벤트 큐는 더 안 돌 수 있어 직접 부른다)
+    if (m_active >= 0 && !m_fired) {
+        const size_t index = static_cast<size_t>(m_active);
+        m_active = -1;
+        if (index < m_bindings.size() && m_bindings[index].onCancel) m_bindings[index].onCancel();
+    }
 #endif
 }
 
@@ -224,6 +249,7 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
     }
 
     if (!bit) { // 이동·휠은 그대로 통과 (이동을 막으면 커서가 멈춘다)
+        if (message == WM_MOUSEMOVE && m_active >= 0 && !m_fired) AddPathPoint(x, y, SDL_GetTicksNS()); // 제스처 중(뗌 전)이면 궤적에 기록
         if (m_pending && (std::abs(x - m_pendingX) > kPendingMovePx || std::abs(y - m_pendingY) > kPendingMovePx))
             FlushPending(false); // 한 버튼으로 끄는 중 → 원래 동작(Ctrl+끌기 등)으로 돌려준다
         return false;
@@ -241,14 +267,23 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
                 const Binding& b = m_bindings[i];
                 if ((b.buttons & bit) && (b.buttons & m_pending) && (m_down & b.buttons) == b.buttons && ModsHeld(b.mods)) {
                     m_active = static_cast<int>(i); // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작
-                    m_activeTick = GetTickCount64();
+                    m_activeTick = SDL_GetTicksNS();
                     m_fired = false;
                     m_swallowed = m_pending | bit;
                     m_startX = m_pendingX;
                     m_startY = m_pendingY;
+                    m_path.clear();
+                    m_path.push_back({ m_startX, m_startY, 0 });
                     m_pending = 0;
                     if (m_timer) KillTimer(nullptr, m_timer);
                     m_timer = 0;
+                    if (b.onBegin) { // 시작 알림: 메인 스레드에서 콜백 (code 의 kBeginFlag 로 구분)
+                        SDL_Event ev{};
+                        ev.type = m_eventType;
+                        ev.user.code = static_cast<Sint32>(i) | kBeginFlag;
+                        ev.user.data1 = PackPoint(m_startX, m_startY);
+                        SDL_PushEvent(&ev);
+                    }
                     return true;
                 }
             }
@@ -294,13 +329,23 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
     }
     const Binding& b = m_bindings[static_cast<size_t>(m_active)];
     if (!m_fired && (b.buttons & bit)) {
-        m_fired = true;
+        const uint64_t releaseNs = SDL_GetTicksNS(); // 뗀 순간 (훅에서 직접 — 메인 루프 지연과 무관)
+        AddPathPoint(x, y, releaseNs, true); // 뗀 지점을 마지막 점으로
+        m_fired = true;                      // 이후 움직임은 궤적에 더하지 않는다
+        {
+            std::lock_guard<std::mutex> lock(m_doneMutex);
+            m_doneQueue.push_back({ std::move(m_path), m_activeTick, releaseNs });
+        }
+        m_path = {};
         SDL_Event ev{};
         ev.type = m_eventType;
         ev.user.code = m_active;
         ev.user.data1 = PackPoint(m_startX, m_startY);
         ev.user.data2 = PackPoint(x, y);
-        SDL_PushEvent(&ev);
+        if (!SDL_PushEvent(&ev)) { // 이벤트를 못 넣었으면 대기열에도 남기지 않는다 (끝 이벤트와 1:1)
+            std::lock_guard<std::mutex> lock(m_doneMutex);
+            m_doneQueue.pop_back();
+        }
     }
     const bool swallow = (m_swallowed & bit) != 0;
     m_swallowed &= ~bit;
@@ -345,8 +390,9 @@ void GlobalInput::Reconcile(uint32_t bit)
     const uint32_t trusted = m_swallowed | m_pending | m_injectQueued | bit;
     m_down = (m_down & trusted) | (PhysicalButtons() & ~trusted);
     // 2) 제스처가 비정상적으로 오래 이어지면 뗌을 놓친 것으로 보고 푼다 (안 그러면 이후 모든 클릭을 삼킨다)
-    if (m_active >= 0 && GetTickCount64() - m_activeTick > kGestureStaleMs) {
+    if (m_active >= 0 && (SDL_GetTicksNS() - m_activeTick) / 1'000'000u > kGestureStaleMs) {
         CE_LOGW(Input, "전역 입력: 제스처의 뗌을 놓친 것으로 보고 상태를 초기화합니다");
+        EmitCancel(); // 아직 끝나지 못한 제스처면 게임에 취소를 알린다 (m_active 를 지우기 전에)
         m_down &= ~m_swallowed;
         m_swallowed = 0;
         m_active = -1;
@@ -379,9 +425,31 @@ bool GlobalInput::Dispatch(const SDL_Event& event)
 {
 #ifdef _WIN32
     if (!m_eventType || event.type != m_eventType) return false;
-    const auto index = static_cast<size_t>(event.user.code);
+    const bool begin = (event.user.code & kBeginFlag) != 0;
+    const bool cancel = (event.user.code & kCancelFlag) != 0;
+    const auto index = static_cast<size_t>(event.user.code & ~(kBeginFlag | kCancelFlag));
+    if (cancel) {
+        if (index < m_bindings.size() && m_bindings[index].onCancel) m_bindings[index].onCancel();
+        return true;
+    }
+    if (begin) {
+        int x = 0, y = 0;
+        UnpackPoint(event.user.data1, x, y);
+        if (index < m_bindings.size() && m_bindings[index].onBegin) m_bindings[index].onBegin(x, y);
+        return true;
+    }
+    MouseChord c;
+    {
+        std::lock_guard<std::mutex> lock(m_doneMutex); // 끝 이벤트마다 궤적이 하나씩 대기열에 있다
+        if (!m_doneQueue.empty()) {
+            Done& d = m_doneQueue.front();
+            c.path = std::move(d.path);
+            c.beginTicksNs = d.beginNs;
+            c.releaseTicksNs = d.releaseNs;
+            m_doneQueue.pop_front();
+        }
+    }
     if (index < m_bindings.size() && m_bindings[index].callback) {
-        MouseChord c;
         UnpackPoint(event.user.data1, c.startX, c.startY);
         UnpackPoint(event.user.data2, c.endX, c.endY);
         m_bindings[index].callback(c);
@@ -390,6 +458,26 @@ bool GlobalInput::Dispatch(const SDL_Event& event)
 #else
     (void)event;
     return false;
+#endif
+}
+
+void GlobalInput::AddPathPoint(int x, int y, uint64_t nowNs, bool last)
+{
+#ifdef _WIN32
+    if (m_fired) return; // 이미 끝난 제스처
+    const uint64_t dt = nowNs > m_activeTick ? (nowNs - m_activeTick) / 1'000'000u : 0u; // ms (SDL_GetTicksNS 는 단조·스레드 안전)
+    const auto t = static_cast<uint32_t>(std::min<uint64_t>(dt, 0xFFFFFFFFu));
+    if (m_path.size() >= kMaxPathPoints) {
+        // 가득 참: 한 칸 건너 솎아 절반으로 줄인다 (처음·마지막 점은 유지). 이후 점은 계속 쌓인다
+        size_t w = 1;
+        for (size_t r = 2; r < m_path.size(); r += 2) m_path[w++] = m_path[r];
+        if ((m_path.size() - 1) % 2 != 0) m_path[w++] = m_path.back(); // 남긴 것은 짝수 번째 — 마지막이 홀수 번째면 따로 유지
+        m_path.resize(w);
+    }
+    if (!last && !m_path.empty() && m_path.back().x == x && m_path.back().y == y) return; // 제자리 중복은 건너뜀
+    m_path.push_back({ x, y, t });
+#else
+    (void)x; (void)y; (void)nowNs; (void)last;
 #endif
 }
 

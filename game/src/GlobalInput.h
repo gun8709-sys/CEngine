@@ -1,7 +1,9 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -23,17 +25,31 @@ public:
     enum : uint32_t { kModCtrl = 1, kModShift = 2, kModAlt = 4, kModWin = 8 };
     enum : uint32_t { kMouseLeft = 1, kMouseRight = 2, kMouseMiddle = 4, kMouseX1 = 8, kMouseX2 = 16 };
 
+    // 제스처 중 커서 궤적의 한 점 (WM_MOUSEMOVE 마다 기록, 시작점·뗀 지점 포함)
+    struct PathPoint
+    {
+        int      x = 0, y = 0; // 화면 물리 px
+        uint32_t tMs = 0;      // 제스처 시작 기준 경과 시간 (ms)
+    };
+    static constexpr size_t kMaxPathPoints = 2000; // 넘치면 한 칸 건너 솎아 낸다 (모양·마지막 구간은 유지)
+
     struct MouseChord
     {
         int startX = 0, startY = 0; // 제스처 시작 커서 (화면 물리 px)
         int endX = 0, endY = 0;     // 버튼을 뗀 순간의 커서
+        uint64_t beginTicksNs = 0;   // 조합이 완성된 순간 (SDL_GetTicksNS 시계, 훅 스레드에서 잼)
+        uint64_t releaseTicksNs = 0; // 버튼을 뗀 순간 (같은 시계). 0 이면 호출한 쪽이 지금 시각으로 채운다 (가짜 입력)
+        std::vector<PathPoint> path; // 시작~끝 커서 궤적 (시간 순, 최대 kMaxPathPoints). 훅 스레드가 모아 이벤트와 함께 넘긴다
     };
     using ChordCallback = std::function<void(const MouseChord&)>;
+    using BeginCallback = std::function<void(int x, int y)>; // 조합이 완성된 순간 (메인 스레드). 누른 채 조준·낚싯대 표시용
+    using CancelCallback = std::function<void()>;              // 조합이 시작됐지만 뗌 없이 끝났다 (놓친 뗌으로 상태 초기화·Stop). 메인 스레드
 
     ~GlobalInput() { Stop(); }
 
-    // Start() 전에 등록한다. mods = kMod* 조합, buttons = kMouse* 조합(2개 이상 권장)
-    void BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback);
+    // Start() 전에 등록한다. mods = kMod* 조합, buttons = kMouse* 조합(2개 이상 권장).
+    // onBegin 이 있으면 조합이 시작될 때(버튼을 누르고 있는 동안) 한 번 불린다
+    void BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin = nullptr, CancelCallback onCancel = nullptr);
 
     bool Start();
     void Stop();
@@ -47,14 +63,20 @@ private:
         uint32_t      mods = 0;
         uint32_t      buttons = 0;
         ChordCallback callback;
+        BeginCallback onBegin;
+        CancelCallback onCancel;
     };
 
 public: // 훅 스레드(cpp 내부)에서 호출
     bool OnMouse(uint32_t message, uint32_t mouseData, int x, int y); // true = 입력 삼킴
     void FlushPending(bool withRelease);                              // 보류한 누름(+뗌)을 다시 보낸다
     void OnTimer();
+    void AddPathPoint(int x, int y, uint64_t nowNs, bool last = false); // 제스처 궤적에 한 점 추가 (가득 차면 솎아 냄). last = 뗀 지점이라 반드시 남김. 이미 끝난(fired) 제스처에는 더하지 않는다
 
 private:
+    static constexpr int kBeginFlag = 0x10000; // 이벤트 code 에 이 비트가 있으면 "조합 시작" 알림
+    static constexpr int kCancelFlag = 0x20000; // 이 비트가 있으면 "조합 취소" 알림
+    void            EmitCancel();            // 시작한 채 끝나지 못한 제스처를 취소로 알린다 (훅 스레드)
     void            Reconcile(uint32_t bit); // 놓친 뗌으로 꼬인 상태를 실제 버튼 상태·경과 시간으로 바로잡는다 (누름 직전)
     static uint32_t PhysicalButtons();       // GetAsyncKeyState 로 읽은 논리 버튼(kMouse*) 상태
 
@@ -66,7 +88,8 @@ private:
     // 훅 스레드 전용 상태
     uint32_t             m_down = 0;      // 지금 눌린 버튼
     int                  m_active = -1;   // 진행 중인 바인딩 인덱스
-    uint64_t             m_activeTick = 0; // 제스처 시작 시각 (GetTickCount64)
+    uint64_t             m_activeTick = 0; // 제스처 시작 시각 (SDL_GetTicksNS)
+    std::vector<PathPoint> m_path;        // 진행 중인 제스처의 커서 궤적
     bool                 m_fired = false;
     uint32_t             m_swallowed = 0; // 누름을 삼켜서 뗌도 삼켜야 하는 버튼
     int                  m_startX = 0, m_startY = 0;
@@ -74,6 +97,14 @@ private:
     uint64_t             m_pendingTick = 0;
     int                  m_pendingX = 0, m_pendingY = 0;
     uintptr_t            m_timer = 0;
+    // 끝난 제스처의 궤적을 메인 스레드로 넘기는 대기열 (끝 이벤트 하나당 하나, 순서대로)
+    std::mutex                          m_doneMutex;
+    struct Done
+    {
+        std::vector<PathPoint> path;
+        uint64_t               beginNs = 0, releaseNs = 0;
+    };
+    std::deque<Done>                    m_doneQueue;
     uint32_t             m_injectQueued = 0; // 다시 보낼 누름이 아직 훅 스레드 큐에 있는 버튼 (진짜 뗌이 앞지르지 않게)
 };
 
