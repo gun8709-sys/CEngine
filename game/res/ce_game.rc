@@ -1,0 +1,33 @@
+// ce_game(엔진 공용 개발 런타임)의 리소스. 게임 전용 아이콘·트레이 이미지는 두지 않는다 — 전용 실행 파일(ce_add_project_game)이 자기 것을 넣는다.
+#pragma code_page(65001)
+#include <winres.h>
+
+LANGUAGE LANG_KOREAN, SUBLANG_DEFAULT
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "CompanyName", "CustomEngine"
+            VALUE "FileDescription", "CustomEngine 게임 런타임 (개발용)"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "ce_game"
+            VALUE "OriginalFilename", "ce_game.exe"
+            VALUE "ProductName", "CustomEngine"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x412, 1200
+    END
+END

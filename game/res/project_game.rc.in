@@ -1,0 +1,35 @@
+// 프로젝트별 전용 게임 실행 파일의 리소스 (cmake/ProjectGame.cmake 의 ce_add_project_game 이 값을 채워 만든다)
+#pragma code_page(65001)
+#include <winres.h>
+#include "@CE_RC_RESOURCE_HEADER@"
+
+@CE_RC_RESOURCES@
+LANGUAGE LANG_KOREAN, SUBLANG_DEFAULT
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @CE_RC_VERSION_COMMA@
+ PRODUCTVERSION @CE_RC_VERSION_COMMA@
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "CompanyName", "@CE_RC_COMPANY@"
+            VALUE "FileDescription", "@CE_RC_DESCRIPTION@"
+            VALUE "FileVersion", "@CE_RC_VERSION_DOT@"
+            VALUE "InternalName", "@CE_RC_INTERNAL_NAME@"
+            VALUE "OriginalFilename", "@CE_RC_ORIGINAL_FILENAME@"
+            VALUE "ProductName", "@CE_RC_PRODUCT_NAME@"
+            VALUE "ProductVersion", "@CE_RC_VERSION_DOT@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x412, 1200
+    END
+END

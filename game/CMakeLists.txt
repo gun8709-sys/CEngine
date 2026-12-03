@@ -9,7 +9,6 @@ set(CE_GAME_SOURCES
     src/IApp.h)
 if(WIN32)
     list(APPEND CE_GAME_SOURCES
-       
         src/PipApp.h
         src/PipApp.cpp
         src/GlobalInput.h
@@ -51,23 +50,40 @@ elseif(IOS)
     endif()
     set(CE_GAME_TARGET ce_game)
 else()
-    add_executable(ce_game WIN32 ${CE_GAME_SOURCES})
-    set(CE_GAME_TARGET ce_game)
+    # 데스크톱: main.cpp 와 리소스만 실행 파일마다 따로 컴파일하고, 나머지 소스는 코어 오브젝트 라이브러리로 한 번만 컴파일해 모든 실행 파일이 나눈다
+    # (ce_game 과 프로젝트별 전용 실행 파일 — cmake/ProjectGame.cmake 의 ce_add_project_game)
+    set(CE_GAME_CORE_SOURCES ${CE_GAME_SOURCES})
+    list(REMOVE_ITEM CE_GAME_CORE_SOURCES src/main.cpp)
+    add_library(ce_game_core OBJECT ${CE_GAME_CORE_SOURCES})
+    set_target_properties(ce_game_core PROPERTIES FOLDER "Game")
+    set(CE_GAME_USE_CORE TRUE)
+    set(CE_GAME_TARGET ce_game_core)
+    set(CE_GAME_VIS PUBLIC) # 코어의 링크·정의·포함 경로는 실행 파일에도 전해진다
+    add_executable(ce_game WIN32 src/main.cpp res/ce_game.rc)
+    target_link_libraries(ce_game PRIVATE ce_game_core)
+endif()
+if(NOT CE_GAME_VIS)
+    set(CE_GAME_VIS PRIVATE)
 endif()
 
-target_link_libraries(${CE_GAME_TARGET} PRIVATE ce_engine)
+target_link_libraries(${CE_GAME_TARGET} ${CE_GAME_VIS} ce_engine)
 # 개발 도구 (게임 내장 MCP 서버: 입력 재현·상태·캡처, docs/DEV_TOOLS.md) — Debug·Release(Development) 에만. Shipping(출시용)은 빼고 링크도 안 한다
 if(TARGET ce_devtools)
     target_sources(${CE_GAME_TARGET} PRIVATE src/GameDevServer.h src/GameDevServer.cpp)
-    target_link_libraries(${CE_GAME_TARGET} PRIVATE $<$<NOT:$<CONFIG:Shipping>>:ce_devtools>)
-    target_compile_definitions(${CE_GAME_TARGET} PRIVATE CE_WITH_DEV_TOOLS=$<IF:$<CONFIG:Shipping>,0,1>)
+    target_link_libraries(${CE_GAME_TARGET} ${CE_GAME_VIS} $<$<NOT:$<CONFIG:Shipping>>:ce_devtools>)
+    target_compile_definitions(${CE_GAME_TARGET} ${CE_GAME_VIS} CE_WITH_DEV_TOOLS=$<IF:$<CONFIG:Shipping>,0,1>)
 else()
-    target_compile_definitions(${CE_GAME_TARGET} PRIVATE CE_WITH_DEV_TOOLS=0)
+    target_compile_definitions(${CE_GAME_TARGET} ${CE_GAME_VIS} CE_WITH_DEV_TOOLS=0)
 endif()
 if(MSVC)
     target_compile_options(${CE_GAME_TARGET} PRIVATE /W4 /utf-8)
 endif()
-if(NOT ANDROID AND NOT IOS)
+if(CE_GAME_USE_CORE)
+    target_compile_options(ce_game PRIVATE /W4 /utf-8)
+    ce_use_shaders(ce_game)
+    # 프로젝트별 전용 실행 파일 (같은 코어를 쓰고 시작 모드·아이콘·버전 정보만 다르다). 함수 정의: cmake/ProjectGame.cmake
+    include(${CE_ENGINE_DIR}/cmake/ProjectGame.cmake)
+elseif(NOT ANDROID AND NOT IOS)
     ce_use_shaders(${CE_GAME_TARGET})
 else()
     add_dependencies(${CE_GAME_TARGET} ce_shaders)

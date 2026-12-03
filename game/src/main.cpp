@@ -3,6 +3,8 @@
 //   공통: --scene <경로.scene> (에디터가 Standalone/PIP/트레이 실행 시 현재 씬을 임시 저장해 넘긴다)
 //   ce_game.exe --pip     : 테두리 없는 투명 오버레이 창에 녹색 큐브만 (PIP 모드)
 //   ce_game.exe --tray    : 트레이 아이콘으로 상주, Ctrl+좌+우 클릭 드래그 후 떼면 그 지점에 PIP
+//   프로젝트별 전용 실행 파일(cmake/ProjectGame.cmake 의 ce_add_project_game)은 CE_GAME_FIXED_MODE 로 시작 모드가 고정돼 인자 없이 그 앱을 띄운다.
+//                           --pip·--tray 인자는 그대로 받는다 (고정 모드와 같은 뜻이면 무해). 나머지 개발 인자(--mcp-port)도 같다
 //   PIP 옵션: --lock-size (크기 잠금), --pip-buttons min,close|min|close|none (창 버튼), --pip-buttons-left (버튼 왼쪽 위)
 //   개발 빌드(Debug·Development)만: 게임 MCP 127.0.0.1:8766 (--mcp-port N, --no-mcp) — docs/DEV_TOOLS.md
 #define SDL_MAIN_USE_CALLBACKS 1
@@ -25,6 +27,11 @@
 #include "ce/Project.h"
 
 using namespace ce::game;
+
+// 전용 실행 파일의 고정 시작 모드: 0 = 없음(인자로 고른다), 1 = pip, 2 = tray
+#ifndef CE_GAME_FIXED_MODE
+#define CE_GAME_FIXED_MODE 0
+#endif
 
 namespace {
 #ifdef _WIN32
@@ -83,7 +90,7 @@ void StopQuitWatch()
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 {
-    bool pip = false, tray = false;
+    bool pip = CE_GAME_FIXED_MODE == 1, tray = CE_GAME_FIXED_MODE == 2;
     for (int i = 1; i < argc; ++i)
         if (SDL_strcmp(argv[i], "--pip") == 0) pip = true;
         else if (SDL_strcmp(argv[i], "--tray") == 0) tray = true;
