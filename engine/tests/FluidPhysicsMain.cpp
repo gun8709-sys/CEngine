@@ -55,6 +55,118 @@ struct Sim
 };
 } // namespace
 
+
+namespace {
+// 몸 하나(3 cm 상자)를 컨테이너 안에서 굴린다 — 적대적 리뷰 회귀 시험 공용
+float MeanSurfaceY(const Fluid& f)
+{
+    double sum = 0;
+    for (const Vec3& p : f.Positions()) sum += p.y;
+    return static_cast<float>(sum / static_cast<double>(f.Positions().size()));
+}
+
+void ReviewCouplingTests()
+{
+    const float dt = 1.0f / 60.0f;
+    // 정적 몸도 물을 밀어낸다 (반길이 5 cm 상자 안 입자 수: 동적과 정적이 둘 다 작아야 한다. 이전: 동적 9개 / 정적 56개)
+    {
+        Sim s(4000);
+        Body3D d;
+        d.shapes.push_back(Shape3D::MakeBox({ 0.05f, 0.05f, 0.05f }));
+        d.density = 2500;
+        d.pos = { -0.2f, -0.11f, 0 };
+        s.phys.AddBody(d);
+        Body3D st = d;
+        st.isStatic = true;
+        st.pos = { 0.2f, -0.11f, 0 };
+        const int sid = s.phys.AddBody(st);
+        for (int i = 0; i < 120; ++i) s.Step(dt);
+        int inside[2] = { 0, 0 };
+        for (const Vec3& p : s.fluid.Positions())
+            for (int k = 0; k < 2; ++k) {
+                const Vec3 c{ k ? 0.2f : -0.2f, -0.11f, 0 };
+                if (std::fabs(p.x - c.x) < 0.045f && std::fabs(p.y - c.y) < 0.045f && std::fabs(p.z - c.z) < 0.045f) ++inside[k];
+            }
+        Check(inside[1] <= 15 && inside[1] <= inside[0] + 5, "연동: 정적 몸도 물을 밀어냄 (반길이 5cm 상자 안 입자 수)", F("동적 %.0f개 / 정적 %.0f개 (이전 9 / 56)", inside[0], inside[1]));
+        Check(s.phys.Get(sid).submergedFraction == 0.0f && s.phys.Get(sid).pos.y == -0.11f, "연동: 정적 몸은 힘을 받지 않음 (위치 불변)");
+    }
+    // 바닥에 가라앉은 몸이 잠든다 (유체 힘의 변화량으로만 깨움). 이전: 마지막 3초 중 6/180 프레임만 잠듦
+    {
+        Sim s(3000);
+        const int id = s.AddBox(2500.0f, { 0, -0.13f, 0 });
+        int slept = 0;
+        for (int i = 0; i < 360; ++i) {
+            s.Step(dt);
+            if (i >= 180) slept += s.phys.Get(id).sleeping ? 1 : 0;
+        }
+        Check(slept >= 150, "연동: 물속 바닥에 가라앉은 몸이 잠든다 (마지막 3초)", F("sleeping %.0f/180 프레임 (이전 6/180)", slept));
+        // 잠든 몸 옆 물이 크게 움직이면(밀도 변화) 깨어난다
+        s.fluid.ApplyImpulse({ 0, -0.13f, 0 }, 0.3f, { 3.0f, 0, 0 });
+        bool woke = false;
+        for (int i = 0; i < 60; ++i) { s.Step(dt); woke = woke || !s.phys.Get(id).sleeping; }
+        Check(woke, "연동: 잠든 몸이 물의 큰 교란에는 다시 깨어난다");
+    }
+    // 앵커 몸: 부력은 주지 않고 항력만 (중력을 안 받으므로) — 물과 밀도가 같은 앵커 캡슐이 뿌리에서 늘어나지 않는다. 이전: 0.157 m
+    {
+        Sim s(3000);
+        Body3D b;
+        b.shapes.push_back(Shape3D::MakeCapsule(0.01f, 0.04f));
+        b.density = 1000;
+        b.pos = { 0, -0.16f + 0.05f + 0.001f, 0 };
+        b.anchored = true;
+        b.anchorPoint = { 0, -0.05f, 0 };
+        b.anchorRoot = { 0, -0.159f, 0 };
+        const int id = s.phys.AddBody(b);
+        for (int i = 0; i < 180; ++i) s.Step(dt);
+        const float dy = s.phys.Get(id).pos.y - b.pos.y;
+        Check(std::fabs(dy) < 0.01f, "연동: 앵커 캡슐(밀도 = 물)이 부력으로 뿌리에서 늘어나지 않음", F("늘어남 %.4f m (이전 0.157)", static_cast<double>(dy)));
+    }
+    // 밀도 0.5 인 6 cm 상자: 바닥에서 떠올라 수면 위로 튀지 않고 수면 부근(±3 cm)에 정착 (선형 약한 항력·관성 무시로 천장까지 솟구치던 문제)
+    {
+        Sim s(4000);
+        Body3D b;
+        b.shapes.push_back(Shape3D::MakeBox({ 0.03f, 0.03f, 0.03f }));
+        b.density = 500;
+        b.pos = { 0, -0.13f, 0 };
+        const int id = s.phys.AddBody(b);
+        float maxY = -1;
+        double lastMean = 0;
+        int lastN = 0;
+        for (int i = 0; i < 60 * 8; ++i) {
+            s.Step(dt);
+            maxY = std::max(maxY, s.phys.Get(id).pos.y);
+            if (i >= 60 * 6) { lastMean += s.phys.Get(id).pos.y; ++lastN; }
+        }
+        lastMean /= lastN;
+        const float surf = MeanSurfaceY(s.fluid); // 평균 입자 높이 (참고용)
+        (void)surf;
+        Check(maxY < 0.064f + 0.06f && std::fabs(lastMean - 0.064) < 0.03, "연동: 밀도 0.5 상자는 바닥에서 떠올라도 천장까지 솟구치지 않고(최고 y < 수면+6cm) 수면 부근(±3cm)에 정착", F("최고 y %.3f, 마지막 2초 평균 y %.3f (수면 0.064)", static_cast<double>(maxY), lastMean));
+    }
+    // 가속하는 컨테이너: 물과 같은 밀도의 몸은 컨테이너가 가속해도(관성력) 같은 조건의 가속 없는 대조와 같은 곳에 머문다 (관성력에 의한 부력 보정)
+    {
+        auto run = [&](bool accel, Vec3& out) {
+            Sim s(3000);
+            const int id = s.AddBox(1000.0f, { 0, -0.02f, 0 });
+            for (int i = 0; i < 90; ++i) s.Step(dt);
+            float vy = 0;
+            Vec3 pc{ 0, 0, 0 };
+            for (int i = 0; i < 30; ++i) {
+                if (accel) { vy += 2.0f * dt; pc.y += vy * dt; }
+                s.fluid.SetContainerPose({ pc, Quat{} });
+                s.phys.SetFrame(pc, Quat{}, { 0, vy, 0 }, { 0, 0, 0 });
+                s.Step(dt);
+            }
+            out = s.phys.Get(id).pos;
+        };
+        Vec3 a, c;
+        run(true, a);
+        run(false, c);
+        Check(std::fabs(a.y - c.y) < 0.02f && std::fabs(a.x - c.x) < 0.02f, "연동: 위로 2 m/s^2 가속하는 컨테이너에서 물과 같은 밀도의 몸이 가속 없는 대조와 같은 곳에 머문다 (관성력 부력 보정)",
+              F("가속 y %.4f / 대조 y %.4f (차 %.4f m)", static_cast<double>(a.y), static_cast<double>(c.y), static_cast<double>(a.y - c.y)));
+    }
+}
+} // namespace
+
 void CouplingTests()
 {
     const float dt = 1.0f / 60.0f;
@@ -103,6 +215,7 @@ void CouplingTests()
         const bool finite = std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
         Check(finite && std::fabs(p.y) <= kHalf.y + 0.01f && s.fluid.CountOutside(0.0f) == 0 && p.y > 0.05f, "연동: 뒤집은 수조에서 몸은 새 바닥(로컬 위쪽)으로, 밖으로 안 나감", F("로컬 y=%.3f 밖 %.0f", p.y, static_cast<double>(s.fluid.CountOutside(0.0f))));
     }
+    ReviewCouplingTests();
     // 결정론: 같은 입력이면 몸 상태도 같다
     {
         Sim a, b;

@@ -41,6 +41,8 @@ constexpr uint32_t kStaticMeshBase = 0x10000u;
 
 inline float Clampf(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
 inline bool  Finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+// 현재 접촉 생성 중인 몸의 투기 거리 (몸이 빠를수록 크다: max(kMargin, 속도·h 등)). Gen 이 몸마다 정하고 접촉 함수들이 읽는다
+thread_local float g_margin = kMargin;
 
 // ---- 3x3 행렬 (열 우선) ----
 struct Mat3
@@ -277,7 +279,7 @@ bool SphereBox(const Vec3& p, float r, const ShapeW& bx, Vec3& nBoxToSphere, flo
     if (d2 > 1e-12f)
     {
         const float dist = std::sqrt(d2);
-        if (dist > r + kMargin) return false;
+        if (dist > r + g_margin) return false;
         nl = e * (1.0f / dist); depth = r - dist; pl = cl;
     }
     else
@@ -327,7 +329,7 @@ void CapCap(const ShapeW& A, const ShapeW& B, RawList& out)
                     const float tb = Clampf(Dot(pa - B.p0, v), 0, l2);
                     const Vec3 pb = B.p0 + v * tb;
                     Vec3 dd = pb - pa; const float dist = Length(dd);
-                    if (dist > rr + kMargin) continue;
+                    if (dist > rr + g_margin) continue;
                     Vec3 n;
                     if (dist > 1e-6f) n = dd * (1.0f / dist);
                     else { n = Cross(u, Vec3{ 0, 1, 0 }); if (Length(n) < 1e-3f) n = Cross(u, Vec3{ 1, 0, 0 }); n = Normalize(n); }
@@ -340,7 +342,7 @@ void CapCap(const ShapeW& A, const ShapeW& B, RawList& out)
     float s, t; Vec3 ca, cb;
     ClosestSegSeg(A.p0, A.p1, B.p0, B.p1, s, t, ca, cb);
     const Vec3 dd = cb - ca; const float dist = Length(dd);
-    if (dist > rr + kMargin) return;
+    if (dist > rr + g_margin) return;
     Vec3 n;
     if (dist > 1e-6f) n = dd * (1.0f / dist);
     else { n = Normalize(Cross(d1, d2)); if (Length(n) < 0.5f) n = { 0, 1, 0 }; }
@@ -404,14 +406,14 @@ void BoxBox(const ShapeW& A, const ShapeW& B, RawList& out)
     {
         const float rB = hb[0] * std::fabs(Dot(Ax[i], Bx[0])) + hb[1] * std::fabs(Dot(Ax[i], Bx[1])) + hb[2] * std::fabs(Dot(Ax[i], Bx[2]));
         const float ov = ha[i] + rB - std::fabs(Dot(T, Ax[i]));
-        if (ov < -kMargin) return;
+        if (ov < -g_margin) return;
         if (ov < bestFace) { bestFace = ov; faceIdx = i; faceIsA = true; }
     }
     for (int j = 0; j < 3; ++j)
     {
         const float rA = ha[0] * std::fabs(Dot(Bx[j], Ax[0])) + ha[1] * std::fabs(Dot(Bx[j], Ax[1])) + ha[2] * std::fabs(Dot(Bx[j], Ax[2]));
         const float ov = hb[j] + rA - std::fabs(Dot(T, Bx[j]));
-        if (ov < -kMargin) return;
+        if (ov < -g_margin) return;
         if (ov < bestFace - 1e-5f) { bestFace = ov; faceIdx = j; faceIsA = false; }
     }
     float bestEdge = 1e30f; int ei = 0, ej = 0; Vec3 edgeN;
@@ -425,7 +427,7 @@ void BoxBox(const ShapeW& A, const ShapeW& B, RawList& out)
             const float rA = ha[0] * std::fabs(Dot(L, Ax[0])) + ha[1] * std::fabs(Dot(L, Ax[1])) + ha[2] * std::fabs(Dot(L, Ax[2]));
             const float rB = hb[0] * std::fabs(Dot(L, Bx[0])) + hb[1] * std::fabs(Dot(L, Bx[1])) + hb[2] * std::fabs(Dot(L, Bx[2]));
             const float ov = rA + rB - std::fabs(Dot(T, L));
-            if (ov < -kMargin) return;
+            if (ov < -g_margin) return;
             if (ov < bestEdge) { bestEdge = ov; ei = i; ej = j; edgeN = L; }
         }
 
@@ -492,7 +494,7 @@ void BoxBox(const ShapeW& A, const ShapeW& B, RawList& out)
     for (int i = 0; i < np; ++i)
     {
         const float dist = Dot(poly[i], refN) - refOff;
-        if (-dist < -kMargin) continue;
+        if (-dist < -g_margin) continue;
         pts[npt++] = { poly[i] - refN * (dist * 0.5f), -dist };
     }
     if (npt == 0) return;
@@ -569,7 +571,7 @@ bool CapTri(const ShapeW& s, const Vec3& a, const Vec3& b, const Vec3& c, const 
         }
     }
     const float dist = std::sqrt(best);
-    if (dist > s.r + kMargin) return false;
+    if (dist > s.r + g_margin) return false;
     Vec3 nts; // 삼각형 → 형상
     if (dist > 1e-6f) nts = (bs - bt) * (1.0f / dist);
     else nts = Dot(s.c - a, N) >= 0 ? N : -N;
@@ -592,7 +594,7 @@ void BoxTri(const ShapeW& bx, const Vec3& a, const Vec3& b, const Vec3& c, const
     {
         const float sd = Dot(p - a, Nc);
         const float depth = -sd;
-        if (depth < -kMargin || depth > maxDepth) return;
+        if (depth < -g_margin || depth > maxDepth) return;
         const Vec3 pp = p - Nc * sd;
         if (!PointInTri(pp, a, b, c, N, 1e-3f)) return;
         out.push_back({ pp + Nc * (depth * 0.5f), -Nc, depth });
@@ -606,7 +608,7 @@ void BoxTri(const ShapeW& bx, const Vec3& a, const Vec3& b, const Vec3& c, const
     for (int i = 0; i < 3; ++i)
     {
         Vec3 nbs, pt; float depth;
-        if (SphereBox(*tv[i], 0.0f, bx, nbs, depth, pt) && depth > -kMargin && depth < maxDepth) out.push_back({ pt, nbs, depth });
+        if (SphereBox(*tv[i], 0.0f, bx, nbs, depth, pt) && depth > -g_margin && depth < maxDepth) out.push_back({ pt, nbs, depth });
     }
 }
 
@@ -801,6 +803,8 @@ struct Slot
     Vec3 lastPos; Quat lastRot;
     Vec3 sleepAmb;
     bool touching = false;
+    // 유체: 마지막 ApplyFluid 의 유체 가속도(선·각)와 잠들 때의 값 — 잠든 몸은 이 값이 바뀔 때만 깨운다 (바닥 지지가 중력·부력을 상쇄하므로)
+    Vec3 lastFluidAcc, lastFluidAlpha, sleepFluidAcc, sleepFluidAlpha;
     // 작업 상태 (Step 중)
     Vec3 c; Quat q; Vec3 v, w, vp, wp;
     Mat3 R, invIw = Zero3();
@@ -1031,7 +1035,7 @@ struct Physics3D::Impl
             if (ok) s.sleepT += h; else s.sleepT = 0;
             if (s.sleepT >= kSleepTime)
             {
-                s.b.sleeping = true; s.v = s.w = Vec3{ 0, 0, 0 }; s.sleepAmb = amb;
+                s.b.sleeping = true; s.v = s.w = Vec3{ 0, 0, 0 }; s.sleepAmb = amb; s.sleepFluidAcc = s.lastFluidAcc; s.sleepFluidAlpha = s.lastFluidAlpha;
                 s.effInvM = 0; s.effInvIw = Zero3();
             }
         }
@@ -1071,7 +1075,15 @@ struct Physics3D::Impl
         return Dot(s.v, s.v) > kWakeLin * kWakeLin || Dot(s.w, s.w) > kWakeAng * kWakeAng;
     }
 
-    void Gen(float)
+    // 몸의 투기 거리: 한 하위 스텝에 움직일 거리 이상 (얇은 정적 메시·상자를 한 스텝에 건너뛰지 못하게)
+    static float BodyMargin(const Slot& s, float h)
+    {
+        const Vec3 e = (s.mx - s.mn) * 0.5f;
+        const float mv = (Length(s.v) + Length(s.w) * Length(e)) * h;
+        return std::min(std::max(kMargin, mv), 0.5f);
+    }
+
+    void Gen(float h)
     {
         prev.swap(cons);
         cons.clear();
@@ -1080,6 +1092,7 @@ struct Physics3D::Impl
             const int ia = ids[ii];
             Slot& A = slots[static_cast<size_t>(ia)];
             const bool aAct = A.Dyn() && !A.b.sleeping;
+            const float mA = aAct ? BodyMargin(A, h) : kMargin;
             // 정적 충돌체·컨테이너: 깨어 있는 동적 몸만
             if (aAct)
             {
@@ -1090,14 +1103,16 @@ struct Physics3D::Impl
                     ShapeBounds(sa, smn, smx);
                     for (size_t bi = 0; bi < sboxes.size(); ++bi)
                     {
-                        if (!Overlap(smn, smx, sboxes[bi].mn, sboxes[bi].mx, kMargin)) continue;
+                        if (!Overlap(smn, smx, sboxes[bi].mn, sboxes[bi].mx, mA)) continue;
+                        g_margin = mA;
                         raws.clear();
                         Collide(sa, sboxes[bi].sw, raws);
                         for (const Raw& r : raws) { AddCon(ia, -1, static_cast<uint32_t>(si), kStaticBoxBase + static_cast<uint32_t>(bi), r); A.touching = true; }
                     }
                     if (!mesh.Empty())
                     {
-                        mesh.Query(smn - Vec3{ kMargin, kMargin, kMargin }, smx + Vec3{ kMargin, kMargin, kMargin }, triQuery);
+                        g_margin = mA;
+                        mesh.Query(smn - Vec3{ mA, mA, mA }, smx + Vec3{ mA, mA, mA }, triQuery);
                         for (uint32_t t : triQuery)
                         {
                             const Vec3& a = mesh.v[mesh.idx[t * 3]]; const Vec3& b = mesh.v[mesh.idx[t * 3 + 1]]; const Vec3& c = mesh.v[mesh.idx[t * 3 + 2]];
@@ -1115,7 +1130,7 @@ struct Physics3D::Impl
                             }
                         }
                     }
-                    if (hasContainer) ContainerContacts(ia, static_cast<uint32_t>(si), sa, A);
+                    if (hasContainer) { g_margin = mA; ContainerContacts(ia, static_cast<uint32_t>(si), sa, A); }
                 }
             }
             // 몸끼리
@@ -1126,7 +1141,10 @@ struct Physics3D::Impl
                 const bool bAct = B.Dyn() && !B.b.sleeping;
                 if (!aAct && !bAct) continue;
                 if (A.sw.empty() || B.sw.empty()) continue;
-                if (!Overlap(A.mn, A.mx, B.mn, B.mx, kMargin)) continue;
+                const float mB = bAct ? BodyMargin(B, h) : kMargin;
+                const float mAB = std::max(mA, mB);
+                if (!Overlap(A.mn, A.mx, B.mn, B.mx, mAB)) continue;
+                g_margin = mAB;
                 bool any = false;
                 const size_t startCon = cons.size();
                 for (size_t si = 0; si < A.sw.size(); ++si)
@@ -1174,7 +1192,7 @@ struct Physics3D::Impl
                 {
                     const float coord = pts[i][k] * static_cast<float>(sg);
                     const float depth = coord + r - cHalf[k];
-                    if (depth < -kMargin) continue;
+                    if (depth < -g_margin) continue;
                     Raw rw;
                     rw.n = { 0, 0, 0 }; rw.n[k] = static_cast<float>(sg);
                     rw.p = pts[i]; rw.p[k] = cHalf[k] * static_cast<float>(sg);
@@ -1450,7 +1468,7 @@ void Physics3D::PrepareFluid(Fluid& fluid)
     for (Slot& s : I.slots)
     {
         if (!s.alive) continue;
-        if (s.b.isStatic || s.b.shapes.empty())
+        if (s.b.shapes.empty())
         {
             if (s.fluidId >= 0) { fluid.RemoveBody(s.fluidId); s.fluidId = -1; }
             continue;
@@ -1465,6 +1483,13 @@ void Physics3D::PrepareFluid(Fluid& fluid)
         in.rot = QMul(fq, s.b.rot);
         in.linVel = I.fr.lin + QRot(fq, vOrigin) + Cross(I.fr.ang, QRot(fq, s.b.pos));
         in.angVel = I.fr.ang + QRot(fq, s.b.angVel);
+        // 정적 몸: 컨테이너와 같이만 움직이고(속도 0) 물은 밀어내지만 부력·항력은 계산하지 않는다
+        if (s.b.isStatic)
+        {
+            in.linVel = I.fr.lin + Cross(I.fr.ang, QRot(fq, s.b.pos));
+            in.angVel = I.fr.ang;
+            in.needOutput = false;
+        }
         const size_t n = static_cast<size_t>(std::min<int>(static_cast<int>(s.b.shapes.size()), kMaxShapes));
         in.shapes.assign(s.b.shapes.begin(), s.b.shapes.begin() + static_cast<std::ptrdiff_t>(n));
         in.density = s.b.density;
@@ -1482,17 +1507,43 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         if (!s.alive || s.fluidId < 0 || s.b.isStatic || !s.Dyn()) continue;
         const FluidBodyOutput& o = fluid.GetBodyOutput(s.fluidId);
         s.b.submergedFraction = o.submergedFraction;
-        const Vec3 F = QRot(inv, o.force), tq = QRot(inv, o.torque);
         const Mat3 R = ToMat3(QNorm(s.b.rot));
+        const Vec3 comPos = s.b.pos + R * s.com;
+        Vec3 F, tq;
+        if (s.b.anchored)
+        {
+            // 앵커 몸은 중력을 받지 않으므로(스프링이 지탱) 중력과 짝인 부력은 주지 않는다 — 항력(선·각)만
+            F = QRot(inv, o.drag);
+            tq = QRot(inv, o.dragTorque);
+        }
+        else
+        {
+            F = QRot(inv, o.force);
+            tq = QRot(inv, o.torque);
+            // 컨테이너가 가속하면 물도 같이 "가짜 중력"을 받는다: 잠긴 부피만큼의 물에 걸리는 관성력만큼 부력이 바뀐다 (+ρ·V_wet·(−Fict))
+            F += I.Fict(comPos, Vec3{ 0, 0, 0 }) * (-o.fluidDensity * o.submergedVolume);
+        }
         const Vec3 r = -(R * s.com); // COM → 원점
         const Vec3 tc = tq + Cross(r, F);
         const Mat3 invIw = R * s.invIb * Transpose(R);
-        const Vec3 dv = F * (s.invM * dt), dw = invIw * tc * dt;
+        const Vec3 fa = F * s.invM;       // 유체가 주는 가속도
+        const Vec3 fal = invIw * tc;      // 유체가 주는 각가속도
         if (s.b.sleeping)
         {
-            const Vec3 net = F * s.invM + I.gLocal;
-            if (Length(net) > 0.3f || Length(dw) > 0.05f) { s.b.sleeping = false; s.sleepT = 0; }
+            // 잠든 몸은 바닥 지지가 중력·부력을 상쇄하고 있다: 잠들 때의 유체 가속도에서 달라졌을 때만 깨운다
+            if (Length(fa - s.sleepFluidAcc) > 0.3f || Length((fal - s.sleepFluidAlpha) * dt) > 0.05f) { s.b.sleeping = false; s.sleepT = 0; }
             else continue;
+        }
+        s.lastFluidAcc = fa;
+        s.lastFluidAlpha = fal;
+        Vec3 dv = fa * dt;
+        const Vec3 dw = fal * dt;
+        if (!s.b.anchored && o.addedMass > 0 && s.b.mass > 1e-9f)
+        {
+            // 부가 질량: 잠긴 몸은 주변 물을 같이 끌어 가속도가 m/(m+ma) 배가 된다 → (중력+관성력+유체력) 가속도의 κ 배를 뺀다
+            const float kappa = o.addedMass / (s.b.mass + o.addedMass);
+            const Vec3 net = I.gLocal + I.Fict(comPos, s.b.linVel) + fa;
+            dv -= net * (kappa * dt);
         }
         s.b.linVel += dv;
         s.b.angVel += dw;

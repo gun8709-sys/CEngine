@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <utility>
 #include <vector>
 
 #include "TestUtil.h"
@@ -103,8 +105,8 @@ void TestVolumeAndSettle()
     maxOut = std::max(maxOut, f.CountOutside(0.0f));
     std::printf("[정보] 흔들기 60초 평균 Step %.2f ms, 최대 입자 속도 %.2f m/s\n", stepMs / frames, static_cast<double>(maxSpeedSeen));
     Check(f.CountOutside(0.0f) == 0 && maxOut == 0, "부피 보존: 60초 흔든 뒤 컨테이너 밖 입자 0", F("최대 %.0f개", maxOut));
-    const float dv = std::fabs(f.WaterVolume() - vol0) / vol0;
-    Check(dv <= 0.05f, "부피 보존: 물 부피 변화 ±5%", F("변화 %.4f%%", static_cast<double>(dv) * 100.0));
+    // WaterVolume() 은 입자 수 × 입자 부피라 입자 수가 안 변하면 항상 0% 다 (동어반복) — 입자 수 불변만 확인하고, 실제 부피 척도는 아래 안착 수면 높이로 본다
+    Check(f.WaterVolume() == vol0, "부피 보존: 입자 수 불변 (WaterVolume 은 입자 수에서 나오므로 보존량 확인용)", F("변화 %.4f%%", static_cast<double>(std::fabs(f.WaterVolume() - vol0) / vol0) * 100.0));
     Check(f.AvgDensityRatio() > 0.8f && f.AvgDensityRatio() < 1.3f, "부피 보존: 평균 밀도비 0.8~1.3", F("%.3f", static_cast<double>(f.AvgDensityRatio())));
 
     // 안착: 흔들기를 멈추고 3초
@@ -114,7 +116,8 @@ void TestVolumeAndSettle()
     std::printf("[정보] 안착 높이 중앙값 %.4f, 95퍼센타일 %.4f, 최대 %.4f m\n", static_cast<double>(HeightPercentile(f, 0.5f)),
                 static_cast<double>(HeightPercentile(f, 0.95f)), static_cast<double>(HeightPercentile(f, 1.0f)));
     const float top = HeightPercentile(f, 0.95f) + 0.5f * spacing; // 입자 윗면 높이 (중심 + 반경)
-    Check(std::fabs(top - kTankFill) <= 0.08f * kTankFill, "안착: 수면 높이(95퍼센타일+반경)가 채운 높이의 ±8%",
+    // 독립 척도: 정수 상태 수면 높이 = 95퍼센타일 + 반경. 사양 부피 ±5% (수조 단면이 일정하므로 부피 오차 = 수위 오차)
+    Check(std::fabs(top - kTankFill) <= 0.05f * kTankFill, "안착(부피 보존 독립 척도): 수면 높이(95퍼센타일+반경)가 채운 높이의 ±5%",
           F("%.4f m (기준 %.3f)", static_cast<double>(top), static_cast<double>(kTankFill)));
     Check(f.CountOutside(0.0f) == 0, "안착: 컨테이너 밖 입자 0");
 }
@@ -158,7 +161,7 @@ void TestDeterminism()
         a.SetContainerPose(p); b.SetContainerPose(p);
         a.Step(kDt); b.Step(kDt);
     }
-    Check(SameBits(a, b), "결정론: 같은 seed·입력으로 120프레임 후 모든 입자 위치·속도가 비트 단위로 같다");
+    Check(SameBits(a, b), "결정론(같은 스레드 수에서의 재현만 검증 — Jobs 에 스레드 수 손잡이가 없어 스레드 수 무관은 확인하지 않음): 같은 seed·입력으로 120프레임 후 모든 입자 위치·속도가 비트 단위로 같다");
 }
 
 float BoxDepth(const Vec3& p, const Vec3& c, const Vec3& h) // 안쪽이면 양수 깊이
@@ -341,6 +344,172 @@ void TestSurface()
 #endif
 }
 
+// ─── 적대적 리뷰 회귀 시험 ─────────────────────────────────────────────────
+
+// 수조 전폭 수평 판(메시 삼각형 2장 또는 두께 6 mm 정적 상자)을 빠르게 회전시켜도 판을 넘는 입자가 없어야 한다.
+// 이전 위치를 하위 스텝 끝 자세(B) 기준으로 로컬화하던 버그(메시)와 SDF 최근접 면 반대편 밀림(얇은 상자)의 재현 조건 그대로.
+int PlateLeakMax(bool useMesh, float ampDeg, float hz, uint32_t* particles)
+{
+    const float py = -0.06f;
+    Fluid f;
+    if (useMesh) {
+        const std::vector<Vec3> v = { { -0.5f, py, -0.2f }, { 0.5f, py, -0.2f }, { 0.5f, py, 0.2f }, { -0.5f, py, 0.2f } };
+        f.SetStaticMesh(v, { 0, 1, 2, 0, 2, 3 });
+    } else {
+        f.AddStaticBox({ { 0, py, 0 }, { 0.5f, 0.003f, 0.2f }, Quat{} });
+    }
+    f.Init(MakeParams(4000), kTankHalf, kTankFill);
+    f.SetContainerPose(FluidPose{});
+    for (int i = 0; i < 60; ++i) f.Step(kDt);
+    std::vector<int8_t> side;
+    for (const Vec3& p : f.Positions()) side.push_back(ToLocal(f, p).y < py ? -1 : 1);
+    int maxLeak = 0;
+    for (int i = 0; i < 240; ++i) {
+        FluidPose ps;
+        ps.rot = RotZ(ampDeg * kDegToRad * std::sin(2.0f * kPi * hz * static_cast<float>(i) * kDt));
+        f.SetContainerPose(ps);
+        f.Step(kDt);
+        int leak = 0;
+        for (size_t k = 0; k < side.size(); ++k)
+            if ((ToLocal(f, f.Positions()[k]).y < py ? -1 : 1) != side[k]) ++leak;
+        maxLeak = std::max(maxLeak, leak);
+    }
+    if (particles) *particles = f.ParticleCount();
+    return maxLeak;
+}
+
+void TestFastRotationPlate()
+{
+    struct Case { bool mesh; float amp, hz; const char* name; } cases[] = {
+        { true, 40.0f, 3.0f, "정적 메시 판 40도 3Hz (이전 2065개 샘)" },
+        { true, 25.0f, 2.0f, "정적 메시 판 25도 2Hz (이전 952개 샘)" },
+        { false, 40.0f, 3.0f, "두께 6mm 정적 상자 판 40도 3Hz (이전 2431개 샘)" },
+    };
+    for (const Case& c : cases) {
+        uint32_t n = 0;
+        const int leak = PlateLeakMax(c.mesh, c.amp, c.hz, &n);
+        Check(leak == 0, c.name, F("입자 %.0f개 중 판을 넘은 입자 최대 %.0f", n, leak));
+    }
+}
+
+// 얇은 정적 상자·메시가 있어도 채운 입자 수가 목표(4000)에 가까워야 한다 (Refill 이 배치와 같은 기준으로 막힘 비율을 센다)
+void TestRefillCountWithThinStatics()
+{
+    for (int variant = 0; variant < 2; ++variant) {
+        Fluid f;
+        if (variant == 0) f.AddStaticBox({ { 0, -0.06f, 0 }, { 0.5f, 0.003f, 0.2f }, Quat{} });
+        else f.AddStaticBox({ { 0, -0.09f, 0 }, { 0.08f, 0.07f, 0.1f }, Quat{} });
+        f.Init(MakeParams(4000), kTankHalf, kTankFill);
+        const double err = (static_cast<double>(f.ParticleCount()) - 4000.0) / 4000.0;
+        Check(std::fabs(err) <= 0.05, variant == 0 ? "채움: 얇은 정적 상자(6mm) 있어도 입자 수 목표 ±5%" : "채움: 정적 상자(16x14x20cm) 있어도 입자 수 목표 ±5%",
+              F("%.0f개 (목표 4000, 오차 %.1f%%)", f.ParticleCount(), err * 100.0));
+    }
+}
+
+// 벽 마찰은 벽에 대한 상대 변위 기준: 컨테이너가 일정 속도로 평행 이동할 때 바닥 층 물이 같이 간다 (세계 변위 기준이면 바닥 층이 뒤처짐)
+void TestWallFrictionRelative()
+{
+    Fluid f;
+    InitTank(f, 4000);
+    Run(f, 1.0f, FluidPose{});
+    const float speed = 1.0f;
+    FluidPose p;
+    for (int i = 1; i <= 60; ++i) { // 1초 동안 일정 속도 (처음 0.3초는 벽이 물을 쓸어 가속)
+        p.pos = { speed * static_cast<float>(i) * kDt, 0, 0 };
+        f.SetContainerPose(p);
+        f.Step(kDt);
+    }
+    std::vector<std::pair<float, float>> byY; // (바닥 기준 높이, vx)
+    for (size_t i = 0; i < f.Positions().size(); ++i) byY.push_back({ f.Positions()[i].y, f.Velocities()[i].x });
+    std::sort(byY.begin(), byY.end());
+    double mean = 0;
+    const size_t k = byY.size() / 10;
+    for (size_t i = 0; i < k; ++i) mean += byY[i].second;
+    mean /= static_cast<double>(k);
+    Check(mean > 0.8 * speed && mean < 1.2 * speed, "벽 마찰: 일정 속도로 평행 이동하는 컨테이너에서 바닥 층 물이 컨테이너와 같은 속도", F("바닥 10%% 평균 vx %.3f m/s (컨테이너 1.0)", mean));
+}
+
+// 비유한(NaN) 입력은 예외·입자 오염 없이 무시돼야 한다
+void TestNonFiniteInput()
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    Fluid f;
+    f.Init(MakeParams(2000), kTankHalf, kTankFill);
+    f.SetContainerPose(FluidPose{});
+    const int id = f.AddBody();
+    FluidBodyInput in = BoxBody({ 0, -0.1f, 0 }, 0.03f);
+    f.SetBody(id, in);
+    for (int i = 0; i < 20; ++i) f.Step(kDt);
+    bool threw = false;
+    try {
+        in.linVel = { nan, 0, 0 };
+        f.SetBody(id, in); // 무시 (이전 값 유지)
+        FluidPose bad;
+        bad.pos = { inf, 0, 0 };
+        f.SetContainerPose(bad);
+        f.ApplyImpulse({ nan, 0, 0 }, 0.1f, { 1, 0, 0 });
+        f.ApplyImpulse({ 0, 0, 0 }, 0.1f, { nan, 0, 0 });
+        f.SetExternalForce([nan](const Vec3&, float) { return Vec3{ nan, 0, 0 }; });
+        for (int i = 0; i < 20; ++i) f.Step(kDt);
+        f.SetExternalForce(nullptr);
+        const float d = f.Density({ nan, 0, 0 });
+        (void)d;
+        for (int i = 0; i < 20; ++i) f.Step(kDt);
+    } catch (...) { threw = true; }
+    bool finite = true;
+    for (const Vec3& p : f.Positions()) finite = finite && std::isfinite(p.x + p.y + p.z);
+    for (const Vec3& v : f.Velocities()) finite = finite && std::isfinite(v.x + v.y + v.z);
+    Check(!threw && finite && f.CountOutside(0.0f) == 0, "비유한 입력: NaN 몸 속도·NaN 자세·NaN 충격·NaN 외력에도 예외 없고 입자 유한·밖 0", F("밖 입자 %.0f", f.CountOutside(0.0f)));
+}
+
+// 바닥에 납작하게 놓인 큰 판도 잠긴 것으로 센다 (샘플 아래에 물 입자가 없어도): 밀도 500 판 0.40x0.02x0.24 → 부력 ≈ ρ·g·V
+void TestFlatBodyBuoyancy()
+{
+    Fluid f;
+    InitTank(f, 4000);
+    Run(f, 1.0f, FluidPose{});
+    const int id = f.AddBody();
+    FluidBodyInput in;
+    in.pos = { 0, -0.15f, 0 };
+    in.shapes.push_back(Shape3D::MakeBox({ 0.2f, 0.01f, 0.12f }));
+    for (int i = 0; i < 60; ++i) { f.SetBody(id, in); f.SetContainerPose(FluidPose{}); f.Step(kDt); }
+    const FluidBodyOutput& o = f.GetBodyOutput(id);
+    const float expect = 1000.0f * 9.81f * (0.4f * 0.02f * 0.24f);
+    Check(o.submergedFraction > 0.85f && o.force.y > 0.7f * expect && o.force.y < 1.3f * expect, "부력: 바닥에 납작한 큰 판(0.40x0.02x0.24)도 잠김·부력 ≈ ρgV",
+          F("잠김 %.2f, 부력 %.2f N (기대 %.2f N)", static_cast<double>(o.submergedFraction), static_cast<double>(o.force.y), static_cast<double>(expect)));
+}
+
+// 몸이 많아도 Step 이 몸 수에 선형으로 크게 늘지 않는다 (높이장 O(1) 조회 + 몸 병렬 + 형상 격자). 몸 24개(형상 48): 몸 0개 + 6 ms 이내 (Release)
+double BodyScalingMs(int bodies)
+{
+    Fluid f;
+    InitTank(f, 4500);
+    Run(f, 0.5f, FluidPose{});
+    for (int k = 0; k < bodies; ++k) {
+        const int id = f.AddBody();
+        FluidBodyInput in;
+        in.pos = { -0.4f + 0.8f * (static_cast<float>(k % 8) + 0.5f) / 8.0f, -0.12f + 0.06f * static_cast<float>((k / 8) % 3), -0.1f + 0.2f * static_cast<float>((k / 24) % 2) };
+        in.shapes.push_back(Shape3D::MakeBox({ 0.02f, 0.02f, 0.02f }));
+        in.shapes.push_back(Shape3D::MakeSphere(0.015f, { 0.03f, 0, 0 }));
+        f.SetBody(id, in);
+    }
+    Run(f, 0.25f, FluidPose{});
+    double ms = 0;
+    for (int i = 0; i < 60; ++i) { f.Step(kDt); ms += f.LastStepMs(); }
+    return ms / 60.0;
+}
+
+void TestBodyScaling()
+{
+    const double m0 = BodyScalingMs(0), m8 = BodyScalingMs(8), m24 = BodyScalingMs(24), m48 = BodyScalingMs(48);
+    std::printf("[성능] 몸 0/8/24/48개(형상 2개씩) 평균 Step %.2f / %.2f / %.2f / %.2f ms (이전 4.84 / 17.1 / 41.2 / 80.5)\n", m0, m8, m24, m48);
+#ifdef NDEBUG
+    Check(m24 <= m0 + 6.0, "성능: 몸 24개 Step ≤ 몸 0개 + 6 ms", F("%.2f ms (몸 0개 %.2f ms)", m24, m0));
+    Check(m48 <= m0 + 12.0, "성능: 몸 48개 Step ≤ 몸 0개 + 12 ms", F("%.2f ms (몸 0개 %.2f ms)", m48, m0));
+#endif
+}
+
 } // namespace
 
 void FluidTests()
@@ -356,4 +525,10 @@ void FluidTests()
     TestQuery();
     TestSurface();
     TestPerf();
+    TestFastRotationPlate();
+    TestRefillCountWithThinStatics();
+    TestWallFrictionRelative();
+    TestNonFiniteInput();
+    TestFlatBodyBuoyancy();
+    TestBodyScaling();
 }

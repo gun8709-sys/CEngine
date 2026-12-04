@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 
 #include "ce/JobSystem.h"
 
@@ -105,6 +106,34 @@ bool PushOutShape(const WShape& s, Vec3& p, float margin, Vec3& n)
     const float sd = ShapeSdf(s, p, n);
     if (sd >= margin) return false;
     p += n * (margin - sd);
+    return true;
+}
+
+// 선분 p0→p1 (입자 반경 r) 이 상자(r 만큼 부풀림)를 밖에서 안으로 가로지르면, 부풀린 면의 진입점을 hit 로 돌려준다.
+// 얇은 상자를 한 하위 스텝에 통째로 건너뛰는(SDF 최근접 면이 반대편이 되는) 터널링을 막는다. p0 가 이미 부풀린 상자 안이면 false
+bool SegmentBoxEntry(const WShape& bx, const Vec3& p0, const Vec3& p1, float r, Vec3& hit)
+{
+    const Vec3 q0 = bx.R.MulT(p0 - bx.c), q1 = bx.R.MulT(p1 - bx.c);
+    const Vec3 h{ bx.half.x + r, bx.half.y + r, bx.half.z + r };
+    if (std::fabs(q0.x) < h.x && std::fabs(q0.y) < h.y && std::fabs(q0.z) < h.z) return false;
+    const Vec3 d = q1 - q0;
+    float t0 = 0.0f, t1 = 1.0f;
+    int axis = -1;
+    for (int a = 0; a < 3; ++a) {
+        if (std::fabs(d[a]) < 1e-12f) {
+            if (std::fabs(q0[a]) >= h[a]) return false;
+            continue;
+        }
+        float ta = (-h[a] - q0[a]) / d[a], tb = (h[a] - q0[a]) / d[a];
+        if (ta > tb) std::swap(ta, tb);
+        if (ta > t0) { t0 = ta; axis = a; }
+        t1 = std::min(t1, tb);
+        if (t0 > t1) return false;
+    }
+    if (axis < 0) return false;
+    Vec3 q = q0 + d * t0;
+    q[axis] += (q0[axis] > 0 ? 1.0f : -1.0f) * 1e-5f; // 면 밖으로 살짝
+    hit = bx.c + bx.R.Mul(q);
     return true;
 }
 
@@ -350,6 +379,7 @@ struct MeshGrid
 };
 
 // ─── 균일 격자 (정렬 기반, 셀 안은 입자 번호 오름차순) ───────────────────────
+constexpr uint32_t kNoCell = 0xFFFFFFFFu; // 비유한 입자 표시
 struct Grid
 {
     Vec3 org;
@@ -361,43 +391,70 @@ struct Grid
     {
         cell = c;
         inv = 1.0f / cell;
-        if (p.empty()) { org = {}; n[0] = n[1] = n[2] = 1; start.assign(2, 0); items.clear(); return; }
-        Vec3 mn = p[0], mx = p[0];
-        for (const Vec3& q : p)
+        // 비유한 입자는 격자에 넣지 않는다 (경계·칸 번호 계산이 깨지지 않게). 축마다 칸 수는 [1,1024] 로 제한한다
+        const size_t N = p.size();
+        bool any = false;
+        Vec3 mn{ 0, 0, 0 }, mx{ 0, 0, 0 };
+        for (const Vec3& q : p) {
+            if (!std::isfinite(q.x + q.y + q.z)) continue;
+            if (!any) { mn = mx = q; any = true; continue; }
             for (int a = 0; a < 3; ++a) { mn[a] = std::min(mn[a], q[a]); mx[a] = std::max(mx[a], q[a]); }
+        }
+        if (!any) { org = {}; n[0] = n[1] = n[2] = 1; start.assign(2, 0); items.clear(); cellOf.assign(N, kNoCell); return; }
         org = mn;
         for (;;) {
             double tot = 1;
-            for (int a = 0; a < 3; ++a) { n[a] = static_cast<int>((mx[a] - mn[a]) * inv) + 1; tot *= n[a]; }
-            if (tot <= 4.0e6) break;
+            for (int a = 0; a < 3; ++a) {
+                const double nn = (static_cast<double>(mx[a]) - static_cast<double>(mn[a])) * static_cast<double>(inv) + 1.0;
+                n[a] = static_cast<int>(std::min(std::max(nn, 1.0), 1024.0));
+                tot *= n[a];
+            }
+            bool tooBig = tot > 4.0e6;
+            for (int a = 0; a < 3; ++a)
+                if ((static_cast<double>(mx[a]) - static_cast<double>(mn[a])) * static_cast<double>(inv) > 1023.0) tooBig = true;
+            if (!tooBig) break;
             cell *= 1.5f;
             inv = 1.0f / cell;
         }
         const size_t cells = static_cast<size_t>(n[0]) * n[1] * n[2];
-        const size_t N = p.size();
         start.assign(cells + 1, 0);
         cellOf.resize(N);
+        size_t valid = 0;
         for (size_t i = 0; i < N; ++i) {
+            if (!std::isfinite(p[i].x + p[i].y + p[i].z)) { cellOf[i] = kNoCell; continue; }
             int c3[3];
             for (int a = 0; a < 3; ++a) c3[a] = std::clamp(static_cast<int>((p[i][a] - org[a]) * inv), 0, n[a] - 1);
             const uint32_t ci = static_cast<uint32_t>(c3[0] + n[0] * (c3[1] + n[1] * c3[2]));
             cellOf[i] = ci;
             ++start[ci + 1];
+            ++valid;
         }
         for (size_t c2 = 0; c2 < cells; ++c2) start[c2 + 1] += start[c2];
-        items.resize(N);
+        items.resize(valid);
         cursor.assign(start.begin(), start.end() - 1);
-        for (size_t i = 0; i < N; ++i) items[cursor[cellOf[i]]++] = static_cast<uint32_t>(i);
+        for (size_t i = 0; i < N; ++i)
+            if (cellOf[i] != kNoCell) items[cursor[cellOf[i]]++] = static_cast<uint32_t>(i);
+    }
+
+    // 칸 좌표(실수) → 정수 범위로 안전하게 (NaN/무한/큰 값 방지)
+    static int CellIdx(float f, int n) { return !(f > 0.0f) ? 0 : (f >= static_cast<float>(n - 1) ? n - 1 : static_cast<int>(f)); }
+
+    uint32_t CellOfPoint(const Vec3& p) const
+    {
+        return static_cast<uint32_t>(CellIdx((p.x - org.x) * inv, n[0]) +
+                                     n[0] * (CellIdx((p.y - org.y) * inv, n[1]) + n[1] * CellIdx((p.z - org.z) * inv, n[2])));
     }
 
     template <class F>
     void ForNear(const Vec3& q, float rad, F f) const
     {
+        if (!std::isfinite(q.x + q.y + q.z) || !(rad >= 0.0f)) return;
         int lo[3], hi[3];
         for (int a = 0; a < 3; ++a) {
-            lo[a] = std::max(static_cast<int>(std::floor((q[a] - rad - org[a]) * inv)), 0);
-            hi[a] = std::min(static_cast<int>(std::floor((q[a] + rad - org[a]) * inv)), n[a] - 1);
-            if (lo[a] > hi[a]) return;
+            const float flo = std::floor((q[a] - rad - org[a]) * inv), fhi = std::floor((q[a] + rad - org[a]) * inv);
+            if (!(fhi >= 0.0f) || !(flo <= static_cast<float>(n[a] - 1))) return; // 범위 밖 (NaN 포함)
+            lo[a] = CellIdx(flo, n[a]);
+            hi[a] = CellIdx(fhi, n[a]);
         }
         for (int z = lo[2]; z <= hi[2]; ++z)
             for (int y = lo[1]; y <= hi[1]; ++y) {
@@ -421,10 +478,11 @@ struct BodyShapeW
 };
 
 constexpr int kMaxNbr = 96;
-constexpr float kDragK = 400.0f;   // 항력 계수 (N·s/m^4, 잠긴 부피에 비례)
+constexpr float kDragLin = 150.0f;  // 점성 항력 계수 (N·s/m^4, 잠긴 부피에 비례) — 저속 감쇠용. 고속은 이차 항력
+constexpr float kDragQuad = 3.0f;  // 이차 항력 계수: ½·Cd·(A/V^(2/3)). 입자→몸 반작용을 안 더하므로 후류·압력 항력·수면 부근 끌려오는 물을 경험적으로 키운 값 (정육면체 Cd≈1.05, A=V^(2/3) 의 약 6배). 밀도 0.5 상자 종단속도 ≈ 0.3 m/s
 constexpr float kAngDragK = 800.0f;
 constexpr float kRelax = 1.0f;     // Jacobi Δp 완화
-constexpr float kRestBias = 0.05f;  // 풀이 안에서만 쓰는 기준 밀도 여유 (정수압에 눌려 수위가 낮아지는 것을 상쇄)
+constexpr float kRestBias = 0.10f;  // 풀이 안에서만 쓰는 기준 밀도 여유 (정수압에 눌려 수위가 낮아지는 것을 상쇄). 0.05 면 정수 상태 수면이 약 -6%, 0.10 이면 약 -2% (독립 척도: 95퍼센타일+반경)
 
 } // namespace
 
@@ -490,28 +548,48 @@ struct Fluid::Impl
         const int tgt = std::max(P.targetParticles, 1);
         float s0 = vol > 0 ? std::cbrt(vol / static_cast<float>(tgt)) : 0.02f;
         s0 = std::max(s0, 1e-4f);
-        float frac = 1.0f;
+        // 격자 칸 수: 정적 충돌체가 없으면 간격 s0 에 맞춰 반올림. 있으면 배치 때와 똑같은 막힘 기준(0.9 r)으로 막히지 않는 칸 수를 직접 세어
+        // 목표 입자 수에 가장 가까운 (nx,ny,nz) 를 고른다 (칸 수가 정수라 한 축의 반올림만으로도 ±10% 계단이 생기므로 축별로 탐색, 비등방은 벌점)
+        int nx = std::max(1, static_cast<int>(std::lround(full.x / s0)));
+        int ny = std::max(1, static_cast<int>(std::lround(fh / s0)));
+        int nz = std::max(1, static_cast<int>(std::lround(full.z / s0)));
         if (vol > 0 && (!boxes.empty() || mesh.valid)) {
-            const int ax = std::max(1, static_cast<int>(std::lround(full.x / s0)));
-            const int ay = std::max(1, static_cast<int>(std::lround(fh / s0)));
-            const int az = std::max(1, static_cast<int>(std::lround(full.z / s0)));
-            long tot = 0, kept = 0;
-            for (int k = 0; k < az; ++k)
-                for (int j = 0; j < ay; ++j)
-                    for (int i = 0; i < ax; ++i) {
-                        const Vec3 p{ -half.x + full.x * (static_cast<float>(i) + 0.5f) / static_cast<float>(ax),
-                                      -half.y + fh * (static_cast<float>(j) + 0.5f) / static_cast<float>(ay),
-                                      -half.z + full.z * (static_cast<float>(k) + 0.5f) / static_cast<float>(az) };
-                        ++tot;
-                        if (!StaticBlocked(p, 0.45f * s0)) ++kept;
-                    }
-            if (kept > 0 && tot > 0) frac = static_cast<float>(kept) / static_cast<float>(tot);
+            auto countKept = [&](int ax, int ay, int az) {
+                const float ddx = full.x / static_cast<float>(ax), ddy = fh / static_cast<float>(ay), ddz = full.z / static_cast<float>(az);
+                const float rTry = 0.5f * std::cbrt(ddx * ddy * ddz);
+                long kept = 0;
+                for (int k = 0; k < az; ++k)
+                    for (int j = 0; j < ay; ++j)
+                        for (int i = 0; i < ax; ++i) {
+                            const Vec3 p{ -half.x + ddx * (static_cast<float>(i) + 0.5f), -half.y + ddy * (static_cast<float>(j) + 0.5f),
+                                          -half.z + ddz * (static_cast<float>(k) + 0.5f) };
+                            if (!StaticBlocked(p, 0.9f * rTry)) ++kept;
+                        }
+                return kept;
+            };
+            const long k0 = countKept(nx, ny, nz);
+            const long tot0 = static_cast<long>(nx) * ny * nz;
+            if (k0 > 0) {
+                const float grow = std::cbrt(static_cast<float>(tot0) / static_cast<float>(k0)); // 막힌 만큼 칸을 더 촘촘하게
+                const float c3[3] = { full.x / s0 * grow, fh / s0 * grow, full.z / s0 * grow };
+                int lo[3], hi[3];
+                for (int a = 0; a < 3; ++a) {
+                    lo[a] = std::max(1, static_cast<int>(std::floor(c3[a] * 0.9f)));
+                    hi[a] = std::max(lo[a], static_cast<int>(std::ceil(c3[a] * 1.1f)));
+                }
+                double bestCost = 1e30;
+                for (int az = lo[2]; az <= hi[2]; ++az)
+                    for (int ay = lo[1]; ay <= hi[1]; ++ay)
+                        for (int ax = lo[0]; ax <= hi[0]; ++ax) {
+                            const float sx = full.x / static_cast<float>(ax), sy = fh / static_cast<float>(ay), sz = full.z / static_cast<float>(az);
+                            const float aniso = std::max({ sx, sy, sz }) / std::min({ sx, sy, sz });
+                            const long kept = countKept(ax, ay, az);
+                            const double cost = std::fabs(static_cast<double>(kept) - tgt) / tgt + 0.25 * (aniso - 1.0);
+                            if (cost < bestCost) { bestCost = cost; nx = ax; ny = ay; nz = az; }
+                        }
+            }
         }
-        s = std::max(std::cbrt(vol * frac / static_cast<float>(tgt)), 1e-4f);
-        const int nx = std::max(1, static_cast<int>(std::lround(full.x / s)));
-        const int ny = std::max(1, static_cast<int>(std::lround(fh / s)));
-        const int nz = std::max(1, static_cast<int>(std::lround(full.z / s)));
-        const float dx = full.x / static_cast<float>(nx), dy = fh > 0 ? fh / static_cast<float>(ny) : s, dz = full.z / static_cast<float>(nz);
+        const float dx = full.x / static_cast<float>(nx), dy = fh > 0 ? fh / static_cast<float>(ny) : s0, dz = full.z / static_cast<float>(nz);
         s = std::cbrt(dx * dy * dz);
         r = 0.5f * s;
         partVol = dx * dy * dz;
@@ -619,6 +697,56 @@ struct Fluid::Impl
         }
     }
 
+    // 몸 형상 AABB(infl 만큼 부풀림)를 입자 격자 칸에 등록 — 입자는 자기 칸의 형상만 검사한다 (칸 안은 형상 번호 오름차순)
+    std::vector<uint32_t> shStart, shItems;
+    void BuildShapeGrid(const std::vector<BodyShapeW>& bs, float infl)
+    {
+        shStart.clear();
+        shItems.clear();
+        if (bs.empty()) return;
+        const size_t cells = static_cast<size_t>(grid.n[0]) * grid.n[1] * grid.n[2];
+        shStart.assign(cells + 1, 0);
+        std::vector<uint32_t> cursor;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1) {
+                for (size_t c = 0; c < cells; ++c) shStart[c + 1] += shStart[c];
+                shItems.resize(shStart[cells]);
+                cursor.assign(shStart.begin(), shStart.end() - 1);
+            }
+            for (size_t k = 0; k < bs.size(); ++k) {
+                const WShape& w = bs[k].s;
+                Vec3 e;
+                switch (w.type) {
+                case Shape3D::Type::Sphere: e = { w.radius, w.radius, w.radius }; break;
+                case Shape3D::Type::Box:
+                    for (int a = 0; a < 3; ++a)
+                        e[a] = std::fabs(w.R.c[0][a]) * w.half.x + std::fabs(w.R.c[1][a]) * w.half.y + std::fabs(w.R.c[2][a]) * w.half.z;
+                    break;
+                default:
+                    for (int a = 0; a < 3; ++a) e[a] = std::fabs(w.R.c[1][a]) * w.hh + w.radius;
+                    break;
+                }
+                int lo[3], hi[3];
+                bool out = false;
+                for (int a = 0; a < 3; ++a) {
+                    const float flo = std::floor((w.c[a] - e[a] - infl - grid.org[a]) * grid.inv);
+                    const float fhi = std::floor((w.c[a] + e[a] + infl - grid.org[a]) * grid.inv);
+                    if (!(fhi >= 0.0f) || !(flo <= static_cast<float>(grid.n[a] - 1))) { out = true; break; }
+                    lo[a] = Grid::CellIdx(flo, grid.n[a]);
+                    hi[a] = Grid::CellIdx(fhi, grid.n[a]);
+                }
+                if (out) continue;
+                for (int z = lo[2]; z <= hi[2]; ++z)
+                    for (int y = lo[1]; y <= hi[1]; ++y)
+                        for (int x = lo[0]; x <= hi[0]; ++x) {
+                            const size_t ci = static_cast<size_t>(x) + static_cast<size_t>(grid.n[0]) * (static_cast<size_t>(y) + static_cast<size_t>(grid.n[1]) * z);
+                            if (pass == 0) ++shStart[ci + 1];
+                            else shItems[cursor[ci]++] = static_cast<uint32_t>(k);
+                        }
+            }
+        }
+    }
+
     void SubStep(float h, const FluidPose& A, const FluidPose& B, float tNow, const std::vector<BodyShapeW>& bshapes,
                  const std::vector<WShape>& sboxes)
     {
@@ -640,7 +768,7 @@ struct Fluid::Impl
                 const Vec3 v = vel[i] + a * h;
                 const Vec3 x = pos[i] + v * h;
                 Vec3 l = RB.MulT(x - B.pos);
-                const Vec3 lo = RB.MulT(pos[i] - B.pos);
+                const Vec3 lo = RA.MulT(pos[i] - A.pos); // 벽 상대 변위의 시작점 (이전 하위 스텝 벽 자세 기준)
                 bool clamped = false;
                 for (int ax = 0; ax < 3; ++ax) {
                     if (l[ax] > lim[ax]) { l[ax] = lim[ax]; clamped = true; }
@@ -654,11 +782,13 @@ struct Fluid::Impl
                     for (int ax = 0; ax < 3; ++ax) l[ax] = Clampf(l[ax], -lim[ax], lim[ax]);
                 }
                 xs[i] = B.pos + RB.Mul(l);
+                if (!std::isfinite(xs[i].x + xs[i].y + xs[i].z)) xs[i] = pos[i]; // 비유한 외력·입력은 이전 위치로
             }
         });
 
         // 2. 격자 + 이웃 목록
         grid.Build(xs, Hs);
+        BuildShapeGrid(bshapes, rr + 3.0f * 0.5f * s);
         Jobs::ParallelFor(N, grain, [&](uint32_t b0, uint32_t b1) {
             for (uint32_t i = b0; i < b1; ++i) {
                 uint32_t* out = &nbr[static_cast<size_t>(i) * kMaxNbr];
@@ -736,22 +866,32 @@ struct Fluid::Impl
             Jobs::ParallelFor(N, grain, [&](uint32_t b0, uint32_t b1) {
                 for (uint32_t i = b0; i < b1; ++i) {
                     Vec3 x = xs[i] + dp[i];
-                    // 강체: 형상 밖으로 (몸 속도에 대한 상대 변위로 마찰)
-                    for (const BodyShapeW& bs : bshapes) {
-                        Vec3 n;
-                        if (PushOutShape(bs.s, x, rr, n)) {
-                            const Vec3 vb = bs.linVel + Cross(bs.angVel, x - bs.bpos);
-                            const Vec3 rel = (x - pos[i]) - vb * h;
-                            const Vec3 tang = rel - n * Dot(rel, n);
-                            x -= tang * 0.2f;
+                    if (!std::isfinite(x.x + x.y + x.z)) x = pos[i];
+                    // 강체: 형상 밖으로 (몸 속도에 대한 상대 변위로 마찰). 입자는 자기 칸에 등록된 형상만 검사한다
+                    if (!shStart.empty()) {
+                        const uint32_t ci = grid.CellOfPoint(x);
+                        for (uint32_t q = shStart[ci]; q < shStart[ci + 1]; ++q) {
+                            const BodyShapeW& bs = bshapes[shItems[q]];
+                            Vec3 n;
+                            if (PushOutShape(bs.s, x, rr, n)) {
+                                const Vec3 vb = bs.linVel + Cross(bs.angVel, x - bs.bpos);
+                                const Vec3 rel = (x - pos[i]) - vb * h;
+                                const Vec3 tang = rel - n * Dot(rel, n);
+                                x -= tang * 0.2f;
+                            }
                         }
                     }
                     Vec3 l = RB.MulT(x - B.pos);
-                    for (const WShape& bx : sboxes) {
-                        Vec3 n;
-                        PushOutShape(bx, l, rr, n);
+                    if (!sboxes.empty() || mesh.valid) {
+                        // 이전 위치는 시작 자세(A) 기준 컨테이너 로컬 — 컨테이너가 빠르게 도는 동안에도 선분 교차가 맞다
+                        const Vec3 lA = RA.MulT(pos[i] - A.pos);
+                        for (const WShape& bx : sboxes) {
+                            Vec3 n, hit;
+                            if (SegmentBoxEntry(bx, lA, l, rr, hit)) l = hit;
+                            PushOutShape(bx, l, rr, n);
+                        }
+                        if (mesh.valid) mesh.Collide(l, lA, rr);
                     }
-                    if (mesh.valid) mesh.Collide(l, RB.MulT(pos[i] - B.pos), rr);
                     for (int ax = 0; ax < 3; ++ax) l[ax] = Clampf(l[ax], -lim[ax], lim[ax]);
                     xs[i] = B.pos + RB.Mul(l);
                 }
@@ -761,6 +901,7 @@ struct Fluid::Impl
         // 4. 속도 갱신 + XSPH
         Jobs::ParallelFor(N, grain, [&](uint32_t b0, uint32_t b1) {
             for (uint32_t i = b0; i < b1; ++i) {
+                if (!std::isfinite(xs[i].x + xs[i].y + xs[i].z)) xs[i] = pos[i];
                 Vec3 v = (xs[i] - pos[i]) * (1.0f / h);
                 const float sp = Length(v);
                 if (sp > maxSpeed) v *= maxSpeed / sp;
@@ -844,133 +985,233 @@ struct Fluid::Impl
     Vec3 VelocityAt(const Vec3& p) const
     {
         float wsum = 0;
+        return VelocityAtW(p, wsum);
+    }
+
+    // 근처 입자 평균 속도와 커널 가중치 합(wsum). 물이 없으면 wsum = 0
+    Vec3 VelocityAtW(const Vec3& p, float& wsumOut) const
+    {
+        float wsum = 0;
         Vec3 acc{ 0, 0, 0 };
         qgrid.ForNear(p, H, [&](uint32_t j) {
             const Vec3 d = pos[j] - p;
             const float r2 = Dot(d, d);
             if (r2 < H2) { const float w = Poly6(r2); wsum += w; acc += vel[j] * w; }
         });
+        wsumOut = wsum;
         return wsum > 0 ? acc * (1.0f / wsum) : Vec3{ 0, 0, 0 };
     }
 
-    // 중력축 컬럼의 입자 높이: 최저, 최상층(최대 - 간격 이내) 평균. 물이 없으면 false
-    mutable std::vector<uint32_t> colBuf;
-    mutable std::vector<float> colH;
-    bool ColumnSurface(const Vec3& p, const Vec3& up, float& minH, float& topMean) const
+    // ── 높이장: 중력에 수직인 2D 격자. 칸마다 "자기 칸 + 둘레 8칸(≈ 커널 반경 0.9H) 안 입자의 최상층 평균 높이"와 물 유무.
+    //   Step 끝에 O(N) 으로 한 번 만들고, 몸 샘플은 칸 하나만 읽는다 (예전: 샘플마다 기둥 전체 격자 훑기+정렬).
+    struct HeightField
     {
-        const Grid& g = qgrid;
-        if (pos.empty()) return false;
-        const float latR = 0.9f * H, lat2 = latR * latR;
-        const Vec3 mn = g.org;
-        const Vec3 mx{ g.org.x + g.n[0] * g.cell, g.org.y + g.n[1] * g.cell, g.org.z + g.n[2] * g.cell };
-        float t0 = -1e30f, t1 = 1e30f;
-        for (int a = 0; a < 3; ++a) {
-            if (std::fabs(up[a]) < 1e-8f) {
-                if (p[a] < mn[a] - H || p[a] > mx[a] + H) return false;
-            } else {
-                float ta = (mn[a] - H - p[a]) / up[a], tb = (mx[a] + H - p[a]) / up[a];
-                if (ta > tb) std::swap(ta, tb);
-                t0 = std::max(t0, ta);
-                t1 = std::min(t1, tb);
+        Vec3 up{ 0, 1, 0 }, e1{ 1, 0, 0 }, e2{ 0, 0, 1 };
+        float u0 = 0, v0 = 0, cw = 1, inv = 1;
+        int nu = 0, nv = 0;
+        std::vector<float> top;
+        std::vector<uint8_t> has;
+        std::vector<uint32_t> start, items, cellOf;
+        std::vector<float> ph;
+    } hf;
+
+    void BuildHeightField()
+    {
+        HeightField& f = hf;
+        f.nu = f.nv = 0;
+        const uint32_t N = static_cast<uint32_t>(pos.size());
+        if (N == 0) return;
+        f.up = -gdir;
+        const Vec3 ref = std::fabs(f.up.x) < 0.9f ? Vec3{ 1, 0, 0 } : Vec3{ 0, 1, 0 };
+        f.e1 = Normalize(Cross(f.up, ref));
+        f.e2 = Cross(f.up, f.e1);
+        float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
+        for (const Vec3& p : pos) {
+            const float u = Dot(p, f.e1), v = Dot(p, f.e2);
+            umin = std::min(umin, u); umax = std::max(umax, u);
+            vmin = std::min(vmin, v); vmax = std::max(vmax, v);
+        }
+        f.cw = std::max(0.6f * H, 1e-5f);
+        for (;;) {
+            const double nu = (static_cast<double>(umax) - umin) / f.cw + 3.0, nv = (static_cast<double>(vmax) - vmin) / f.cw + 3.0;
+            if (nu * nv <= 262144.0 && nu <= 4096.0 && nv <= 4096.0) { f.nu = static_cast<int>(nu); f.nv = static_cast<int>(nv); break; }
+            f.cw *= 1.5f;
+        }
+        f.inv = 1.0f / f.cw;
+        f.u0 = umin - f.cw;
+        f.v0 = vmin - f.cw;
+        const size_t cells = static_cast<size_t>(f.nu) * f.nv;
+        f.start.assign(cells + 1, 0);
+        f.cellOf.resize(N);
+        f.ph.resize(N);
+        for (uint32_t i = 0; i < N; ++i) {
+            const int cu = std::clamp(static_cast<int>((Dot(pos[i], f.e1) - f.u0) * f.inv), 0, f.nu - 1);
+            const int cv = std::clamp(static_cast<int>((Dot(pos[i], f.e2) - f.v0) * f.inv), 0, f.nv - 1);
+            const uint32_t ci = static_cast<uint32_t>(cu + f.nu * cv);
+            f.cellOf[i] = ci;
+            f.ph[i] = Dot(pos[i], f.up);
+            ++f.start[ci + 1];
+        }
+        for (size_t c = 0; c < cells; ++c) f.start[c + 1] += f.start[c];
+        f.items.resize(N);
+        std::vector<uint32_t> cursor(f.start.begin(), f.start.end() - 1);
+        for (uint32_t i = 0; i < N; ++i) f.items[cursor[f.cellOf[i]]++] = i;
+        f.top.assign(cells, 0.0f);
+        f.has.assign(cells, 0);
+        const float sp = s;
+        Jobs::ParallelFor(static_cast<uint32_t>(cells), 64, [&](uint32_t c0, uint32_t c1) {
+            std::vector<float> col;
+            for (uint32_t c = c0; c < c1; ++c) {
+                const int cu = static_cast<int>(c) % f.nu, cv = static_cast<int>(c) / f.nu;
+                col.clear();
+                for (int dv = -1; dv <= 1; ++dv)
+                    for (int du = -1; du <= 1; ++du) {
+                        const int uu = cu + du, vv = cv + dv;
+                        if (uu < 0 || uu >= f.nu || vv < 0 || vv >= f.nv) continue;
+                        const size_t cc = static_cast<size_t>(uu) + static_cast<size_t>(f.nu) * vv;
+                        for (uint32_t t = f.start[cc]; t < f.start[cc + 1]; ++t) col.push_back(f.ph[f.items[t]]);
+                    }
+                if (col.empty()) continue;
+                std::sort(col.begin(), col.end(), [](float a, float b) { return a > b; });
+                // 수면 = 두께 s 안에 입자가 4개 이상 모인 가장 높은 층 (튄 방울·끼인 입자는 무시)
+                constexpr size_t kMin = 4;
+                float topMean = col[0];
+                for (size_t k = 0; k + kMin <= col.size(); ++k) {
+                    if (col[k + kMin - 1] >= col[k] - sp) {
+                        float sum = 0;
+                        for (size_t m2 = 0; m2 < kMin; ++m2) sum += col[k + m2];
+                        topMean = sum / static_cast<float>(kMin);
+                        break;
+                    }
+                }
+                f.top[c] = topMean;
+                f.has[c] = 1;
             }
-        }
-        if (t0 > t1) return false;
-        const float step = 0.9f * g.cell;
-        const int cnt = static_cast<int>((t1 - t0) / step) + 2;
-        colBuf.clear();
-        for (int i = 0; i <= cnt; ++i) {
-            const Vec3 q = p + up * std::min(t0 + step * static_cast<float>(i), t1);
-            g.ForNear(q, g.cell, [&](uint32_t j) {
-                const Vec3 dv = pos[j] - p;
-                const float along = Dot(dv, up);
-                const Vec3 perp = dv - up * along;
-                if (Dot(perp, perp) <= lat2) colBuf.push_back(j);
-            });
-        }
-        if (colBuf.empty()) return false;
-        std::sort(colBuf.begin(), colBuf.end());
-        colBuf.erase(std::unique(colBuf.begin(), colBuf.end()), colBuf.end());
-        colH.clear();
-        minH = 1e30f;
-        for (uint32_t j : colBuf) { const float hj = Dot(pos[j], up); colH.push_back(hj); minH = std::min(minH, hj); }
-        std::sort(colH.begin(), colH.end(), [](float a, float b) { return a > b; });
-        // 수면 = 두께 s 안에 입자가 4개 이상 모인 가장 높은 층 (튄 방울·끼인 입자는 무시)
-        constexpr size_t kMin = 4;
-        topMean = colH[0];
-        for (size_t k = 0; k + kMin <= colH.size(); ++k) {
-            if (colH[k + kMin - 1] >= colH[k] - s) {
-                float sum = 0;
-                for (size_t m2 = 0; m2 < kMin; ++m2) sum += colH[k + m2];
-                topMean = sum / static_cast<float>(kMin);
-                break;
-            }
-        }
+        });
+    }
+
+    // p 위쪽 물 기둥의 수면 높이(중력축). 그 칸에 물이 없으면 false
+    bool SurfaceAt(const Vec3& p, float& topH) const
+    {
+        const HeightField& f = hf;
+        if (f.nu <= 0) return false;
+        const float fu = std::floor((Dot(p, f.e1) - f.u0) * f.inv), fv = std::floor((Dot(p, f.e2) - f.v0) * f.inv);
+        if (!(fu >= 0.0f && fu < static_cast<float>(f.nu) && fv >= 0.0f && fv < static_cast<float>(f.nv))) return false;
+        const size_t c = static_cast<size_t>(fu) + static_cast<size_t>(f.nu) * static_cast<size_t>(fv);
+        if (!f.has[c]) return false;
+        topH = f.top[c];
         return true;
+    }
+
+    void ComputeOne(Body& b, float dt, std::vector<Vec3>& samples) const
+    {
+        const Vec3 up = -gdir;
+        const float margin = s;
+        FluidBodyOutput o;
+        const Vec3 bpos = b.in.pos + b.in.linVel * dt;
+        const Mat3 Rb = ToMat3(b.in.rot);
+        float totalV = 0, wetV = 0;
+        Vec3 cs{ 0, 0, 0 }, vs{ 0, 0, 0 };
+        Vec3 farV{ 0, 0, 0 };
+        float farW = 0;
+        const size_t ns = std::min<size_t>(b.in.shapes.size(), 8);
+        for (size_t k = 0; k < ns; ++k) {
+            const Shape3D& sh = b.in.shapes[k];
+            WShape w;
+            w.type = sh.type;
+            w.c = bpos + Rb.Mul(sh.center);
+            w.R = Mul(Rb, ToMat3(sh.rot));
+            w.half = sh.halfExtents;
+            w.radius = sh.radius;
+            w.hh = sh.halfHeight;
+            const float vol = ShapeVolumeOf(sh);
+            GenSamples(sh, samples);
+            const float farDist = std::max(3.0f * s, 1.2f * std::cbrt(std::max(vol, 0.0f)));
+            const float wgt = vol / static_cast<float>(samples.size());
+            totalV += vol;
+            for (const Vec3& q : samples) {
+                const Vec3 p = w.c + w.R.Mul(q);
+                Vec3 n;
+                float sd = ShapeSdf(w, p, n);
+                if (sd > 0) sd = 0;
+                // 샘플이 수면(그 칸 최상층 평균 + 반 간격) 아래이면 잠김. 몸이 바닥에 납작해도(아래쪽에 입자가 없어도) 잠긴다.
+                float topH = 0;
+                if (SurfaceAt(p, topH) && Dot(p, up) <= topH + 0.5f * s) {
+                    wetV += wgt;
+                    cs += p * wgt;
+                    vs += VelocityAt(p + n * (-sd + margin)) * wgt;
+                    // 항력의 기준 속도: 몸이 밀어낸 물(몸 표면 바로 옆은 몸과 같이 움직인다)이 아니라 몸 크기만큼 떨어진 물의 속도
+                    float fw = 0;
+                    const Vec3 fv = VelocityAtW(p + n * (-sd + farDist), fw);
+                    farV += fv * fw;
+                    farW += fw;
+                }
+            }
+        }
+        o.submergedVolume = wetV;
+        o.submergedFraction = totalV > 0 ? Clampf(wetV / totalV, 0.0f, 1.0f) : 0.0f;
+        o.fluidDensity = P.restDensity;
+        if (wetV > 0) {
+            const Vec3 vw = vs * (1.0f / wetV);
+            const Vec3 centroid = cs * (1.0f / wetV);
+            const Vec3 fb = up * (P.restDensity * P.gravity * wetV);
+            // 항력: ½ρ·Cd·A·|v|v (A ≈ 1.2·V^(2/3), Cd ≈ 1) + 작은 점성 항. 한 스텝에 상대 속도를 뒤집지 못하게 암묵 적분으로 계수를 줄인다.
+            // 부가 질량 0.5ρV 는 ApplyFluid 가 가속도를 줄이는 데 쓴다 (addedMass)
+            const Vec3 vAmb = farW > 0 ? farV * (1.0f / farW) : vw;
+            const Vec3 vrel = vAmb - b.in.linVel;
+            const float v23 = std::pow(wetV, 2.0f / 3.0f);
+            const float coeff = kDragLin * wetV + kDragQuad * P.restDensity * v23 * Length(vrel);
+            const float ma = 0.5f * P.restDensity * wetV;
+            const float mEff = std::max(std::max(b.in.density, 0.0f) * totalV, 1e-6f) + ma;
+            const float eff = coeff / (1.0f + coeff * dt / mEff);
+            const Vec3 fd = vrel * eff;
+            o.buoyancy = fb;
+            o.drag = fd;
+            o.force = fb + fd;
+            o.buoyancyTorque = Cross(centroid - bpos, fb);
+            o.dragTorque = -b.in.angVel * (kAngDragK * std::pow(wetV, 5.0f / 3.0f));
+            o.torque = o.buoyancyTorque + o.dragTorque;
+            o.addedMass = ma;
+            o.fluidVelocity = vw;
+        } else {
+            o.fluidVelocity = VelocityAt(bpos);
+        }
+        b.out = o;
     }
 
     void ComputeBodyOutputs(float dt)
     {
-        const Vec3 up = -gdir;
-        const float margin = s;
-        std::vector<Vec3> samples;
-        for (Body& b : bodies) {
+        std::vector<int> act;
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            Body& b = bodies[i];
             if (!b.active) continue;
-            FluidBodyOutput o;
-            const Vec3 bpos = b.in.pos + b.in.linVel * dt;
-            const Mat3 Rb = ToMat3(b.in.rot);
-            float totalV = 0, wetV = 0;
-            Vec3 cs{ 0, 0, 0 }, vs{ 0, 0, 0 };
-            const size_t ns = std::min<size_t>(b.in.shapes.size(), 8);
-            for (size_t k = 0; k < ns; ++k) {
-                const Shape3D& sh = b.in.shapes[k];
-                WShape w;
-                w.type = sh.type;
-                w.c = bpos + Rb.Mul(sh.center);
-                w.R = Mul(Rb, ToMat3(sh.rot));
-                w.half = sh.halfExtents;
-                w.radius = sh.radius;
-                w.hh = sh.halfHeight;
-                const float vol = ShapeVolumeOf(sh);
-                GenSamples(sh, samples);
-                const float wgt = vol / static_cast<float>(samples.size());
-                totalV += vol;
-                for (const Vec3& q : samples) {
-                    const Vec3 p = w.c + w.R.Mul(q);
-                    Vec3 n;
-                    float sd = ShapeSdf(w, p, n);
-                    if (sd > 0) sd = 0;
-                    // 수면 높이 추정: 샘플을 지나는 중력축 컬럼(반경 ≈ 커널 반경) 입자의 최상층 평균 + 반 간격.
-                    // 샘플이 수면 아래이고 컬럼 아래쪽에 물이 있으면 잠김 (밀도장은 몸 안쪽이 비어 쓰지 않는다)
-                    float minH = 0, topH = 0;
-                    if (ColumnSurface(p, up, minH, topH)) {
-                        const float hp = Dot(p, up);
-                        if (hp <= topH + 0.5f * s && minH < hp) {
-                            wetV += wgt;
-                            cs += p * wgt;
-                            vs += VelocityAt(p + n * (-sd + margin)) * wgt;
-                        }
-                    }
-                }
-            }
-            o.submergedVolume = wetV;
-            o.submergedFraction = totalV > 0 ? Clampf(wetV / totalV, 0.0f, 1.0f) : 0.0f;
-            if (wetV > 0) {
-                const Vec3 vw = vs * (1.0f / wetV);
-                const Vec3 centroid = cs * (1.0f / wetV);
-                const Vec3 fb = up * (P.restDensity * P.gravity * wetV);
-                const Vec3 fd = (b.in.linVel - vw) * (-kDragK * wetV);
-                o.force = fb + fd;
-                o.torque = Cross(centroid - bpos, fb) - b.in.angVel * (kAngDragK * std::pow(wetV, 5.0f / 3.0f));
-                o.fluidVelocity = vw;
-            } else {
-                o.fluidVelocity = VelocityAt(bpos);
-            }
-            b.out = o;
+            if (b.in.needOutput) act.push_back(static_cast<int>(i));
+            else b.out = FluidBodyOutput{};
         }
+        if (act.empty()) return;
+        BuildHeightField();
+        // 몸 단위 병렬 (몸마다 자기 출력만 쓴다 — 스레드 수와 무관한 결과)
+        Jobs::ParallelFor(static_cast<uint32_t>(act.size()), 1, [&](uint32_t b0, uint32_t b1) {
+            std::vector<Vec3> samples;
+            for (uint32_t k = b0; k < b1; ++k) ComputeOne(bodies[static_cast<size_t>(act[k])], dt, samples);
+        });
     }
 };
 
 // ─── 공개 API ──────────────────────────────────────────────────────────────
+namespace {
+inline bool FiniteV(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+inline bool FiniteQ(const Quat& q) { return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w); }
+inline bool FinitePose(const FluidPose& p) { return FiniteV(p.pos) && FiniteQ(p.rot); }
+bool FiniteBodyInput(const FluidBodyInput& in)
+{
+    if (!FiniteV(in.pos) || !FiniteQ(in.rot) || !FiniteV(in.linVel) || !FiniteV(in.angVel) || !std::isfinite(in.density)) return false;
+    for (const Shape3D& sh : in.shapes)
+        if (!FiniteV(sh.center) || !FiniteQ(sh.rot) || !FiniteV(sh.halfExtents) || !std::isfinite(sh.radius) || !std::isfinite(sh.halfHeight)) return false;
+    return true;
+}
+} // namespace
+
 Fluid::Fluid() : m(new Impl) {}
 Fluid::~Fluid() { delete m; }
 
@@ -998,6 +1239,7 @@ void Fluid::Reset()
 void Fluid::TeleportContainer(const FluidPose& pose)
 {
     Impl& d = *m;
+    if (!FinitePose(pose)) return; // 비유한 자세는 무시 (이전 자세 유지)
     const Mat3 R0 = ToMat3(d.cur.rot), R1 = ToMat3(pose.rot);
     for (Vec3& x : d.pos) x = pose.pos + R1.Mul(R0.MulT(x - d.cur.pos));
     d.cur = pose;
@@ -1008,6 +1250,7 @@ void Fluid::TeleportContainer(const FluidPose& pose)
 
 void Fluid::SetContainerPose(const FluidPose& target)
 {
+    if (!FinitePose(target)) return; // 비유한 자세는 무시 (이전 목표 유지)
     if (!m->poseSet) { TeleportContainer(target); return; }
     m->target = target;
 }
@@ -1023,7 +1266,7 @@ void Fluid::SetExternalForce(FluidForceFn fn) { m->ext = std::move(fn); }
 void Fluid::ApplyImpulse(const Vec3& worldPos, float radius, const Vec3& deltaVelocity)
 {
     Impl& d = *m;
-    if (!(radius > 1e-6f)) return;
+    if (!(radius > 1e-6f) || !std::isfinite(radius) || !FiniteV(worldPos) || !FiniteV(deltaVelocity)) return;
     const float r2 = radius * radius;
     const float maxSp = d.P.maxSpeed;
     for (size_t i = 0; i < d.pos.size(); ++i) {
@@ -1077,6 +1320,7 @@ void Fluid::RemoveBody(int id)
 void Fluid::SetBody(int id, const FluidBodyInput& in)
 {
     if (id < 0 || id >= static_cast<int>(m->bodies.size()) || !m->bodies[static_cast<size_t>(id)].active) return;
+    if (!FiniteBodyInput(in)) return; // 비유한 입력은 무시 (이전 값 유지)
     m->bodies[static_cast<size_t>(id)].in = in;
 }
 

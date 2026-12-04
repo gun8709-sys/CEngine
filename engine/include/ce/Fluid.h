@@ -13,6 +13,8 @@
 //   정적 충돌체: 컨테이너 로컬 좌표의 상자 목록·삼각형 메시 (지형). 컨테이너와 함께 움직인다.
 //   강체 연동: 몸마다 형상 목록·자세·속도를 넣으면 (SetBody) 입자가 형상 밖으로 밀려나 물이 밀려나고(변위),
 //             몸이 받는 부력·항력·양력 없는 감쇠 힘/토크를 계산해 돌려준다 (GetBodyOutput). 입자→몸 충돌 반작용은 더하지 않는다 (부력과 이중 계산 방지).
+//   입력 검증: 비유한(NaN/무한) 몸·자세·충격은 무시하고 이전 값을 유지한다. 입자 위치가 비유한이 되면 이전 위치로 되돌린다.
+//   부력·항력: 중력축 수직 2D 높이장(Step 끝에 한 번 O(N))으로 샘플마다 O(1) 수면 조회, 몸 단위 병렬. 바닥에 납작한 몸도 잠긴 것으로 센다.
 //   병렬: ce::Jobs::ParallelFor. 같은 seed·같은 입력이면 결과가 같다 (스레드 수와 무관 — 입자별 계산은 이웃 순서에 의존하지 않게 정렬한다).
 //   단위: m, s, kg. 물 밀도 1000.
 namespace ce {
@@ -47,16 +49,25 @@ struct FluidBodyInput
     Vec3  linVel{ 0, 0, 0 };
     Vec3  angVel{ 0, 0, 0 };
     std::vector<Shape3D> shapes; // 최대 8개
-    float density = 500.0f; // kg/m^3 (부력 판단에는 안 쓰고 상태 참고용). 질량은 호출자(Physics3D)가 쥔다
+    float density = 500.0f; // kg/m^3. 질량 추정(항력의 암묵 적분 한계)에만 쓴다. 질량은 호출자(Physics3D)가 쥔다
+    // false 면 입자만 밀어내고 부력·항력을 계산하지 않는다 (정적 몸: 물은 밀어내되 힘은 받지 않음). 기본 true
+    bool  needOutput = true;
 };
 
 struct FluidBodyOutput
 {
-    Vec3  force{ 0, 0, 0 };   // 세계 N (부력 + 항력)
-    Vec3  torque{ 0, 0, 0 };  // 세계 N·m, 몸 pos 기준
+    Vec3  force{ 0, 0, 0 };   // 세계 N (부력 + 항력 = buoyancy + drag)
+    Vec3  torque{ 0, 0, 0 };  // 세계 N·m, 몸 pos 기준 (buoyancyTorque + dragTorque)
     float submergedFraction = 0; // 0..1 (형상 부피 중 물에 잠긴 비율)
     float submergedVolume = 0;   // m^3
     Vec3  fluidVelocity{ 0, 0, 0 }; // 몸 중심 근처 물 속도
+    // 추가 출력 (force/torque 의 성분과 호출자가 관성력·부가질량을 보정할 때 쓰는 값)
+    Vec3  buoyancy{ 0, 0, 0 };       // 부력 (중력 방향 기준)
+    Vec3  drag{ 0, 0, 0 };           // 항력: ½ρ·Cd·A·|v_rel|·v_rel + 점성 항 (한 스텝에 상대 속도를 못 뒤집게 암묵 적분)
+    Vec3  buoyancyTorque{ 0, 0, 0 };
+    Vec3  dragTorque{ 0, 0, 0 };
+    float fluidDensity = 0;          // 물 밀도 (restDensity)
+    float addedMass = 0;             // 부가 질량 0.5·ρ·V_wet (kg)
 };
 
 // 바깥 힘 (파도·해류): 컨테이너 로컬 위치와 시뮬레이션 시각(s)을 받아 가속도(m/s^2, 컨테이너 로컬)를 돌려준다.

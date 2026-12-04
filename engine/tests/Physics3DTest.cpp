@@ -1,5 +1,6 @@
 #include "ce/Physics3D.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -285,6 +286,30 @@ void TestSleep()
     Check(w.Get(box).sleeping && w.Get(ball).sleeping, "수면: 다시 모두 잠듦", F("공 y %.3f", w.Get(ball).pos.y));
 }
 
+// 얇은 정적 평면 메시(삼각형 2장, 두께 0)에 작은 몸(1 cm)이 빠르게 떨어져도 뚫지 못한다 (투기 거리를 속도에 비례해 늘림).
+// 이전: kMargin 4mm 고정이라 2 m/s 이상이면 관통 (최종 y -6.8)
+void TestThinMeshTunnel()
+{
+    const std::vector<Vec3> v = { { -1, 0, -1 }, { 1, 0, -1 }, { 1, 0, 1 }, { -1, 0, 1 } };
+    const std::vector<uint32_t> idx = { 0, 2, 1, 0, 3, 2 };
+    float worst = 1e9f;
+    int through = 0;
+    for (float speed : { 1.0f, 2.0f, 3.0f, 6.0f })
+        for (int shape = 0; shape < 3; ++shape) {
+            Physics3D w;
+            w.SetStaticMesh(v, idx);
+            const Shape3D sh = shape == 0 ? Shape3D::MakeSphere(0.01f) : (shape == 1 ? Shape3D::MakeBox({ 0.01f, 0.01f, 0.01f }) : Shape3D::MakeCapsule(0.005f, 0.01f));
+            Body3D b = MakeBody(sh, { 0, 0.05f, 0 }, 1000);
+            b.linVel = { 0, -speed, 0 };
+            const int id = w.AddBody(b);
+            float minY = 1e9f;
+            for (int i = 0; i < 90; ++i) { w.Step(1.0f / 60.0f); minY = std::min(minY, w.Get(id).pos.y); }
+            worst = std::min(worst, minY);
+            if (minY < -0.001f) ++through;
+        }
+    Check(through == 0, "정적 얇은 메시: 1cm 구·상자·캡슐이 1~6 m/s 로 떨어져도 관통하지 않음 (12조합)", F("관통 %.0f개, 최저 y %.4f (이전 최종 -6.8)", through, static_cast<double>(worst)));
+}
+
 void TestMass()
 {
     Physics3D w;
@@ -342,6 +367,7 @@ void Physics3DTests()
     TestShake();
     TestDeterminism();
     TestSleep();
+    TestThinMeshTunnel();
     TestMass();
     TestRaycast();
 }
