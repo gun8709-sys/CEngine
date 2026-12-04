@@ -465,6 +465,8 @@ CE_IMPLEMENT_CLASS(WorldSettings, "월드 설정")
         .Category("포스트 프로세스");
     type.Property(&WorldSettings::solidBackground, "solidBackground", "단색 배경").Tooltip("하늘 대신 단색으로 채운다 (2D)").Category("배경");
     type.Property(&WorldSettings::backgroundColor, "backgroundColor", "배경색").Category("배경");
+    type.Property(&WorldSettings::backgroundGradient, "backgroundGradient", "배경 그라데이션").Tooltip("단색 배경을 위→아래 세로 그라데이션으로").Category("배경");
+    type.Property(&WorldSettings::backgroundColorBottom, "backgroundColorBottom", "배경색(아래)").Category("배경");
     type.Property(&WorldSettings::lodEnabled, "lodEnabled", "LOD 사용").Category("최적화");
     type.Property(&WorldSettings::lodDistanceScale, "lodDistanceScale", "LOD 거리 배율").Range(0.05f, 20.0f).Speed(0.01f).Category("최적화");
     type.Property(&WorldSettings::killZ, "killZ", "KillZ").Speed(0.5f).Tooltip("플레이어가 이 높이 아래로 떨어지면 시작 위치로").Category("게임");

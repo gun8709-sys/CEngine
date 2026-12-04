@@ -8,10 +8,12 @@ cbuffer Sky : register(b0, space3)
     float4   uZenith;
     float4   uHorizon;
     float4   uGround;
+    float4   uMode;     // x = 1 이면 화면 세로 그라데이션 (uZenith 위 → uGround 아래)
 };
 
 float4 main(float2 uv : TEXCOORD0) : SV_Target0
 {
+    if (uMode.x > 0.5) return float4(lerp(uZenith.rgb, uGround.rgb, smoothstep(0.0, 1.0, uv.y)), 1.0);
     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
     float4 w = mul(uInvViewProj, clip);
     float3 dir = normalize(w.xyz / w.w - uEye.xyz);

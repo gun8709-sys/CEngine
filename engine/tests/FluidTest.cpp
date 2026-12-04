@@ -8,6 +8,8 @@
 #include "TestUtil.h"
 #include "ce/Fluid.h"
 #include "ce/FluidSurface.h"
+#include "ce/WaterRipple.h"
+#include "ce/WaterVolume.h"
 
 using namespace ce;
 using simtest::Check;
@@ -549,6 +551,121 @@ void TestBodyScaling()
 #endif
 }
 
+// 물 부피 메시 (WaterVolumeBuilder): 입자 높이장 → 닫힌 겉껍질. 정지·기울임·흔들기·잔물결
+void TestWaterVolume()
+{
+    auto buildFrom = [&](const Fluid& f, WaterVolumeBuilder& wb, MeshAsset& mesh, WaterShading& sh, const WaterRipple* rp, float rest) {
+        WaterVolumeParams p;
+        p.boxHalf = f.ContainerHalf();
+        p.particleSpacing = f.ParticleSpacing();
+        p.restLevel = rest;
+        p.meshCell = 0.02f;
+        Mat4 m = f.ContainerPose().rot.ToMatrix();
+        m.m[12] = f.ContainerPose().pos.x;
+        m.m[13] = f.ContainerPose().pos.y;
+        m.m[14] = f.ContainerPose().pos.z;
+        return wb.Build(f.Positions(), m, p, nullptr, rp, mesh, &sh);
+    };
+    auto checkMesh = [&](const MeshAsset& mesh, const Vec3& h, const char* tag) {
+        int outside = 0, badIdx = 0, nonFinite = 0, badNormal = 0;
+        for (const SkinnedVertex& v : mesh.vertices) {
+            if (!std::isfinite(v.pos[0] + v.pos[1] + v.pos[2] + v.normal[0] + v.normal[1] + v.normal[2])) { ++nonFinite; continue; }
+            if (std::fabs(v.pos[0]) > h.x + 1e-4f || std::fabs(v.pos[1]) > h.y + 1e-4f || std::fabs(v.pos[2]) > h.z + 1e-4f) ++outside;
+            const float l = std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+            if (std::fabs(l - 1.0f) > 1e-3f) ++badNormal;
+        }
+        for (uint32_t i : mesh.indices) if (i >= mesh.vertices.size()) ++badIdx;
+        Check(!mesh.vertices.empty() && mesh.indices.size() % 3 == 0 && badIdx == 0, (std::string("물 부피 ") + tag + ": 인덱스가 정점 범위 안, 삼각형 단위").c_str(),
+              F("정점 %.0f, 삼각형 %.0f", static_cast<double>(mesh.vertices.size()), static_cast<double>(mesh.indices.size() / 3)));
+        Check(outside == 0 && nonFinite == 0 && badNormal == 0, (std::string("물 부피 ") + tag + ": 모든 정점이 컨테이너 상자 안·유한·법선 단위").c_str(),
+              F("밖 %.0f, 비유한 %.0f, 법선 불량 %.0f", outside, nonFinite, badNormal));
+    };
+    // 1) 정지: 윗면 높이 = 채운 높이 (입자 간격 이내), 윗면 법선 위쪽, 옆면 4 + 바닥이 닫힌다
+    {
+        Fluid f;
+        InitTank(f, 4000);
+        Run(f, 3.0f, FluidPose{});
+        WaterVolumeBuilder wb;
+        MeshAsset mesh;
+        WaterShading sh;
+        const float rest = -kTankHalf.y + kTankFill;
+        const size_t nv = buildFrom(f, wb, mesh, sh, nullptr, rest);
+        checkMesh(mesh, f.ContainerHalf(), "정지");
+        const float ySurf = wb.SurfaceY(0.0f, 0.0f);
+        Check(std::fabs(ySurf - rest) < 0.025f, "물 부피(정지): 윗면 높이 ≈ 채운 높이 (2.5 cm 이내)", F("윗면 %.3f, 채운 높이 %.3f", static_cast<double>(ySurf), static_cast<double>(rest)));
+        int top = 0, wallN = 0, floorN = 0;
+        double ny = 0;
+        for (const SkinnedVertex& v : mesh.vertices) {
+            if (v.uv[0] > 0.5f) { ++top; ny += v.normal[1]; }
+            else if (v.normal[1] < -0.9f) ++floorN;
+            else ++wallN;
+        }
+        Check(top > 100 && wallN > 50 && floorN > 4, "물 부피(정지): 윗면·옆면·바닥 정점이 모두 있음 (닫힌 부피)", F("윗면 %.0f, 옆면 %.0f, 바닥 %.0f", top, wallN, floorN));
+        Check(top > 0 && ny / top > 0.97, "물 부피(정지): 윗면 평균 법선이 거의 위쪽", F("%.3f", ny / std::max(top, 1)));
+        Check(std::fabs(sh.planeN.y - 1.0f) < 0.02f && std::fabs(sh.planeD - rest) < 0.03f, "물 부피(정지): 셰이더 수면 평면 = 수평 + 채운 높이",
+              F("n.y %.3f, d %.3f", static_cast<double>(sh.planeN.y), static_cast<double>(sh.planeD)));
+        std::printf("[성능] 물 부피 메시 빌드 %.2f ms (정점 %zu)\n", static_cast<double>(wb.LastBuildMs()), nv);
+        // 잔물결: 탭한 자리가 눌리고 메시에 반영된다
+        WaterRipple rp;
+        WaterRippleParams rpp;
+        rpp.sizeX = f.ContainerHalf().x * 2.0f;
+        rpp.sizeZ = f.ContainerHalf().z * 2.0f;
+        rpp.cell = 0.01f;
+        rp.Init(rpp);
+        rp.AddDrop(0.1f, 0.0f, 0.04f, 0.012f);
+        rp.Step(0.05f);
+        buildFrom(f, wb, mesh, sh, &rp, rest);
+        Check(wb.SurfaceY(0.1f, 0.0f) < ySurf - 0.004f || wb.SurfaceY(0.1f, 0.0f) < wb.SurfaceY(0.3f, 0.0f) - 0.004f, "물 부피: 잔물결 탭이 윗면 높이에 반영됨",
+              F("탭 자리 %.1f mm, 먼 자리 %.1f mm", static_cast<double>(wb.SurfaceY(0.1f, 0.0f)) * 1000.0, static_cast<double>(wb.SurfaceY(0.3f, 0.0f)) * 1000.0));
+    }
+    // 2) 기울임 20°: 수면은 월드 수평 — 컨테이너 로컬 평면 법선이 월드 위를 따라가고, 윗면 월드 높이가 입자 수면과 맞는다
+    {
+        Fluid f;
+        InitTank(f, 4000);
+        FluidPose tilt;
+        tilt.rot = RotZ(20.0f * kDegToRad);
+        Run(f, 3.0f, tilt);
+        WaterVolumeBuilder wb;
+        MeshAsset mesh;
+        WaterShading sh;
+        buildFrom(f, wb, mesh, sh, nullptr, 0.0f);
+        checkMesh(mesh, f.ContainerHalf(), "기울임 20°");
+        const Vec3 upL = RotateInv(f.ContainerPose().rot, { 0, 1, 0 });
+        Check(Dot(Normalize(sh.planeN), upL) > 0.995f, "물 부피(기울임): 셰이더 수면 평면 법선이 월드 위를 따라감", F("내적 %.4f", static_cast<double>(Dot(Normalize(sh.planeN), upL))));
+        // 월드 수면 높이 비교 (중앙 근처 입자 상단 vs 메시)
+        const float yw = f.SurfaceHeightAlong({ 0, 0, 0 }, { 0, 1, 0 });
+        const Quat q = f.ContainerPose().rot;
+        auto toWorld = [&](const Vec3& l) { const Vec3 u{ q.x, q.y, q.z }; const Vec3 t = Cross(u, l) * 2.0f; return l + t * q.w + Cross(u, t); };
+        float yMesh = 0;
+        {
+            // 로컬 (0,y,0) 에서 월드 y 가 0 이 되는 y — 이 선 위 윗면 y 를 찾는다 (x 는 월드 0 근처로 맞춘다)
+            const float yl = wb.SurfaceY(0.0f, 0.0f);
+            yMesh = toWorld({ 0.0f, yl, 0.0f }).y;
+        }
+        Check(std::fabs(yMesh - yw) < 0.03f, "물 부피(기울임): 윗면 월드 높이 ≈ 입자 수면 높이 (3 cm 이내)", F("메시 %.3f, 입자 %.3f", static_cast<double>(yMesh), static_cast<double>(yw)));
+    }
+    // 3) 흔들기: 출렁이는 입자·물보라에도 메시가 안정 (유한·상자 안), 윗면이 찢어지지 않음 (이웃 칸 높이 차 제한)
+    {
+        Fluid f;
+        InitTank(f, 4000);
+        Run(f, 1.0f, FluidPose{});
+        WaterVolumeBuilder wb;
+        MeshAsset mesh;
+        WaterShading sh;
+        float worstStep = 0;
+        for (int i = 0; i < 90; ++i) {
+            f.SetContainerPose(ShakePose(static_cast<float>(i) * kDt, 1.0f));
+            f.Step(kDt);
+            if (i % 6 == 5) {
+                buildFrom(f, wb, mesh, sh, nullptr, 0.0f);
+                for (float x = -0.4f; x < 0.4f; x += 0.02f) worstStep = std::max(worstStep, std::fabs(wb.SurfaceY(x + 0.02f, 0.0f) - wb.SurfaceY(x, 0.0f)));
+            }
+        }
+        checkMesh(mesh, f.ContainerHalf(), "흔들기");
+        Check(worstStep < 0.03f, "물 부피(흔들기): 이웃 격자(2 cm) 윗면 높이 차 3 cm 미만 — 찢어지지 않음", F("최대 %.1f mm", static_cast<double>(worstStep) * 1000.0));
+    }
+}
+
 } // namespace
 
 void FluidTests()
@@ -563,6 +680,7 @@ void FluidTests()
     TestBody();
     TestQuery();
     TestSurface();
+    TestWaterVolume();
     TestPerf();
     TestFastRotationPlate();
     TestRefillCountWithThinStatics();

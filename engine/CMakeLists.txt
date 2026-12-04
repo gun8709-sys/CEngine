@@ -14,6 +14,7 @@ add_library(ce_engine STATIC
     src/Physics2D.cpp
     src/Steering.cpp
     src/WaterRipple.cpp
+    src/WaterVolume.cpp
     src/Geometry2D.cpp
     src/Tilemap2D.cpp
     src/Events.cpp
@@ -60,6 +61,8 @@ add_library(ce_engine STATIC
     include/ce/Physics2D.h
     include/ce/Steering.h
     include/ce/WaterRipple.h
+    include/ce/WaterVolume.h
+    include/ce/WaterShading.h
     include/ce/Tilemap2D.h
     include/ce/Events.h
     include/ce/Console.h

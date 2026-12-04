@@ -59,6 +59,8 @@ public:
     // 배경 (2D): 하늘 대신 단색으로 채운다
     bool  solidBackground = false;
     Color backgroundColor{ 0.12f, 0.13f, 0.17f, 1 };
+    bool  backgroundGradient = false; // 단색 배경을 위(backgroundColor)→아래(backgroundColorBottom) 세로 그라데이션으로 (화면 기준)
+    Color backgroundColorBottom{ 0.12f, 0.13f, 0.17f, 1 };
     // 최적화
     bool  lodEnabled = true;
     float lodDistanceScale = 1.0f; // 클수록 더 멀리까지 고품질 LOD (UE LOD 거리 배율 대응)

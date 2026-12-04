@@ -6,6 +6,7 @@
 #include "ce/Asset.h"
 #include "ce/Audio.h"
 #include "ce/GameObject.h"
+#include "ce/WaterShading.h"
 
 // 애셋을 쓰는 컴포넌트: 모델(FBX 메시) 렌더, 스켈레탈 애니메이션, 파티클 이펙트, 사운드
 
@@ -32,6 +33,11 @@ public:
     // 그리기 순서는 불투명 → 스프라이트 → 반투명 모델 → 파티클 고정 (서로 깊이 정렬하지 않는다)
     bool     translucent = false;
     bool     castShadows = true;
+    // 물 부피 (런타임 전용): 켜면 이 모델은 불투명 패스가 아니라 «물 패스»(불투명 장면 뒤)에서 그려진다.
+    // 메시는 닫힌 물 덩어리의 겉껍질(바깥 법선, 윗면 정점 uv.x = 1 / 옆면·바닥 uv.x = 0). 굴절·두께 흡수·프레넬 반사·코스틱은 WaterShading 으로 정한다.
+    // 렌더러는 물을 그리기 전 HDR 색·깊이를 복사해 뒤 장면으로 쓰고, 깊이가 샘플 가능한 깊이 텍스처(CreateDepthTexture)여야 한다 (아니면 일반 반투명으로 그린다)
+    bool          water = false;
+    WaterShading  waterShading;
 
     std::shared_ptr<MeshAsset>     Mesh() const;
     std::shared_ptr<SkeletonAsset> Skeleton() const;

@@ -85,8 +85,7 @@ private:
                                             const SDL_GPUVertexInputState& input, SDL_GPUPrimitiveType prim, SDL_GPUTextureFormat colorFormat,
                                             bool hasColor, bool depthTest, bool depthWrite, int blend /*0 없음 1 알파 2 더하기*/,
                                             bool depthBias = false, bool hasDepthTarget = true, uint32_t vsStorageBuffers = 0,
-                                            float pullDepthBias = 0.0f /* 음수 = 카메라 쪽으로 당김 (깊이 단위) */);
-    void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines, const Mat4& viewProj, uint32_t width, uint32_t height);
+                                            float pullDepthBias = 0.0f /* 음수 = 카메라 쪽으로 당김 (깊이 단위) */);    void UploadLines(SDL_GPUCommandBuffer* cmd, const DebugLines& lines, const Mat4& viewProj, uint32_t width, uint32_t height);
     GpuMesh* GetGpuMesh(const std::shared_ptr<MeshAsset>& mesh);
     void PruneExpiredCaches();
     void BuildAndUploadParticles(SDL_GPUCommandBuffer* cmd, const World& world, const Camera& camera);
@@ -132,6 +131,10 @@ private:
     SDL_GPUGraphicsPipeline* m_particleAdd = nullptr;
     SDL_GPUGraphicsPipeline* m_bloomDown = nullptr;     // 블룸 (HDR, 깊이 없음)
     SDL_GPUGraphicsPipeline* m_bloomUp = nullptr;
+    SDL_GPUGraphicsPipeline* m_waterPipeline = nullptr;   // 물 부피 겉껍질 (HDR, 깊이 버퍼 없이 셰이더에서 깊이 비교, 블렌드 없음)
+    SDL_GPUGraphicsPipeline* m_causticPipeline = nullptr; // 물 속 코스틱 (화면 전체, 곱하기 합성)
+    SDL_GPUTexture*          m_sceneCopy = nullptr;       // 물 그리기 직전 HDR 복사본 (굴절·뒤 장면)
+    std::vector<SDL_GPUTexture*> m_sampleDepths;          // CreateDepthTexture 로 만든 (샘플 가능한) 깊이 텍스처
     SDL_GPUGraphicsPipeline* m_meshInst = nullptr;      // 기본 도형 인스턴싱 (HDR)
     SDL_GPUGraphicsPipeline* m_shadowInst = nullptr;    // 기본 도형 인스턴싱 그림자
     // 2D 스프라이트 (HDR, 조명 없음). 텍스처·합성·필터가 같은 연속 구간을 한 번에 그린다

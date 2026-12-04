@@ -287,6 +287,8 @@ set(CE_ENGINE_SHADERS
     ${CE_ENGINE_DIR}/shaders/mesh_inst.vert.hlsl
     ${CE_ENGINE_DIR}/shaders/mesh_inst.frag.hlsl
     ${CE_ENGINE_DIR}/shaders/mesh_alpha.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/water.frag.hlsl
+    ${CE_ENGINE_DIR}/shaders/water_caustic.frag.hlsl
     ${CE_ENGINE_DIR}/shaders/ui.vert.hlsl
     ${CE_ENGINE_DIR}/shaders/ui.frag.hlsl)
 

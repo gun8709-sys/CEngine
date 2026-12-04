@@ -139,7 +139,7 @@ struct FrameUniforms
     float pointPos[kMaxPointLights][4];
     float pointColor[kMaxPointLights][4];
 };
-struct SkyUniforms { float invViewProj[16]; float eye[4], sunDir[4], sunColor[4], zenith[4], horizon[4], ground[4]; };
+struct SkyUniforms { float invViewProj[16]; float eye[4], sunDir[4], sunColor[4], zenith[4], horizon[4], ground[4], mode[4]; };
 struct ParticleVertex { float x, y, z; float u, v; float r, g, b, a; };
 
 // 법선 행렬 (M3^-1)^T = cofactor(M3) / det. 열 c0,c1,c2 에 대해 cofactor 의 열은 c1×c2, c2×c0, c0×c1.
@@ -238,7 +238,9 @@ SDL_GPUGraphicsPipeline* SceneRenderer::CreatePipeline(const char* vsName, const
     if (blend) {
         ct.blend_state.enable_blend = true;
         ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-        ct.blend_state.dst_color_blendfactor = blend == 2 ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        ct.blend_state.dst_color_blendfactor = blend >= 2 ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        // 3 = 곱하기 보정: dst * (1 + src) — 코스틱처럼 장면 색에 비례해 밝힌다 (알파는 건드리지 않는다)
+        if (blend == 3) ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_COLOR;
         ct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
         ct.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         ct.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
@@ -325,6 +327,10 @@ bool SceneRenderer::Init(GpuContext& gpu, SDL_GPUTextureFormat outputFormat)
     const auto TRI = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     m_skinnedPipeline = CreatePipeline("skinned.vert", "mesh.frag", 1, 5, 2, skinInput, TRI, m_hdrFormat, true, true, true, 0, false, true, 1);
     m_skinnedAlpha = CreatePipeline("skinned.vert", "mesh_alpha.frag", 1, 5, 2, skinInput, TRI, m_hdrFormat, true, true, false, 1, false, true, 1);
+    // 물 부피: 깊이 버퍼를 묶지 않는다 (같은 깊이 텍스처를 샘플러로 읽으므로). 가림 판정은 셰이더가 깊이 복사 없이 직접 한다
+    m_waterPipeline = CreatePipeline("skinned.vert", "water.frag", 1, 3, 2, skinInput, TRI, m_hdrFormat, true, false, false, 0, false, false, 1);
+    m_causticPipeline = CreatePipeline("fullscreen.vert", "water_caustic.frag", 0, 2, 2, noInput, TRI, m_hdrFormat, true, false, false, 3, false, false);
+    if (!m_waterPipeline || !m_causticPipeline) CE_LOGW(Render, "물 부피 파이프라인 생성 실패 (water 셰이더?) — 물 모델을 반투명으로 그립니다");
     m_meshInst = CreatePipeline("mesh_inst.vert", "mesh_inst.frag", 1, 5, 2, meshInput, TRI, m_hdrFormat, true, true, true, 0, false, true, 1);
     m_shadowInst = CreatePipeline("mesh_inst.vert", "shadow.frag", 1, 0, 0, meshInput, TRI, m_hdrFormat, false, true, true, 0, true, true, 1);
     m_shadowSkinned = CreatePipeline("skinned.vert", "shadow.frag", 1, 0, 0, skinInput, TRI, m_hdrFormat, false, true, true, 0, true, true, 1);
@@ -406,14 +412,15 @@ void SceneRenderer::Shutdown()
     for (SDL_GPUTransferBuffer** t : { &m_lineTransfer, &m_particleTransfer, &m_instanceTransfer, &m_boneTransfer, &m_spriteTransfer })
         if (*t) SDL_ReleaseGPUTransferBuffer(d, *t), *t = nullptr;
     for (SDL_GPUGraphicsPipeline** p : { &m_skinnedPipeline, &m_skinnedAlpha, &m_shadowSkinned, &m_skyPipeline, &m_tonemapPipeline,
-                                         &m_linePipeline, &m_overlayLinePipeline, &m_thickLinePipeline, &m_overlayThickPipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst, &m_spriteAlpha, &m_spriteAdd })
+                                         &m_linePipeline, &m_overlayLinePipeline, &m_thickLinePipeline, &m_overlayThickPipeline, &m_particleAlpha, &m_particleAdd, &m_bloomDown, &m_bloomUp, &m_meshInst, &m_shadowInst, &m_spriteAlpha, &m_spriteAdd, &m_waterPipeline, &m_causticPipeline })
         if (*p) SDL_ReleaseGPUGraphicsPipeline(d, *p), *p = nullptr;
     for (auto& [k, gt] : m_textures) {
         if (gt.texture) SDL_ReleaseGPUTexture(d, gt.texture);
         if (gt.upload) SDL_ReleaseGPUTransferBuffer(d, gt.upload);
     }
     m_textures.clear();
-    for (SDL_GPUTexture** t : { &m_hdr, &m_shadowMap, &m_white, &m_flatNormal })
+    m_sampleDepths.clear();
+    for (SDL_GPUTexture** t : { &m_hdr, &m_sceneCopy, &m_shadowMap, &m_white, &m_flatNormal })
         if (*t) SDL_ReleaseGPUTexture(d, *t), *t = nullptr;
     for (SDL_GPUSampler** s : { &m_linearClamp, &m_shadowSampler, &m_linearRepeat, &m_pointClamp, &m_pointRepeat })
         if (*s) SDL_ReleaseGPUSampler(d, *s), *s = nullptr;
@@ -429,7 +436,14 @@ void SceneRenderer::Shutdown()
 
 SDL_GPUTexture* SceneRenderer::CreateDepthTexture(uint32_t width, uint32_t height) const
 {
-    return CreateTarget(m_gpu->Device(), m_depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height, true, {});
+    // 물 렌더가 장면 깊이를 샘플러로 읽을 수 있게 샘플러 용도도 켠다 (지원하는 형식일 때만)
+    SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    const bool sampleable = SDL_GPUTextureSupportsFormat(m_gpu->Device(), m_depthFormat, SDL_GPU_TEXTURETYPE_2D,
+                                                         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    if (sampleable) usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    SDL_GPUTexture* t = CreateTarget(m_gpu->Device(), m_depthFormat, usage, width, height, true, {});
+    if (t && sampleable) const_cast<SceneRenderer*>(this)->m_sampleDepths.push_back(t);
+    return t;
 }
 
 bool SceneRenderer::EnsureHdrTarget(uint32_t width, uint32_t height)
@@ -437,10 +451,14 @@ bool SceneRenderer::EnsureHdrTarget(uint32_t width, uint32_t height)
     if (m_hdr && m_hdrW == width && m_hdrH == height) return true;
     SDL_GPUDevice* d = m_gpu->Device();
     if (m_hdr) SDL_ReleaseGPUTexture(d, m_hdr);
+    if (m_sceneCopy) SDL_ReleaseGPUTexture(d, m_sceneCopy);
+    m_sceneCopy = nullptr;
     for (SDL_GPUTexture* t : m_bloom) SDL_ReleaseGPUTexture(d, t);
     m_bloom.clear();
     m_bloomSize.clear();
     m_hdr = CreateTarget(d, m_hdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height, false, { 0, 0, 0, 0 });
+    // 물 렌더용 HDR 복사본 (물 모델이 있는 프레임에서만 복사한다)
+    if (m_waterPipeline) m_sceneCopy = CreateTarget(d, m_hdrFormat, SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height, false, { 0, 0, 0, 0 });
     // 블룸 단계: 1/2 부터 최대 6단계 (짧은 변이 8px 아래로 내려가면 중단)
     uint32_t w = width / 2, h = height / 2;
     for (int i = 0; i < 6 && w >= 8 && h >= 8; ++i, w /= 2, h /= 2) {
@@ -798,7 +816,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     // 렌더 앞단(수집·컬링·머티리얼·인스턴스 채우기)은 잡 시스템으로 병렬 처리한다.
     // 병렬 구간에서는 SDL_GPU·AssetManager·Profiler 를 부르지 않는다 (그런 일은 앞뒤 직렬 구간에서).
     struct PrimDraw { const MeshRenderer* mr; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true, needsAsset = false; const VideoPlayer* video = nullptr; };
-    struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; uint32_t boneOffset = 0, boneCount = 1; bool translucent = false; float sortDist = 0.0f; };
+    struct ModelDraw { ModelRenderer* mr; GpuMesh* gm; Mat4 model; Vec3 mn, mx; bool vis = true, shadowVis = true; uint32_t lod = 0; uint32_t boneOffset = 0, boneCount = 1; bool translucent = false; float sortDist = 0.0f; bool water = false; };
     struct PointDraw { const PointLight* l; Vec3 pos; float dist; };
     struct ModelCand { ModelRenderer* mr; Mat4 model; };
     struct GatherOut { std::vector<PrimDraw> prims; std::vector<ModelCand> models; std::vector<PointDraw> points; const DirectionalLight* sun; };
@@ -813,6 +831,9 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
     points.clear();
     const DirectionalLight* sun = nullptr;
     const Vec3 eye = camera.Position();
+    // 물 패스를 쓸 수 있나: 파이프라인·HDR 복사본이 있고, 이 깊이 텍스처가 샘플러 용도를 가졌다
+    const bool waterReady = m_waterPipeline && m_causticPipeline && m_sceneCopy &&
+                            std::find(m_sampleDepths.begin(), m_sampleDepths.end(), depthTex) != m_sampleDepths.end();
 
     // ── 1) 수집: 계층을 내려가며 월드 행렬 누적. 루트가 적으면 몇 단계 펼쳐 작업 조각을 만든 뒤 병렬로 ──
     {
@@ -902,7 +923,12 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                     Vec3 lmn, lmx;
                     mc.mr->LocalBounds(lmn, lmx);
                     TransformAabb(mc.model, lmn, lmx, d.mn, d.mx);
-                    d.translucent = mc.mr->translucent && m_skinnedAlpha; // 명시 플래그만 (tint.a 만으로는 바뀌지 않는다)
+                    // 물 부피: 물 패스가 쓸 수 있으면 따로 그리고, 못 쓰면(깊이가 샘플 불가 등) 일반 반투명으로 대신
+                    const bool waterOk = mc.mr->water && waterReady;
+                    d.water = waterOk;
+                    d.translucent = (mc.mr->translucent || (mc.mr->water && !waterOk)) && m_skinnedAlpha; // 명시 플래그만 (tint.a 만으로는 바뀌지 않는다)
+                    if (waterOk) d.translucent = false;
+                    if (waterOk) d.shadowVis = false;
                     if (d.translucent || !mc.mr->castShadows) d.shadowVis = false; // 반투명·그림자 끔 모델은 그림자를 드리우지 않는다
                     models.push_back(d);
                 }
@@ -1288,7 +1314,8 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             if (sun) LinearColor(sun->color, sun->intensity, su.sunColor);
             LinearColor(solidBg ? ws.backgroundColor : ws.skyZenith, 1.0f, su.zenith);
             LinearColor(solidBg ? ws.backgroundColor : ws.skyHorizon, 1.0f, su.horizon);
-            LinearColor(solidBg ? ws.backgroundColor : ws.groundColor, 1.0f, su.ground);
+            LinearColor(solidBg ? (ws.backgroundGradient ? ws.backgroundColorBottom : ws.backgroundColor) : ws.groundColor, 1.0f, su.ground);
+            su.mode[0] = solidBg && ws.backgroundGradient ? 1.0f : 0.0f;
             SDL_BindGPUGraphicsPipeline(pass, m_skyPipeline);
             SDL_PushGPUFragmentUniformData(cmd, 0, &su, sizeof(su));
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
@@ -1362,7 +1389,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
             SDL_BindGPUVertexStorageBuffers(pass, 0, &m_boneBuffer, 1);
             for (size_t mi = 0; mi < models.size(); ++mi) {
-                if (!models[mi].vis) continue;
+                if (!models[mi].vis || models[mi].water) continue; // 물은 아래 물 패스에서
                 if (models[mi].translucent) {
                     models[mi].sortDist = Dot((models[mi].mn + models[mi].mx) * 0.5f - eye, camFwd); // 시선 깊이 (스프라이트 정렬과 같은 기준)
                     s_translucent.push_back(mi);
@@ -1418,6 +1445,105 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
             }
         }
         SDL_EndGPURenderPass(pass);
+    }
+
+    // ── 2.2) 물 부피: 코스틱(곱하기) → HDR 복사 → 물 겉껍질 (굴절·흡수·반사). 불투명·파티클이 모두 그려진 뒤 ──
+    if (waterReady && m_boneBuffer) {
+        struct WaterU { float invModel[16], invViewProj[16], boxHalf[4], plane[4], planeWorld[4], absorb[4], scatter[4], view[4], camRight[4], camUp[4]; };
+        struct CausticU { float invModel[16], invViewProj[16], boxHalf[4], plane[4], params[4], view[4]; };
+        bool anyWater = false;
+        for (const ModelDraw& md : models) anyWater = anyWater || (md.water && md.vis);
+        if (anyWater) {
+            CE_PROFILE_SCOPE("렌더/물");
+            const Mat4 invVP = viewProj.Inverse();
+            const Mat4 view = camera.ViewMatrix();
+            const float invW = 1.0f / static_cast<float>(width), invH = 1.0f / static_cast<float>(height);
+            auto beginPass = [&]() {
+                SDL_GPUColorTargetInfo ct{};
+                ct.texture = m_hdr;
+                ct.load_op = SDL_GPU_LOADOP_LOAD;
+                ct.store_op = SDL_GPU_STOREOP_STORE;
+                return SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
+            };
+            // 1) 코스틱: 깊이에서 월드 위치를 복원해 물 부피 안의 불투명 면을 밝힌다
+            {
+                SDL_GPURenderPass* pass = beginPass();
+                SDL_BindGPUGraphicsPipeline(pass, m_causticPipeline);
+                SDL_GPUTextureSamplerBinding tb[2] = { { depthTex, m_pointClamp }, shadowBinding };
+                SDL_BindGPUFragmentSamplers(pass, 0, tb, 2);
+                SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
+                for (const ModelDraw& md : models) {
+                    if (!md.water || !md.vis) continue;
+                    const WaterShading& ws2 = md.mr->waterShading;
+                    if (ws2.causticStrength <= 0.0f) continue;
+                    CausticU cu{};
+                    std::memcpy(cu.invModel, md.model.Inverse().m, sizeof(cu.invModel));
+                    std::memcpy(cu.invViewProj, invVP.m, sizeof(cu.invViewProj));
+                    Set4(cu.boxHalf, ws2.boxHalf.x, ws2.boxHalf.y, ws2.boxHalf.z, 0);
+                    Set4(cu.plane, ws2.planeN.x, ws2.planeN.y, ws2.planeN.z, ws2.planeD);
+                    Set4(cu.params, ws2.causticStrength, ws2.causticScale, ws2.time, ws2.causticFade);
+                    Set4(cu.view, invW, invH, 0, 0);
+                    SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
+                    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                    ++m_stats.drawCalls;
+                }
+                SDL_EndGPURenderPass(pass);
+            }
+            // 2) 물을 그리기 전 장면 복사 (굴절 샘플용)
+            {
+                SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+                SDL_GPUTextureLocation src{}, dst{};
+                src.texture = m_hdr;
+                dst.texture = m_sceneCopy;
+                SDL_CopyGPUTextureToTexture(cp, &src, &dst, width, height, 1, false);
+                SDL_EndGPUCopyPass(cp);
+            }
+            // 3) 물 겉껍질
+            {
+                SDL_GPURenderPass* pass = beginPass();
+                SDL_BindGPUGraphicsPipeline(pass, m_waterPipeline);
+                SDL_GPUTextureSamplerBinding tb[3] = { { m_sceneCopy, m_linearClamp }, { depthTex, m_pointClamp }, shadowBinding };
+                SDL_BindGPUFragmentSamplers(pass, 0, tb, 3);
+                SDL_PushGPUFragmentUniformData(cmd, 1, &fu, sizeof(fu));
+                SDL_BindGPUVertexStorageBuffers(pass, 0, &m_boneBuffer, 1);
+                for (const ModelDraw& md : models) {
+                    if (!md.water || !md.vis) continue;
+                    auto mesh = md.gm->source.lock();
+                    if (!mesh) continue;
+                    const WaterShading& w2 = md.mr->waterShading;
+                    WaterU wu{};
+                    std::memcpy(wu.invModel, md.model.Inverse().m, sizeof(wu.invModel));
+                    std::memcpy(wu.invViewProj, invVP.m, sizeof(wu.invViewProj));
+                    Set4(wu.boxHalf, w2.boxHalf.x, w2.boxHalf.y, w2.boxHalf.z, 0);
+                    Set4(wu.plane, w2.planeN.x, w2.planeN.y, w2.planeN.z, w2.planeD);
+                    const Vec3 pnw = Normalize(md.model.TransformDir(w2.planeN));
+                    Set4(wu.planeWorld, pnw.x, pnw.y, pnw.z, 0);
+                    Set4(wu.absorb, w2.absorb[0], w2.absorb[1], w2.absorb[2], w2.time);
+                    Set4(wu.scatter, w2.scatter[0], w2.scatter[1], w2.scatter[2], w2.refraction);
+                    Set4(wu.view, invW, invH, w2.detail, w2.reflection);
+                    Set4(wu.camRight, view.m[0], view.m[4], view.m[8], 0);
+                    Set4(wu.camUp, view.m[1], view.m[5], view.m[9], 0);
+                    SDL_PushGPUFragmentUniformData(cmd, 0, &wu, sizeof(wu));
+                    SDL_GPUBufferBinding vb{ md.gm->vb, 0 };
+                    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                    SDL_GPUBufferBinding ib{ md.gm->ib, 0 };
+                    SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+                    ObjectUniforms ou{};
+                    std::memcpy(ou.mvp, (viewProj * md.model).m, sizeof(ou.mvp));
+                    std::memcpy(ou.model, md.model.m, sizeof(ou.model));
+                    std::memcpy(ou.normal, NormalMatrix(md.model).m, sizeof(ou.normal));
+                    ou.bones[0] = 0;
+                    ou.bones[1] = 1;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &ou, sizeof(ou));
+                    for (const SubMesh& sm : mesh->submeshes) {
+                        SDL_DrawGPUIndexedPrimitives(pass, sm.indexCount, 1, sm.indexStart, 0, 0);
+                        ++m_stats.drawCalls;
+                        m_stats.triangles += sm.indexCount / 3;
+                    }
+                }
+                SDL_EndGPURenderPass(pass);
+            }
+        }
     }
 
     // ── 2.5) 블룸 ──
