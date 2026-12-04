@@ -9,6 +9,8 @@ namespace ce {
 bool GpuContext::Init(SDL_Window* window, bool debug)
 {
     m_window = window;
+    // 환경변수 CE_GPU_DEBUG=1 이면 Release 에서도 D3D12/Vulkan 디버그 레이어를 켠다 (탭 전환 크래시 같은 자원 수명 오류 재현용)
+    if (const char* env = SDL_getenv("CE_GPU_DEBUG"); env && env[0] == '1') debug = true;
     const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL;
     m_device = SDL_CreateGPUDevice(formats, debug, nullptr);
     if (!m_device) {

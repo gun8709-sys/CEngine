@@ -69,7 +69,8 @@ float4 main(float2 uvIn : TEXCOORD0, float4 sv : SV_Position) : SV_Target0
     float4 w4 = mul(uInvViewProj, clip);
     float3 world = w4.xyz / w4.w;
     float3 pl = mul(uInvModel, float4(world, 1.0)).xyz;
-    if (any(abs(pl) > uBoxHalf.xyz - 0.012)) return float4(0, 0, 0, 0); // 상자 경계면(모래 단면 등)은 물속이 아니라 제외
+    // 상자 경계면(모래 단면·유리 안쪽 면)은 물속이 아니라 제외. 깊이로 복원한 위치는 몇 cm 흔들려 경계 4 cm 안쪽까지 여유를 둔다 (안 그러면 단면에 세로 줄무늬가 새어 든다)
+    if (any(abs(pl) > uBoxHalf.xyz - float3(0.04, 0.012, 0.04))) return float4(0, 0, 0, 0);
     float depthBelow = uPlane.w - dot(uPlane.xyz, pl); // 수면 아래 깊이 (m)
     if (depthBelow < 0.0) return float4(0, 0, 0, 0);
 

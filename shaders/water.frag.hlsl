@@ -128,7 +128,11 @@ float4 main(PSIn i) : SV_Target0
     float nd = dot(uPlane.xyz, dl);
     if (nd > 1e-6) tExit = min(tExit, (uPlane.w - dot(uPlane.xyz, p0)) / nd);
     // 가장자리(나가는 면이 가까운 곳)에서 두께가 0 으로 사라져 부피 윤곽이 배경에 녹지 않도록 광학 두께에 최소값을 더한다
-    float thick = max(min(tExit, tScene), 0.0) + 0.16;
+    // 물 안 물체(물고기·장식)가 보이는 곳은 최소값을 줄여 물빛에 묻히지 않게 한다
+    const bool objBehind = sceneD < 0.99999;
+    float thick = max(min(tExit, tScene), 0.0) + (objBehind ? 0.10 : 0.30);
+    // 물 안 물체(물고기·장식·바닥)는 깊어도 형체와 색이 남도록 흡수 두께를 포화시킨다 (깊이 감쇠는 유지하되 완전히 지워지지 않게). 빈 배경 쪽은 그대로
+    const float thickAbs = objBehind ? thick / (1.0 + 0.85 * thick) : thick;
 
     // 굴절: 잔물결 기울기만큼 뒤 장면 샘플 위치를 민다 (평평한 부분은 그대로). 앞에 물체가 있으면 원위치
     float3 dev = top ? (n - normalize(uPlaneWorld.xyz)) : float3(0, 0, 0);
@@ -140,17 +144,32 @@ float4 main(PSIn i) : SV_Target0
     float3 behind = SceneColor.SampleLevel(SceneSamp, ruv, 0).rgb;
 
     // Beer-Lambert 흡수 + 물 몸 산란
-    float3 T = exp(-uAbsorb.rgb * thick);
+    float3 T = exp(-uAbsorb.rgb * thickAbs);
+    // 옆면 너머가 빈 배경이면 투과율에 상한을 둬 물 덩어리가 배경에 녹지 않게 한다 (참고처럼 선명한 터콰이즈 옆면).
+    // 물 안에 물체(물고기·장식·바닥)가 있는 곳은 그대로 두어 물빛에 묻히지 않는다
+    if (!top && sceneD >= 0.99999) T = min(T, float3(0.34, 0.52, 0.55));
     float3 lightAmb = uSkyColor.rgb * 0.55 + uLightColor.rgb * PI * 0.22;
     // 수면 아래 깊이: 깊을수록 몸 색이 어두워지고, 옆면 윗가장자리(수면선)에는 얇고 밝은 띠를 둬 부피의 경계를 또렷이 한다
     float depthBelow = max(uPlane.w - dot(uPlane.xyz, pl), 0.0);
     float3 body = uScatter.rgb * lightAmb * (1.0 - T) * lerp(1.0, 0.55, saturate(depthBelow * 0.7));
     if (!top) body += float3(0.75, 0.95, 0.95) * exp(-depthBelow * 55.0) * 0.45;
     float3 refr = behind * T + body;
+    // 옆면 테두리: 모서리(다른 면과 만나는 선)까지 거리로 얇은 짙은 윤곽선 + 그 안쪽의 밝은 하이라이트 → 물 덩어리가 배경에 녹지 않고 유리 블록처럼 윤곽이 산다
+    if (!top) {
+        float3 dd = max(uBoxHalf.xyz - abs(pl), 0.0);
+        float m0 = min(dd.x, min(dd.y, dd.z));
+        float m2 = max(dd.x, max(dd.y, dd.z));
+        float m1 = dd.x + dd.y + dd.z - m0 - m2; // 면 축(거의 0) 다음으로 가까운 축 = 모서리까지 거리
+        float outline = exp(-m1 * 140.0);
+        float hi = exp(-pow((m1 - 0.025) * 60.0, 2.0));
+        refr = lerp(refr, refr * float3(0.62, 0.80, 0.82), outline * 0.75);
+        refr += float3(0.80, 0.97, 0.96) * hi * 0.30;
+    }
 
     // 반사: 프레넬 × 반구 환경, 방향광 스펙큘러
     float NoV = saturate(dot(n, v));
     float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+    if (!top) F = max(F, 0.28 * pow(1.0 - NoV, 3.0)); // 옆면 스침각 테두리: 비스듬히 보이는 면일수록 하늘빛이 감돌게
     F = saturate(F * uView.w * (top ? 1.0 : 0.7));
     float3 r = reflect(-v, n);
     float3 env = lerp(uGroundColor.rgb, uSkyColor.rgb, saturate(r.y * 0.5 + 0.5));
