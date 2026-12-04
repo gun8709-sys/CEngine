@@ -12,6 +12,7 @@ add_library(ce_engine STATIC
     src/Components.cpp
     src/Sprite2D.cpp
     src/Physics2D.cpp
+    src/Steering.cpp
     src/Geometry2D.cpp
     src/Tilemap2D.cpp
     src/Events.cpp
@@ -39,6 +40,9 @@ add_library(ce_engine STATIC
     src/Ensemble.cpp
     src/Pak.cpp
     src/BodyTracking.cpp
+    src/Fluid.cpp
+    src/FluidSurface.cpp
+    src/Physics3D.cpp
     src/JsonUtil.h
     include/ce/Log.h
     include/ce/CrashReporter.h
@@ -53,6 +57,7 @@ add_library(ce_engine STATIC
     include/ce/Components.h
     include/ce/Sprite2D.h
     include/ce/Physics2D.h
+    include/ce/Steering.h
     include/ce/Tilemap2D.h
     include/ce/Events.h
     include/ce/Console.h
@@ -79,7 +84,11 @@ add_library(ce_engine STATIC
     include/ce/Video.h
     include/ce/Ensemble.h
     include/ce/Pak.h
-    include/ce/BodyTracking.h)
+    include/ce/BodyTracking.h
+    include/ce/Shapes3D.h
+    include/ce/Fluid.h
+    include/ce/FluidSurface.h
+    include/ce/Physics3D.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d monocypher ce_zstd)
 # 엔진 루트 (Steam DLL·패키징 스크립트·라이선스 등 엔진 파일 위치). 콘텐츠는 실행 시 프로젝트(.ceproject)에서 정한다
@@ -95,4 +104,24 @@ endif()
 if(CE_BODY_TRACKING AND CE_ORT_INCLUDE_DIR)
     set_source_files_properties(src/BodyTracking.cpp PROPERTIES INCLUDE_DIRECTORIES ${CE_ORT_INCLUDE_DIR})
     target_compile_definitions(ce_engine PRIVATE CE_HAS_ONNXRUNTIME=1 $<$<BOOL:${IOS}>:CE_ORT_STATIC=1>)
+endif()
+
+# 엔진 시뮬레이션 모듈 헤드리스 시험 (조향·유체·3D 강체). 데스크톱만
+if(NOT ANDROID AND NOT IOS)
+    add_executable(engine_sim_test tests/EngineSimTest.cpp)
+    target_link_libraries(engine_sim_test PRIVATE ce_engine)
+    if(MSVC)
+        target_compile_options(engine_sim_test PRIVATE /W4 /utf-8)
+    endif()
+    set_target_properties(engine_sim_test PROPERTIES FOLDER "Engine/Tests")
+endif()
+
+# 유체(PBF)·3D 강체 헤드리스 시험 (CustomEngine_15)
+if(NOT ANDROID AND NOT IOS)
+    add_executable(engine_fluid_test tests/FluidPhysicsMain.cpp tests/FluidTest.cpp tests/Physics3DTest.cpp tests/TestUtil.h)
+    target_link_libraries(engine_fluid_test PRIVATE ce_engine)
+    if(MSVC)
+        target_compile_options(engine_fluid_test PRIVATE /W4 /utf-8)
+    endif()
+    set_target_properties(engine_fluid_test PROPERTIES FOLDER "Engine/Tests")
 endif()
