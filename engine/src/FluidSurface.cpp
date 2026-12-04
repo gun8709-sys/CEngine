@@ -60,6 +60,9 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
             }
             mesh.boundsMin = mn;
             mesh.boundsMax = mx;
+        } else {
+            mesh.boundsMin = { 0, 0, 0 }; // 빈 메시는 이전 경계를 끌고 가지 않는다
+            mesh.boundsMax = { 0, 0, 0 };
         }
         if (mesh.submeshes.empty()) {
             SubMesh sm;
@@ -77,7 +80,8 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
 
     // 로컬 입자 위치와 AABB
     const Rot3 rot = MakeRot(pose.rot);
-    std::vector<Vec3> lp(N);
+    std::vector<Vec3>& lp = m_lp;
+    lp.resize(N);
     Vec3 pmn{ 1e30f, 1e30f, 1e30f }, pmx{ -1e30f, -1e30f, -1e30f };
     for (size_t i = 0; i < N; ++i) {
         lp[i] = rot.MulT(wp[i] - pose.pos);
@@ -157,6 +161,23 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
         }
     }
 
+    // 벽 단면: 벽 바깥 샘플을 0 으로 비우면 등위면이 벽 평면에서 닫힌 면(옆면·바닥면)이 된다. 안쪽 샘플은 거울 스플랫 덕에 벽까지 밀도가 유지된다
+    const float wallEps = 1e-5f;
+    auto inBox = [&](int a, int i) {
+        const float v = org[a] + static_cast<float>(i) * c;
+        return v >= -half[a] - wallEps && v <= half[a] + wallEps;
+    };
+    const bool cap = params.closeAtWalls && params.capWalls;
+    if (cap) {
+        for (int z = 0; z < n[2]; ++z)
+            for (int y = 0; y < n[1]; ++y) {
+                const bool yzIn = inBox(1, y) && inBox(2, z);
+                float* row = &m_field[static_cast<size_t>(n[0]) * (static_cast<size_t>(y) + static_cast<size_t>(n[1]) * static_cast<size_t>(z))];
+                for (int x = 0; x < n[0]; ++x)
+                    if (!yzIn || !inBox(0, x)) row[x] = 0.0f;
+            }
+    }
+
     auto F = [&](int x, int y, int z) {
         x = std::clamp(x, 0, n[0] - 1);
         y = std::clamp(y, 0, n[1] - 1);
@@ -175,7 +196,11 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
     };
 
     static const int kEdge[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
-    std::vector<Vec3> vpos, vnrm;
+    std::vector<Vec3>& vpos = m_vpos;
+    std::vector<Vec3>& vnrm = m_vnrm;
+    vpos.clear();
+    vnrm.clear();
+    m_pinBits.clear();
     for (int z = 0; z < cz; ++z)
         for (int y = 0; y < cy; ++y)
             for (int x = 0; x < cx; ++x) {
@@ -202,12 +227,26 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
                 }
                 const float ic = 1.0f / static_cast<float>(cnt);
                 m_index[cidx(x, y, z)] = static_cast<int>(vpos.size());
-                vpos.push_back(org + sum * (ic * c));
+                Vec3 vp = org + sum * (ic * c);
+                uint8_t pin = 0;
+                if (cap) {
+                    // 벽을 가로지르는 셀의 정점은 벽 평면에 고정 (단면이 평평하고 벽과 틈이 없게)
+                    const int ci[3] = { x, y, z };
+                    for (int a = 0; a < 3; ++a) {
+                        const bool ina = inBox(a, ci[a]), inb = inBox(a, ci[a] + 1);
+                        if (ina == inb) continue;
+                        if (ina) { vp[a] = half[a]; pin |= static_cast<uint8_t>(1 << (a * 2)); }
+                        else { vp[a] = -half[a]; pin |= static_cast<uint8_t>(2 << (a * 2)); }
+                    }
+                }
+                m_pinBits.push_back(pin);
+                vpos.push_back(vp);
                 vnrm.push_back(gs * -1.0f); // 필드는 안쪽이 크므로 바깥 법선 = -기울기
             }
 
     // 면: 샘플 사이 부호가 바뀌는 모서리마다 사각형 (감김: 기하 법선이 물 바깥)
-    std::vector<uint32_t> tris;
+    std::vector<uint32_t>& tris = m_tris;
+    tris.clear();
     auto emit = [&](int x, int y, int z, int axis, bool insideFirst) {
         const int b = (axis + 1) % 3, cc = (axis + 2) % 3; // axis = b × cc
         const int base[3] = { x, y, z };
@@ -241,8 +280,10 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
     // 평활 (라플라시안)
     const size_t V = vpos.size();
     if (V > 0 && params.smoothIterations > 0) {
-        std::vector<Vec3> acc(V);
-        std::vector<int> deg(V);
+        std::vector<Vec3>& acc = m_acc;
+        std::vector<int>& deg = m_deg;
+        acc.resize(V);
+        deg.resize(V);
         for (int it = 0; it < params.smoothIterations; ++it) {
             std::fill(acc.begin(), acc.end(), Vec3{ 0, 0, 0 });
             std::fill(deg.begin(), deg.end(), 0);
@@ -253,12 +294,20 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
                     acc[b] += vpos[a]; ++deg[b];
                 }
             for (size_t i = 0; i < V; ++i)
-                if (deg[i] > 0) vpos[i] = vpos[i] + (acc[i] * (1.0f / static_cast<float>(deg[i])) - vpos[i]) * 0.5f;
+                if (deg[i] > 0) {
+                    vpos[i] = vpos[i] + (acc[i] * (1.0f / static_cast<float>(deg[i])) - vpos[i]) * 0.5f;
+                    // 벽에 고정된 축은 평활로 안쪽으로 끌려오지 않게 되돌린다
+                    for (int a = 0; a < 3; ++a) {
+                        if (m_pinBits[i] & (1 << (a * 2))) vpos[i][a] = half[a];
+                        else if (m_pinBits[i] & (2 << (a * 2))) vpos[i][a] = -half[a];
+                    }
+                }
         }
     }
 
     // 벽 평면에 붙이기
-    std::vector<uint8_t> wallBits(V, 0);
+    std::vector<uint8_t>& wallBits = m_wallBits;
+    wallBits.assign(V, 0);
     if (params.closeAtWalls) {
         for (size_t i = 0; i < V; ++i)
             for (int a = 0; a < 3; ++a) {
@@ -268,11 +317,12 @@ size_t FluidSurfaceBuilder::Build(const Fluid& fluid, const FluidSurfaceParams& 
     }
 
     // 정점 압축 (벽에 완전히 붙은 삼각형과 안 쓰는 정점 제거)
-    std::vector<int> remap(V, -1);
+    std::vector<int>& remap = m_remap;
+    remap.assign(V, -1);
     int used = 0;
     for (size_t t = 0; t + 2 < tris.size(); t += 3) {
         const uint32_t a = tris[t], b = tris[t + 1], d = tris[t + 2];
-        if (wallBits[a] & wallBits[b] & wallBits[d]) continue;
+        if (!cap && (wallBits[a] & wallBits[b] & wallBits[d])) continue;
         if (a == b || b == d || a == d) continue;
         for (size_t k = 0; k < 3; ++k) {
             const uint32_t v = tris[t + k];

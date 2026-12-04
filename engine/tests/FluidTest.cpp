@@ -339,6 +339,45 @@ void TestSurface()
     Check(outside == 0, "표면 메시: 모든 정점이 컨테이너 상자 안(여유 0.02 m)", F("밖 정점 %.0f", outside));
     Check(ny > 0.3f, "표면 메시: 평균 법선이 위쪽", F("평균 ny %.3f", static_cast<double>(ny)));
     Check(mesh.revision > 0 && mesh.boundsMax.y > mesh.boundsMin.y, "표면 메시: 경계·revision 갱신");
+    {
+        // 벽 단면(capWalls): 물 부피의 옆면·바닥면이 벽 평면 위의 닫힌 면으로 나온다 (유리 없이 물 덩어리를 보일 때)
+        FluidSurfaceParams cp;
+        cp.capWalls = true;
+        MeshAsset capMesh;
+        b.Build(f, cp, capMesh);
+        int onWall[3][2] = {};
+        int outsideCap = 0;
+        const float e = 1e-4f;
+        for (const SkinnedVertex& v : capMesh.vertices)
+            for (int a = 0; a < 3; ++a) {
+                if (v.pos[a] >= h[a] - e) ++onWall[a][1];
+                if (v.pos[a] <= -h[a] + e) ++onWall[a][0];
+                if (std::fabs(v.pos[a]) > h[a] + e) ++outsideCap;
+            }
+        // 흔들기·기울임 없이 정지한 탱크: ±X 두 옆면과 -Y 바닥, ±Z 두 옆면 모두에 정점이 있어야 한다
+        Check(onWall[0][0] > 10 && onWall[0][1] > 10 && onWall[2][0] > 10 && onWall[2][1] > 10 && onWall[1][0] > 10,
+              "벽 단면: ±X·±Z 옆면과 바닥(-Y) 평면에 정점이 있다",
+              F("-X %.0f +X %.0f -Z %.0f +Z %.0f", onWall[0][0], onWall[0][1], onWall[2][0], onWall[2][1]) + F(" -Y %.0f", onWall[1][0]));
+        Check(outsideCap == 0, "벽 단면: 벽 밖으로 나간 정점 없음", F("밖 %.0f", outsideCap));
+        // 닫힌 면이라 평면 위 삼각형이 있다 (캡 없을 때는 버려진다)
+        size_t wallTris = 0;
+        for (size_t t = 0; t + 2 < capMesh.indices.size(); t += 3) {
+            const SkinnedVertex& a = capMesh.vertices[capMesh.indices[t]];
+            const SkinnedVertex& b2 = capMesh.vertices[capMesh.indices[t + 1]];
+            const SkinnedVertex& c2 = capMesh.vertices[capMesh.indices[t + 2]];
+            if (std::fabs(a.pos[0] - h.x) < e && std::fabs(b2.pos[0] - h.x) < e && std::fabs(c2.pos[0] - h.x) < e) ++wallTris;
+        }
+        Check(wallTris > 5, "벽 단면: +X 벽 평면 위 삼각형 존재", F("%.0f 개", static_cast<double>(wallTris)));
+        // 흔드는 중에도 단면이 유지된다 (물이 한쪽으로 쏠려도 벽에 닿은 쪽은 단면이 나온다)
+        Run(f, 0.5f, ShakePose(0.0f, 1.0f));
+        f.SetContainerPose(ShakePose(0.3f, 1.0f));
+        f.Step(kDt);
+        b.Build(f, cp, capMesh);
+        int shakeWall = 0;
+        for (const SkinnedVertex& v : capMesh.vertices)
+            if (std::fabs(v.pos[0]) >= h.x - e || std::fabs(v.pos[2]) >= h.z - e || v.pos[1] <= -h.y + e) ++shakeWall;
+        Check(shakeWall > 10, "벽 단면: 흔드는 중에도 벽 평면 정점 유지", F("%.0f 개", shakeWall));
+    }
 #ifdef NDEBUG
     Check(ms <= 20.0, "표면 메시: 빌드 20 ms 이하", F("%.2f ms", ms));
 #endif

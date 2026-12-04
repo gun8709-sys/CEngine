@@ -15,6 +15,8 @@ struct FluidSurfaceParams
     float radiusScale = 1.6f;  // 입자 기여 반경 = 간격 × 이 값
     int   smoothIterations = 1;// 정점 라플라시안 평활
     bool  closeAtWalls = true; // 컨테이너 벽에 닿는 면을 벽 평면까지 늘려 닫는다 (물이 벽에서 끊겨 보이지 않게)
+    bool  capWalls = false;    // closeAtWalls 와 함께: 벽 평면에 물 단면(옆면·바닥면)을 닫힌 면으로 내보낸다 (유리 없이 물 덩어리를 보일 때).
+                               // false 면 벽에 완전히 붙은 삼각형은 버린다 (유리 뒤에 가려지는 면)
 };
 
 class FluidSurfaceBuilder
@@ -28,6 +30,11 @@ private:
     float m_ms = 0;
     std::vector<float> m_field;
     std::vector<int>   m_index;
+    // 빌드마다 다시 쓰는 작업 버퍼 (매 Build 새로 할당하지 않는다)
+    std::vector<Vec3>     m_lp, m_vpos, m_vnrm, m_acc;
+    std::vector<uint32_t> m_tris;
+    std::vector<int>      m_deg, m_remap;
+    std::vector<uint8_t>  m_wallBits, m_pinBits;
 };
 
 } // namespace ce
