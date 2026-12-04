@@ -25,15 +25,17 @@ struct WaterRippleParams
 class WaterRipple
 {
 public:
+    static constexpr float kPressHold = 0.04f; // 한 번 누른 칸이 눌린 채 있는 시간 s (탭 한 번 = 이만큼 눌렀다 뗌)
     void Init(const WaterRippleParams& p);
     void Reset(); // 잔잔하게
 
-    // radius 안을 매끄러운 종 모양으로 depth(m, +면 아래) 깊이까지 누른다. 이미 더 낮은 곳은 그대로 (연타가 쌓여 깊어지지 않는다)
+    // radius 안을 매끄러운 종 모양으로 |depth|(m, 아래로) 깊이까지 누른다. 누름은 칸마다 40 ms(kPressHold) 동안 유지된다 (프레임레이트와 무관) —
+    // 손가락을 대고 있으면 매 프레임 다시 부른다 (가만히 누르고 있어도 에너지가 쌓이지 않고, 떼면 자연스럽게 되돌아온다)
     void AddDrop(float x, float z, float radius, float depth);
     // 선분을 따라 반지름 절반 간격으로 누른다 (드래그 한 프레임 이동분). 겹쳐도 depth 를 넘지 않는다
     void AddStroke(float x0, float z0, float x1, float z1, float radius, float depth);
 
-    void Step(float dt); // 내부에서 안정 조건(CFL)에 맞게 나눠 돈다. 0·음수·NaN 무시, 0.1 초 넘는 부분은 버린다
+    void Step(float dt); // 고정 하위 스텝(≤1/240 초, 안정 조건)으로 진행 — 프레임레이트와 무관. 0·음수·NaN 무시, 밀린 시간 0.1 초 넘는 부분은 버린다
 
     float Height(float x, float z) const; // 쌍선형 보간, 범위 밖은 가장자리 값
     Vec3  Normal(float x, float z) const; // 단위 법선 (+Y 쪽)
@@ -45,12 +47,15 @@ public:
     const WaterRippleParams& Params() const { return m_p; }
 
 private:
-    void  Stamp(float x, float z, float radius, std::vector<float>& acc);
+    void  Stamp(float x, float z, float radius, float depth);
+    void  ApplyPress(float elapsed);
     float At(int i, int k) const { return m_h[static_cast<size_t>(k) * m_nx + i]; }
 
     WaterRippleParams  m_p;
     int                m_nx = 0, m_nz = 0;
-    std::vector<float> m_h, m_v, m_lap, m_stamp;
+    float              m_subDt = 1.0f / 240.0f, m_acc = 0;
+    std::vector<float> m_h, m_v, m_lap, m_press, m_pressT; // m_press: 누르는 깊이 (+), m_pressT: 남은 누름 시간 s
+    bool               m_pressed = false;
 };
 
 } // namespace ce

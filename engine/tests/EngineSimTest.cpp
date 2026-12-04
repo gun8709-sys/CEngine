@@ -4,7 +4,9 @@
 #include "ce/WaterRipple.h"
 
 #include <chrono>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -113,8 +115,9 @@ void RippleTests()
         WaterRipple r;
         r.Init(p);
         r.AddDrop(0, 0, 0.04f, 0.015f);
+        r.Step(1.0f / 60.0f); // 누름은 다음 Step 동안 적용된다
         const float dip = r.Height(0, 0);
-        for (int i = 0; i < 30; ++i) r.Step(1.0f / 60.0f);
+        for (int i = 0; i < 29; ++i) r.Step(1.0f / 60.0f);
         float best = 0, bestR = 0;
         for (float d = 0.05f; d < 0.7f; d += 0.005f)
             if (const float h = std::fabs(r.Height(d, 0)); h > best) { best = h; bestR = d; }
@@ -166,8 +169,8 @@ void RippleTests()
         for (int f = 0; f < 20; ++f) { // 0.33 초 동안 x -0.6 → 0.6 (3.6 m/s 는 아님: 프레임당 6 cm)
             const float x0 = -0.6f + 0.06f * f, x1 = x0 + 0.06f;
             r.AddStroke(x0, 0, x1, 0, 0.03f, 0.01f);
-            for (int i = 0; i < r.ResX() * r.ResZ(); ++i) minH = std::min(minH, r.Data()[i]);
             r.Step(1.0f / 60.0f);
+            for (int i = 0; i < r.ResX() * r.ResZ(); ++i) minH = std::min(minH, r.Data()[i]);
         }
         float along = 0, far = 0;
         for (float x = -0.5f; x <= 0.5f; x += 0.1f) along += std::fabs(r.Height(x, 0.05f)) + std::fabs(r.Height(x, -0.05f));
@@ -182,11 +185,56 @@ void RippleTests()
         r.AddDrop(100.0f, -100.0f, 0.05f, 0.05f);
         r.AddStroke(-10, -10, 10, 10, 0.05f, 0.02f);
         r.AddDrop(std::nanf(""), 0, 0.05f, 0.05f);
+        r.AddDrop(1e12f, -1e12f, std::numeric_limits<float>::infinity(), 0.05f);
+        r.AddStroke(-1e12f, 0, 1e12f, 0, 0.05f, -0.02f); // 먼 교점·음수 깊이
+        WaterRipple bad;
+        bad.Init({ std::nanf(""), 1.0f, std::nanf(""), 100.0f, -5.0f, 0.04f }); // 잘못된 매개변수도 안전한 값으로
+        bad.AddDrop(0, 0, 0.05f, 0.02f);
+        bad.Step(1.0f / 60.0f);
+        bool badOk = bad.ResX() > 1 && bad.ResZ() > 1;
+        for (int i = 0; i < bad.ResX() * bad.ResZ(); ++i) badOk &= std::isfinite(bad.Data()[i]);
         for (float dt : { 0.0f, -1.0f, std::nanf(""), 5.0f, 1.0f / 60.0f }) r.Step(dt);
         bool ok = true;
         for (int i = 0; i < r.ResX() * r.ResZ(); ++i) ok &= std::isfinite(r.Data()[i]) && std::fabs(r.Data()[i]) <= p.maxHeight + 1e-6f;
         const Vec3 n = r.Normal(0.02f, 0);
-        Check(ok && std::fabs(Length(n) - 1) < 1e-4f && n.y > 0, "잔물결: 연타·큰 dt·NaN·범위 밖에도 유한, 높이 상한");
+        Check(ok && badOk && std::fabs(Length(n) - 1) < 1e-4f && n.y > 0, "잔물결: 연타·큰 dt·NaN·무한·먼 좌표·잘못된 매개변수에도 유한, 높이 상한");
+    }
+    // 손가락을 대고 있기: 2 초 동안 같은 자리를 누르면 그 깊이에 머물고(솟지 않음), 떼어도 누른 깊이보다 크게 튀지 않는다
+    {
+        WaterRipple r;
+        r.Init(p);
+        float holdMax = -1;
+        for (int i = 0; i < 120; ++i) {
+            r.AddDrop(0, 0, 0.04f, 0.015f);
+            r.Step(1.0f / 60.0f);
+            holdMax = std::max(holdMax, r.Height(0, 0));
+        }
+        const float eHold = r.Energy();
+        float after = 0;
+        for (int i = 0; i < 120; ++i) {
+            r.Step(1.0f / 60.0f);
+            after = std::max(after, std::fabs(r.Height(0, 0)));
+        }
+        WaterRipple tap;
+        tap.Init(p);
+        tap.AddDrop(0, 0, 0.04f, 0.015f);
+        tap.Step(1.0f / 60.0f);
+        Check(holdMax <= -0.9f * 0.015f && after <= 0.015f + 1e-4f && eHold < tap.Energy() * 3.0f, "잔물결: 누르고 있으면 그 깊이 유지, 떼도 과하게 튀지 않음",
+              F("누르는 동안 최고 %.4f m, 뗀 뒤 최대 %.4f m, 에너지 %.2f 배", holdMax, after, eHold / tap.Energy()));
+    }
+    // 프레임레이트 무관: 30·60·144 fps 에서 탭 1 초 뒤 에너지 차이 10% 이내
+    {
+        float e[3];
+        const int fps[3] = { 30, 60, 144 };
+        for (int j = 0; j < 3; ++j) {
+            WaterRipple r;
+            r.Init(p);
+            r.AddDrop(0, 0, 0.04f, 0.015f);
+            for (int i = 0; i < fps[j]; ++i) r.Step(1.0f / fps[j]);
+            e[j] = r.Energy();
+        }
+        const float lo = std::min({ e[0], e[1], e[2] }), hi = std::max({ e[0], e[1], e[2] });
+        Check(hi < lo * 1.1f, "잔물결: 프레임레이트와 무관 (30·60·144 fps)", F("에너지 %.3g / %.3g / %.3g", e[0], e[1], e[2]));
     }
     // 비용: 4.5 × 1.5 m, 1 cm 격자 한 프레임
     {
