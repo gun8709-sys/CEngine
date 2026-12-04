@@ -1,7 +1,9 @@
-// 엔진 시뮬레이션 모듈 헤드리스 시험 (창·GPU 없이): 조향(ce/Steering) — 유체·3D 강체 시험도 여기에 더한다.
+// 엔진 시뮬레이션 모듈 헤드리스 시험 (창·GPU 없이): 조향(ce/Steering)·수면 잔물결(ce/WaterRipple) — 유체·3D 강체 시험도 여기에 더한다.
 // 실행: build/bin/<Config>/engine_sim_test.exe → "[통과]/[실패] ..." 줄과 마지막 "결과: 통과 N, 실패 M". 실패가 있으면 종료 코드 1
 #include "ce/Steering.h"
+#include "ce/WaterRipple.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -101,11 +103,108 @@ void SteeringTests()
               F("%.4f rad", ang));
     }
 }
+void RippleTests()
+{
+    WaterRippleParams p;
+    p.sizeX = 4.5f;
+    p.sizeZ = 1.5f;
+    // 탭: 동심원이 파동 속력으로 퍼진다 (0.5 초 뒤 가장 높은 고리 반지름 ≈ 0.3 m)
+    {
+        WaterRipple r;
+        r.Init(p);
+        r.AddDrop(0, 0, 0.04f, 0.015f);
+        const float dip = r.Height(0, 0);
+        for (int i = 0; i < 30; ++i) r.Step(1.0f / 60.0f);
+        float best = 0, bestR = 0;
+        for (float d = 0.05f; d < 0.7f; d += 0.005f)
+            if (const float h = std::fabs(r.Height(d, 0)); h > best) { best = h; bestR = d; }
+        // 같은 반지름이면 방향과 무관 (등방)
+        const float hx = r.Height(bestR, 0), hz = r.Height(0, bestR), hd = r.Height(bestR * 0.7071f, bestR * 0.7071f);
+        Check(dip < -0.01f && std::fabs(bestR - 0.3f) < 0.1f && std::fabs(hx - hz) < 0.25f * std::fabs(hx) + 1e-5f && std::fabs(hx - hd) < 0.35f * std::fabs(hx) + 1e-5f,
+              "잔물결: 탭 → 동심원이 파동 속력으로 퍼짐", F("가운데 %.4f m, 0.5초 뒤 고리 반지름 %.3f m (기대 0.30), 방향차 %.5f", dip, bestR, std::fabs(hx - hd)));
+    }
+    // 감쇠: 3 초 뒤 에너지 10% 미만, 평균 높이 0
+    {
+        WaterRipple r;
+        r.Init(p);
+        r.AddDrop(1.0f, 0.2f, 0.04f, 0.015f);
+        r.Step(0.1f);
+        const float e0 = r.Energy();
+        for (int i = 0; i < 180; ++i) r.Step(1.0f / 60.0f);
+        double sum = 0;
+        for (int i = 0; i < r.ResX() * r.ResZ(); ++i) sum += r.Data()[i];
+        const double mean = sum / (r.ResX() * r.ResZ());
+        Check(r.Energy() < e0 * 0.1f && std::fabs(mean) < 1e-6, "잔물결: 약 3초 안에 잔잔해지고 평균 높이 0", F("에너지 %.3g → %.3g, 평균 %.2g", e0, r.Energy(), mean));
+    }
+    // 벽 반사: 벽 가까이 탭 → 반사파가 돌아와 탭 지점 안쪽에 다시 물결
+    {
+        WaterRipple r;
+        r.Init(p);
+        const float wallX = p.sizeX * 0.5f;
+        r.AddDrop(wallX - 0.3f, 0, 0.04f, 0.015f);
+        // 0.3 m 가서 반사, 돌아와 탭 지점에서 0.3 m 안쪽(벽에서 0.6 m)까지 = 0.9 m ≈ 1.5 초. 벽이 없다면 이 시각 그 점은 고리 밖이라 거의 0
+        float probe = 0;
+        for (int i = 0; i < 120; ++i) {
+            r.Step(1.0f / 60.0f);
+            if (i > 75) probe = std::max(probe, std::fabs(r.Height(wallX - 0.6f, 0)));
+        }
+        WaterRipple open; // 비교: 수조 가운데에서 같은 탭 — 같은 거리·시각
+        open.Init(p);
+        open.AddDrop(0, 0, 0.04f, 0.015f);
+        float ref = 0;
+        for (int i = 0; i < 120; ++i) {
+            open.Step(1.0f / 60.0f);
+            if (i > 75) ref = std::max(ref, std::fabs(open.Height(-0.3f, 0)));
+        }
+        Check(probe > ref * 1.5f, "잔물결: 벽에서 반사", F("벽 쪽 %.5f vs 가운데 %.5f m", probe, ref));
+    }
+    // 드래그: 선분을 따라 항적이 남고, 겹친 도장은 깊이를 넘지 않는다
+    {
+        WaterRipple r;
+        r.Init(p);
+        float minH = 0;
+        for (int f = 0; f < 20; ++f) { // 0.33 초 동안 x -0.6 → 0.6 (3.6 m/s 는 아님: 프레임당 6 cm)
+            const float x0 = -0.6f + 0.06f * f, x1 = x0 + 0.06f;
+            r.AddStroke(x0, 0, x1, 0, 0.03f, 0.01f);
+            for (int i = 0; i < r.ResX() * r.ResZ(); ++i) minH = std::min(minH, r.Data()[i]);
+            r.Step(1.0f / 60.0f);
+        }
+        float along = 0, far = 0;
+        for (float x = -0.5f; x <= 0.5f; x += 0.1f) along += std::fabs(r.Height(x, 0.05f)) + std::fabs(r.Height(x, -0.05f));
+        for (float x = -0.5f; x <= 0.5f; x += 0.1f) far += std::fabs(r.Height(x, 0.6f));
+        Check(along > far * 3.0f && minH >= -0.0101f - 1e-4f, "잔물결: 드래그 경로를 따라 항적, 겹쳐도 깊이 상한", F("경로 옆 %.4f vs 먼 곳 %.4f, 최저 %.4f m", along, far, minH));
+    }
+    // 강건성: 연타·큰 dt·NaN·범위 밖 좌표에도 유한하고 상한 안
+    {
+        WaterRipple r;
+        r.Init(p);
+        for (int i = 0; i < 200; ++i) r.AddDrop(0.01f * (i % 7), 0, 0.05f, 0.05f);
+        r.AddDrop(100.0f, -100.0f, 0.05f, 0.05f);
+        r.AddStroke(-10, -10, 10, 10, 0.05f, 0.02f);
+        r.AddDrop(std::nanf(""), 0, 0.05f, 0.05f);
+        for (float dt : { 0.0f, -1.0f, std::nanf(""), 5.0f, 1.0f / 60.0f }) r.Step(dt);
+        bool ok = true;
+        for (int i = 0; i < r.ResX() * r.ResZ(); ++i) ok &= std::isfinite(r.Data()[i]) && std::fabs(r.Data()[i]) <= p.maxHeight + 1e-6f;
+        const Vec3 n = r.Normal(0.02f, 0);
+        Check(ok && std::fabs(Length(n) - 1) < 1e-4f && n.y > 0, "잔물결: 연타·큰 dt·NaN·범위 밖에도 유한, 높이 상한");
+    }
+    // 비용: 4.5 × 1.5 m, 1 cm 격자 한 프레임
+    {
+        WaterRipple r;
+        r.Init(p);
+        r.AddDrop(0, 0, 0.04f, 0.015f);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 60; ++i) r.Step(1.0f / 60.0f);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 60.0;
+        std::printf("[정보] 잔물결 %d×%d 격자 한 프레임 %.2f ms\n", r.ResX(), r.ResZ(), ms);
+    }
+}
 } // namespace
 
 int main()
 {
     SteeringTests();
+    RippleTests();
     std::printf("\n결과: 통과 %d, 실패 %d\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
