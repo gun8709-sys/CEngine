@@ -161,7 +161,8 @@ float4 main(PSIn i) : SV_Target0
         float m2 = max(dd.x, max(dd.y, dd.z));
         float m1 = dd.x + dd.y + dd.z - m0 - m2; // 면 축(거의 0) 다음으로 가까운 축 = 모서리까지 거리
         float outline = exp(-m1 * 140.0);
-        float hi = exp(-pow((m1 - 0.025) * 60.0, 2.0));
+        float he = (m1 - 0.025) * 60.0; // pow(음수, 2) 는 정의되지 않으므로 직접 제곱
+        float hi = exp(-he * he);
         refr = lerp(refr, refr * float3(0.62, 0.80, 0.82), outline * 0.75);
         refr += float3(0.80, 0.97, 0.96) * hi * 0.30;
     }

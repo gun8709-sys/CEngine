@@ -11,13 +11,20 @@ namespace ce {
 namespace {
 
 // 분리형 가우스 평활 (정규화는 호출자가 가중치 배열을 같이 평활해서 한다). 가장자리는 0 으로 본다
-void BlurSeparable(std::vector<float>& a, std::vector<float>& tmp, int n, float sigmaCells)
+// 정규화 가우스 커널 (반경 r = 3σ 올림, 길이 2r+1)
+void MakeKernel(std::vector<float>& k, float sigmaCells)
 {
     const int r = std::max(1, static_cast<int>(std::ceil(sigmaCells * 3.0f)));
-    std::vector<float> k(static_cast<size_t>(2 * r + 1));
+    k.assign(static_cast<size_t>(2 * r + 1), 0.0f);
     float sum = 0;
     for (int i = -r; i <= r; ++i) sum += (k[static_cast<size_t>(i + r)] = std::exp(-0.5f * static_cast<float>(i * i) / (sigmaCells * sigmaCells)));
     for (float& v : k) v /= sum;
+}
+
+// 커널은 호출자가 캐시해 넘긴다 (프레임당 힙 할당 방지)
+void BlurSeparable(std::vector<float>& a, std::vector<float>& tmp, const std::vector<float>& k, int n)
+{
+    const int r = static_cast<int>(k.size() / 2);
     tmp.assign(a.size(), 0.0f);
     for (int z = 0; z < n; ++z)
         for (int x = 0; x < n; ++x) {
@@ -138,8 +145,9 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
             m_wgt[c] = w;
         }
     const float sigma = std::max(p.smoothSigma, 0.6f * p.particleSpacing) / m_wCell;
-    BlurSeparable(m_res, m_tmpA, m_wn, sigma);
-    BlurSeparable(m_wgt, m_tmpA, m_wn, sigma);
+    if (m_kernel.empty() || sigma != m_kernelSigma) { MakeKernel(m_kernel, sigma); m_kernelSigma = sigma; }
+    BlurSeparable(m_res, m_tmpA, m_kernel, m_wn);
+    BlurSeparable(m_wgt, m_tmpA, m_kernel, m_wn);
     m_residualMax = 0;
     for (size_t c = 0; c < WN; ++c) {
         m_res[c] = m_res[c] / std::max(m_wgt[c], 0.25f);
@@ -165,11 +173,15 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
     m_dz = dz0;
     m_y.assign(static_cast<size_t>(m_nx) * static_cast<size_t>(m_nz), 0.0f);
     const float denMin = 0.2f;
+    // den = 로컬 y 를 따라 1 m 가면 (월드 높이 - 수면 평면 높이) 가 변하는 양. 상수라 상자 전체가 같은 부호:
+    //   den>0 → 물은 로컬 y 아래쪽 [-hb.y, 수면], den<0 (90° 넘게 기울임·뒤집힘) → 위쪽 [수면, +hb.y]. 부호는 보존하고 크기만 denMin 으로 묶는다
+    const float denRaw = ay.y - A * ay.x - B * ay.z;
+    const bool flip = denRaw < 0.0f;
+    const float den = flip ? std::min(denRaw, -denMin) : std::max(denRaw, denMin);
     for (int k = 0; k < m_nz; ++k)
         for (int i = 0; i < m_nx; ++i) {
             const float x = m_x0 + static_cast<float>(i) * dx0, z = m_z0 + static_cast<float>(k) * dz0;
             const float baseW = org.x + ax.x * x + az.x * z, baseWz = org.z + ax.z * x + az.z * z, baseY = org.y + ax.y * x + az.y * z;
-            const float den = std::max(ay.y - A * ay.x - B * ay.z, denMin);
             float y = (C0 + A * baseW + B * baseWz - baseY) / den; // 평면과 만나는 y
             for (int it = 0; it < 3; ++it) {
                 const float wx = baseW + ay.x * y, wz = baseWz + ay.z * y, wy = baseY + ay.y * y;
@@ -187,35 +199,44 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
     V.clear();
     I.clear();
     const float floorEps = 0.001f;
-    // 윗면
+    // 닫는 쪽 면(벽 끝·바닥)의 높이: 정상은 -hb.y, 뒤집힘은 +hb.y
+    const float capY = flip ? hb.y : -hb.y;
+    auto hasWater = [&](float y) { return flip ? y < hb.y - floorEps : y > -hb.y + floorEps; };
+    // 윗면 (뒤집힘이면 수면이 아래를 보므로 법선·감김 방향을 반전)
     for (int k = 0; k < m_nz; ++k)
         for (int i = 0; i < m_nx; ++i) {
             const float gx = (Y(i + 1, k) - Y(i - 1, k)) / (static_cast<float>(std::min(i + 1, m_nx - 1) - std::max(i - 1, 0)) * dx0);
             const float gz = (Y(i, k + 1) - Y(i, k - 1)) / (static_cast<float>(std::min(k + 1, m_nz - 1) - std::max(k - 1, 0)) * dz0);
-            V.push_back(MakeVertex({ m_x0 + static_cast<float>(i) * dx0, Y(i, k), m_z0 + static_cast<float>(k) * dz0 }, Normalize(Vec3{ -gx, 1.0f, -gz }), 1.0f));
+            const Vec3 nTop = Normalize(Vec3{ -gx, 1.0f, -gz });
+            V.push_back(MakeVertex({ m_x0 + static_cast<float>(i) * dx0, Y(i, k), m_z0 + static_cast<float>(k) * dz0 }, flip ? nTop * -1.0f : nTop, 1.0f));
         }
     for (int k = 0; k + 1 < m_nz; ++k)
         for (int i = 0; i + 1 < m_nx; ++i) {
-            if (std::max(std::max(Y(i, k), Y(i + 1, k)), std::max(Y(i, k + 1), Y(i + 1, k + 1))) <= -hb.y + floorEps) continue; // 물 없는 칸
+            const float y00 = Y(i, k), y10 = Y(i + 1, k), y01 = Y(i, k + 1), y11 = Y(i + 1, k + 1);
+            if (!hasWater(flip ? std::min(std::min(y00, y10), std::min(y01, y11)) : std::max(std::max(y00, y10), std::max(y01, y11)))) continue; // 물 없는 칸
             const uint32_t a = static_cast<uint32_t>(k * m_nx + i), b = a + 1, c = a + static_cast<uint32_t>(m_nx), d = c + 1;
-            I.insert(I.end(), { a, c, b, b, c, d });
+            if (flip) I.insert(I.end(), { a, b, c, b, d, c });
+            else I.insert(I.end(), { a, c, b, b, c, d });
         }
     // 옆면 4개 (벽까지, 지형이 있으면 지형 높이까지). 윗변은 윗면과 같은 높이
     auto addWall = [&](int count, const std::function<Vec3(int)>& topAt, const std::function<float(int)>& floorAt, const Vec3& n) {
         const uint32_t base = static_cast<uint32_t>(V.size());
+        // 감김: 격자 진행 방향이 +x(+z 벽)·-z 방향 법선에 따라 달라 -z·+x 벽은 반대로 감아야 바깥을 향한다. 뒤집힘이면 위아래가 바뀌어 한 번 더 반전
+        const bool rev = (n.z < 0.0f || n.x > 0.0f) != flip;
         for (int s = 0; s < count; ++s) {
             Vec3 t = topAt(s);
-            const float fl = std::min(std::max(floorAt(s), -hb.y), t.y);
+            const float fl = flip ? std::max(hb.y, t.y) : std::min(std::max(floorAt(s), -hb.y), t.y);
             V.push_back(MakeVertex(t, n, 0.0f));
             V.push_back(MakeVertex({ t.x, fl, t.z }, n, 0.0f));
         }
         for (int s = 0; s + 1 < count; ++s) {
             const uint32_t a = base + static_cast<uint32_t>(s) * 2, b = a + 1, c = a + 2, d = a + 3;
-            if (V[a].pos[1] - V[b].pos[1] < 1e-4f && V[c].pos[1] - V[d].pos[1] < 1e-4f) continue; // 높이 0
-            I.insert(I.end(), { a, b, c, c, b, d });
+            if (std::fabs(V[a].pos[1] - V[b].pos[1]) < 1e-4f && std::fabs(V[c].pos[1] - V[d].pos[1]) < 1e-4f) continue; // 높이 0
+            if (rev) I.insert(I.end(), { a, c, b, c, d, b });
+            else I.insert(I.end(), { a, b, c, c, b, d });
         }
     };
-    auto terrainAt = [&](float x, float z) { return terrain ? terrain(x, z) : -hb.y; };
+    auto terrainAt = [&](float x, float z) { return terrain && !flip ? terrain(x, z) : -hb.y; };
     addWall(m_nx, [&](int i) { return Vec3{ m_x0 + static_cast<float>(i) * dx0, Y(i, m_nz - 1), hb.z }; }, [&](int i) { return terrainAt(m_x0 + static_cast<float>(i) * dx0, hb.z); }, { 0, 0, 1 });
     addWall(m_nx, [&](int i) { return Vec3{ m_x0 + static_cast<float>(i) * dx0, Y(i, 0), -hb.z }; }, [&](int i) { return terrainAt(m_x0 + static_cast<float>(i) * dx0, -hb.z); }, { 0, 0, -1 });
     addWall(m_nz, [&](int k) { return Vec3{ hb.x, Y(m_nx - 1, k), m_z0 + static_cast<float>(k) * dz0 }; }, [&](int k) { return terrainAt(hb.x, m_z0 + static_cast<float>(k) * dz0); }, { 1, 0, 0 });
@@ -227,16 +248,17 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
         const int fx = (m_nx - 1 + stride - 1) / stride, fz = (m_nz - 1 + stride - 1) / stride;
         for (int k = 0; k <= fz; ++k)
             for (int i = 0; i <= fx; ++i)
-                V.push_back(MakeVertex({ m_x0 + std::min(static_cast<float>(i * stride), static_cast<float>(m_nx - 1)) * dx0, -hb.y,
-                                         m_z0 + std::min(static_cast<float>(k * stride), static_cast<float>(m_nz - 1)) * dz0 }, { 0, -1, 0 }, 0.0f));
+                V.push_back(MakeVertex({ m_x0 + std::min(static_cast<float>(i * stride), static_cast<float>(m_nx - 1)) * dx0, capY,
+                                         m_z0 + std::min(static_cast<float>(k * stride), static_cast<float>(m_nz - 1)) * dz0 }, { 0, flip ? 1.0f : -1.0f, 0 }, 0.0f));
         for (int k = 0; k < fz; ++k)
             for (int i = 0; i < fx; ++i) {
                 const int ci = std::min(i * stride + stride / 2, m_nx - 1), ck = std::min(k * stride + stride / 2, m_nz - 1);
                 const float cx = m_x0 + static_cast<float>(ci) * dx0, cz = m_z0 + static_cast<float>(ck) * dz0;
-                if (Y(ci, ck) <= -hb.y + floorEps) continue;
+                if (!hasWater(Y(ci, ck))) continue;
                 if (terrainAt(cx, cz) > -hb.y + 0.01f) continue;
                 const uint32_t a = base + static_cast<uint32_t>(k * (fx + 1) + i), b = a + 1, c = a + static_cast<uint32_t>(fx + 1), d = c + 1;
-                I.insert(I.end(), { a, b, c, b, d, c });
+                if (flip) I.insert(I.end(), { a, c, b, b, c, d });
+                else I.insert(I.end(), { a, b, c, b, d, c });
             }
     }
     if (mesh.submeshes.empty()) {

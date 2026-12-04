@@ -664,6 +664,49 @@ void TestWaterVolume()
         checkMesh(mesh, f.ContainerHalf(), "흔들기");
         Check(worstStep < 0.03f, "물 부피(흔들기): 이웃 격자(2 cm) 윗면 높이 차 3 cm 미만 — 찢어지지 않음", F("최대 %.1f mm", static_cast<double>(worstStep) * 1000.0));
     }
+    // 4) 큰 기울임·뒤집힘 (0°·20°·90°·135°·180°): 합성 입자(상자 안 월드 수위 아래를 격자로 채움)로 만든 메시의 닫힌 부피가
+    //    상자 전체가 아니라 채운 부피(≈40%)와 맞는지. 부호 있는 사면체 합 = 닫힌 겉껍질의 부피 (감김 방향이 바깥이면 양수)
+    {
+        const Vec3 hb{ 0.45f, 0.16f, 0.15f };
+        const float sp = 0.02f;
+        const float boxVol = 8.0f * hb.x * hb.y * hb.z;
+        for (const float deg : { 0.0f, 20.0f, 90.0f, 135.0f, 180.0f }) {
+            const Quat q = RotZ(deg * kDegToRad);
+            auto toWorld = [&](const Vec3& l) { const Vec3 u{ q.x, q.y, q.z }; const Vec3 t = Cross(u, l) * 2.0f; return l + t * q.w + Cross(u, t); };
+            const float hw = std::fabs(toWorld({ 1, 0, 0 }).y) * hb.x + std::fabs(toWorld({ 0, 1, 0 }).y) * hb.y + std::fabs(toWorld({ 0, 0, 1 }).y) * hb.z; // 월드 반높이
+            const Vec3 org{ 0.0f, 1.0f, 0.0f };
+            const float level = org.y - hw + 0.4f * 2.0f * hw;
+            std::vector<Vec3> pts;
+            for (float x = -hb.x + sp * 0.5f; x < hb.x; x += sp)
+                for (float y = -hb.y + sp * 0.5f; y < hb.y; y += sp)
+                    for (float z = -hb.z + sp * 0.5f; z < hb.z; z += sp) {
+                        const Vec3 w = toWorld({ x, y, z }) + org;
+                        if (w.y < level) pts.push_back(w);
+                    }
+            Mat4 m = q.ToMatrix();
+            m.m[12] = org.x; m.m[13] = org.y; m.m[14] = org.z;
+            WaterVolumeParams p;
+            p.boxHalf = hb;
+            p.particleSpacing = sp;
+            p.meshCell = 0.02f;
+            WaterVolumeBuilder wb;
+            MeshAsset mesh;
+            WaterShading sh;
+            wb.Build(pts, m, p, nullptr, nullptr, mesh, &sh);
+            const std::string tag = "큰 기울임 " + std::to_string(static_cast<int>(deg)) + "°";
+            checkMesh(mesh, hb, tag.c_str());
+            double vol = 0;
+            for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+                const SkinnedVertex &a = mesh.vertices[mesh.indices[t]], &b = mesh.vertices[mesh.indices[t + 1]], &c = mesh.vertices[mesh.indices[t + 2]];
+                const Vec3 pa{ a.pos[0], a.pos[1], a.pos[2] }, pb{ b.pos[0], b.pos[1], b.pos[2] }, pc{ c.pos[0], c.pos[1], c.pos[2] };
+                vol += static_cast<double>(Dot(pa, Cross(pb, pc))) / 6.0;
+            }
+            const double expect = static_cast<double>(pts.size()) * static_cast<double>(sp * sp * sp);
+            Check(vol > 0.0 && std::fabs(vol - expect) < 0.15 * expect && vol < 0.6 * static_cast<double>(boxVol),
+                  (std::string("물 부피(") + tag + "): 닫힌 부피 ≈ 채운 부피(±15%), 상자 전체가 아님").c_str(),
+                  F("메시 %.4f, 채운 %.4f, 상자 %.4f m³", vol, expect, static_cast<double>(boxVol)));
+        }
+    }
 }
 
 } // namespace

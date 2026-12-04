@@ -64,10 +64,12 @@ float4 main(float2 uvIn : TEXCOORD0, float4 sv : SV_Position) : SV_Target0
 {
     float2 uv = sv.xy * uView.xy;
     float d = SceneDepth.SampleLevel(DepthSamp, uv, 0);
-    if (d >= 0.99999) return float4(0, 0, 0, 0);
     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     float4 w4 = mul(uInvViewProj, clip);
     float3 world = w4.xyz / w4.w;
+    // 화면 미분은 흐름 제어 밖(조기 반환 전)에서 계산해야 쿼드 안 모든 픽셀이 균일하게 참여한다
+    float3 dWx = ddx(world), dWy = ddy(world);
+    if (d >= 0.99999) return float4(0, 0, 0, 0);
     float3 pl = mul(uInvModel, float4(world, 1.0)).xyz;
     // 상자 경계면(모래 단면·유리 안쪽 면)은 물속이 아니라 제외. 깊이로 복원한 위치는 몇 cm 흔들려 경계 4 cm 안쪽까지 여유를 둔다 (안 그러면 단면에 세로 줄무늬가 새어 든다)
     if (any(abs(pl) > uBoxHalf.xyz - float3(0.04, 0.012, 0.04))) return float4(0, 0, 0, 0);
@@ -75,7 +77,7 @@ float4 main(float2 uvIn : TEXCOORD0, float4 sv : SV_Position) : SV_Target0
     if (depthBelow < 0.0) return float4(0, 0, 0, 0);
 
     // 면 법선 (화면 미분) — 빛을 받는 정도
-    float3 n = normalize(cross(ddx(world), ddy(world)));
+    float3 n = normalize(cross(dWx, dWy));
     if (dot(n, uEye.xyz - world) < 0.0) n = -n;
     float3 L = -uLightDir.xyz;
     float NoL = saturate(dot(n, L));

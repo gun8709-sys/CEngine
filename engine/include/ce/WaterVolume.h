@@ -11,7 +11,8 @@
 //     → 로컬 (x,z) 격자(meshCell)마다 수면 y 를 풀고, WaterRipple 같은 고해상도 잔물결 높이를 더한다. 입자의 거친 표면(Surface Nets)은 쓰지 않는다
 //   · 옆면·바닥은 컨테이너 벽까지 내려 닫는다 (지형이 있으면 지형 높이까지만). 유리 외관은 그리지 않는다
 //   · 기울임 = 평면 + 출렁임 성분이므로 흔들어도 수면이 찢어지지 않는다
-//   · 컨테이너 로컬 +Y 의 월드 수직 성분이 0.2 미만으로 기울면(옆으로 누움) 높이장 가정이 깨지므로 그 이상 기울인 부분은 상·하 벽에 눌러 담는다
+//   · 컨테이너 로컬 +Y 의 월드 수직 성분(den)이 0.2 미만으로 기울면(옆으로 누움) 높이장 가정이 깨지므로 |den| 을 0.2 로 묶어 경사 구간을 완만히 근사한다 (부피는 대략 보존)
+//   · den < 0 (90° 넘게 기울이거나 뒤집음) 이면 물은 로컬 [수면 y, +boxHalf.y] 구간이므로 윗면·벽·덮개를 위아래 반전해 만든다 (지형은 무시)
 // 메시 정점: uv.x = 1 윗면, 0 옆면·바닥. 법선은 바깥쪽.
 namespace ce {
 
@@ -48,7 +49,8 @@ private:
     // 월드 격자
     int   m_wn = 0;
     float m_wOrgX = 0, m_wOrgZ = 0, m_wCell = 0.05f;
-    std::vector<float> m_top1, m_top2, m_top3, m_cnt, m_res, m_wgt, m_tmpA, m_tmpB;
+    std::vector<float> m_top1, m_top2, m_top3, m_cnt, m_res, m_wgt, m_tmpA, m_kernel;
+    float m_kernelSigma = -1.0f; // m_kernel 을 만든 σ (격자 칸 단위) — 같으면 재사용
     // 마지막 윗면 (로컬 격자)
     int   m_nx = 0, m_nz = 0;
     float m_x0 = 0, m_z0 = 0, m_cell = 0.03f, m_dz = 0.03f, m_rest = 0;
