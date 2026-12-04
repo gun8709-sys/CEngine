@@ -43,13 +43,20 @@ Vec3 Flee(const Agent& a, const Vec3& threat, float panicRadius)
     return (Unit(d, Unit(a.vel * -1.0f)) * a.maxSpeed - a.vel) * (0.5f + k);
 }
 
-Vec3 Wander(const Agent& a, WanderState& s, float radius, float distance, float jitter, float dt, std::mt19937& rng, float verticalScale)
+Vec3 Wander(const Agent& a, WanderState& s, float radius, float distance, float jitter, float dt, std::mt19937& rng, float verticalScale, const Vec3& upIn)
 {
     std::uniform_real_distribution<float> U(-1.0f, 1.0f);
+    const Vec3  up = Unit(upIn, { 0, 1, 0 });
     const float j = jitter * std::max(dt, 0.0f);
-    s.local = Unit(s.local + Vec3{ U(rng) * j, U(rng) * j * verticalScale, U(rng) * j }, s.local);
+    Vec3        r{ U(rng) * j, U(rng) * j, U(rng) * j };
+    r = r - up * (Dot(r, up) * (1.0f - verticalScale)); // up 방향 흔들림만 줄인다
+    s.local = Unit(s.local + r, s.local);
     // 위아래로 너무 기울지 않게 (물고기는 대체로 수평으로 다닌다)
-    if (verticalScale < 1.0f) s.local = Unit({ s.local.x, std::clamp(s.local.y, -verticalScale, verticalScale), s.local.z }, s.local);
+    if (verticalScale < 1.0f) {
+        const float v = Dot(s.local, up);
+        const float c = std::clamp(v, -verticalScale, verticalScale);
+        s.local = Unit(s.local - up * (v - c), s.local);
+    }
     const Vec3 fwd = Unit(a.vel, s.local);
     const Vec3 target = a.pos + fwd * distance + s.local * radius;
     return Seek(a, target);
@@ -95,7 +102,7 @@ Vec3 Cohesion(const Agent& a, const Neighbor* n, size_t count, float radius)
     return Seek(a, c * (1.0f / static_cast<float>(k)));
 }
 
-Vec3 Avoid(const Agent& a, const DistanceField& dist, float lookAhead, float margin)
+Vec3 Avoid(const Agent& a, const DistanceField& dist, float lookAhead, float margin, const Vec3& up)
 {
     if (!dist || margin <= 0.0f) return {};
     Vec3 f;
@@ -106,7 +113,7 @@ Vec3 Avoid(const Agent& a, const DistanceField& dist, float lookAhead, float mar
         const float d = dist(probes[i], &away);
         if (d >= margin) continue;
         const float k = std::clamp(1.0f - d / margin, 0.0f, 1.0f);
-        f += Unit(away, Vec3{ 0, 1, 0 }) * (a.maxSpeed * (1.0f + 2.0f * k) * k);
+        f += Unit(away, Unit(up, { 0, 1, 0 })) * (a.maxSpeed * (1.0f + 2.0f * k) * k);
     }
     return f;
 }
