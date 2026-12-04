@@ -80,6 +80,8 @@ public:
     void TeleportContainer(const FluidPose& pose);  // 보간 없이 (입자도 같이 옮겨진다)
     void SetGravity(const Vec3& dir);               // 단위 벡터 (기본 0,-1,0 세계). 크기는 params.gravity
     void SetExternalForce(FluidForceFn fn);         // nullptr = 없음
+    // 세계 점 worldPos 반경 radius 안의 입자에 속도 deltaVelocity 를 거리 가중(1-d/r)^2 로 더한다 (탭·항적 같은 순간 충격). 결정론적, maxSpeed 로 자른다
+    void ApplyImpulse(const Vec3& worldPos, float radius, const Vec3& deltaVelocity);
 
     // 정적 충돌체 (컨테이너 로컬)
     struct StaticBox { Vec3 center; Vec3 half; Quat rot; };

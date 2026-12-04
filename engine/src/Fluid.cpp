@@ -1020,6 +1020,23 @@ void Fluid::SetGravity(const Vec3& dir)
 
 void Fluid::SetExternalForce(FluidForceFn fn) { m->ext = std::move(fn); }
 
+void Fluid::ApplyImpulse(const Vec3& worldPos, float radius, const Vec3& deltaVelocity)
+{
+    Impl& d = *m;
+    if (!(radius > 1e-6f)) return;
+    const float r2 = radius * radius;
+    const float maxSp = d.P.maxSpeed;
+    for (size_t i = 0; i < d.pos.size(); ++i) {
+        const Vec3 dv = d.pos[i] - worldPos;
+        const float q = Dot(dv, dv);
+        if (q >= r2) continue;
+        const float w = 1.0f - std::sqrt(q) / radius;
+        d.vel[i] += deltaVelocity * (w * w);
+        const float sp = Length(d.vel[i]);
+        if (sp > maxSp) d.vel[i] *= maxSp / sp;
+    }
+}
+
 void Fluid::ClearStatics()
 {
     m->boxes.clear();
