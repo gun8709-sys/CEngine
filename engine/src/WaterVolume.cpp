@@ -131,7 +131,21 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
         // org 기준 좌표로 맞췄으므로 월드 원점 기준 c0 로 바꾼다
         pc = pc - pa * org.x - pb * org.z;
     }
-    const float A = static_cast<float>(pa), B = static_cast<float>(pb), C0 = static_cast<float>(pc);
+    float A = static_cast<float>(pa), B = static_cast<float>(pb), C0 = static_cast<float>(pc);
+    // 정지 상태 평탄화 (restFlatten > 0): 입자 높이장의 잔 떨림(수 cm)은 평면 기울기·수위 오프셋·잔차 모두 «작으면 0, 크면 그대로» 로 부드럽게 걸러
+    // 가만히 있을 때는 정확히 수평인 수위 평면이 되고, 흔들림·출렁임이 커지면 높이장 그대로 나타난다 (경계에서 연속)
+    const float flat = std::max(p.restFlatten, 0.0f);
+    auto gate = [](float v, float d0, float d1) {
+        const float t = std::clamp((std::fabs(v) - d0) / std::max(d1 - d0, 1e-6f), 0.0f, 1.0f);
+        return v * (t * t * (3.0f - 2.0f * t));
+    };
+    if (flat > 0.0f) {
+        const float restWorldY = M.TransformPoint({ 0, m_rest, 0 }).y;
+        const float yOrg = C0 + A * org.x + B * org.z;
+        A = gate(A, 0.8f * flat, 2.4f * flat);
+        B = gate(B, 0.8f * flat, 2.4f * flat);
+        C0 = restWorldY + gate(yOrg - restWorldY, flat, 3.0f * flat) - A * org.x - B * org.z;
+    }
 
     // ── 3) 평면 대비 잔차를 정규화 가우스 합성곱으로 평활 (빈 칸은 0 쪽으로 서서히) ──
     m_res.assign(WN, 0.0f);
@@ -151,6 +165,7 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
     m_residualMax = 0;
     for (size_t c = 0; c < WN; ++c) {
         m_res[c] = m_res[c] / std::max(m_wgt[c], 0.25f);
+        if (flat > 0.0f) m_res[c] = gate(m_res[c], flat, 3.0f * flat);
         m_residualMax = std::max(m_residualMax, std::fabs(m_res[c]));
     }
     auto residualAt = [&](float x, float z) {
@@ -237,6 +252,7 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
         }
     };
     auto terrainAt = [&](float x, float z) { return terrain && !flip ? terrain(x, z) : -hb.y; };
+    if (!p.surfaceOnly) {
     addWall(m_nx, [&](int i) { return Vec3{ m_x0 + static_cast<float>(i) * dx0, Y(i, m_nz - 1), hb.z }; }, [&](int i) { return terrainAt(m_x0 + static_cast<float>(i) * dx0, hb.z); }, { 0, 0, 1 });
     addWall(m_nx, [&](int i) { return Vec3{ m_x0 + static_cast<float>(i) * dx0, Y(i, 0), -hb.z }; }, [&](int i) { return terrainAt(m_x0 + static_cast<float>(i) * dx0, -hb.z); }, { 0, 0, -1 });
     addWall(m_nz, [&](int k) { return Vec3{ hb.x, Y(m_nx - 1, k), m_z0 + static_cast<float>(k) * dz0 }; }, [&](int k) { return terrainAt(hb.x, m_z0 + static_cast<float>(k) * dz0); }, { 1, 0, 0 });
@@ -261,6 +277,7 @@ size_t WaterVolumeBuilder::Build(const std::vector<Vec3>& particles, const Mat4&
                 else I.insert(I.end(), { a, b, c, b, d, c });
             }
     }
+    } // !surfaceOnly
     if (mesh.submeshes.empty()) {
         SubMesh sm;
         sm.name = "water";

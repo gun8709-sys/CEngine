@@ -22,6 +22,10 @@ cbuffer Water : register(b0, space3)
     float4   uView;       // xy = 1 / 화면 크기(px), z = 미세 잔물결 세기, w = 반사 세기
     float4   uCamRight;   // xyz 카메라 오른쪽
     float4   uCamUp;      // xyz 카메라 위
+    float4   uSurface;    // x = 표면 전용(1), y = 기본 혼합, z = 프레넬 혼합, w = 가장자리 페이드 폭 (m)
+    float4   uSurface2;   // x = IOR, y = 거칠기
+    float4   uCamFwd;     // xyz 카메라 앞 방향, w = 직교 투영(1)
+    float4   uSurfTint;   // xyz 표면 아래 장면에 곱하는 투과 틴트 (선형)
 };
 
 cbuffer Frame : register(b1, space3)
@@ -90,8 +94,58 @@ float ShadowFactor(float3 worldPos, float3 n)
     return sum / 5.0;
 }
 
+// 유전체 프레넬 반사율 (정확식, Blender Fresnel 노드와 같다). c = cos(입사각), eta = IOR
+float FresnelDielectric(float c, float eta)
+{
+    c = saturate(c);
+    float g2 = eta * eta - 1.0 + c * c;
+    float g = sqrt(max(g2, 0.0));
+    float a = (g - c) / (g + c);
+    float b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
+    return saturate(0.5 * a * a * (1.0 + b * b));
+}
+
+// 표면 전용 경로 (컨셉 수면): 부피 흡수·산란·안개·굴절 없이 단일 수평 표면을 뒤 장면 위에 얇게 얹는다.
+//   불투명도 = (기본 + 프레넬 계수 × Fresnel(IOR)) × 가장자리 페이드. 색 = 선형 기본색(uScatter.rgb) 조명 + 환경 반사, 거칠기 GGX 하이라이트
+float4 SurfaceOnlyMain(PSIn i)
+{
+    float3 n = normalize(i.normal);
+    float3 v = uCamFwd.w > 0.5 ? -normalize(uCamFwd.xyz) : normalize(uEye.xyz - i.worldPos);
+    if (dot(n, v) < 0.0) n = -n; // 아래에서 본 면도 같은 표면 (구멍 없이)
+    float2 suv = i.pos.xy * uView.xy;
+    float sceneD = SceneDepth.SampleLevel(DepthSamp, suv, 0);
+    float3 sceneW = WorldFromDepth(suv, sceneD);
+    float tScene = sceneD >= 0.99999 ? 1e4 : (uCamFwd.w > 0.5 ? dot(sceneW - i.worldPos, uCamFwd.xyz) : length(sceneW - uEye.xyz) - length(uEye.xyz - i.worldPos));
+    if (tScene < -0.003) discard; // 불투명 물체가 표면보다 앞
+    float3 behind = SceneColor.SampleLevel(SceneSamp, suv, 0).rgb;
+
+    float3 pl = mul(uInvModel, float4(i.worldPos, 1.0)).xyz;
+    float edge = min(uBoxHalf.x - abs(pl.x), uBoxHalf.z - abs(pl.z));
+    float fade = uSurface.w > 1e-5 ? saturate(edge / uSurface.w) : 1.0;
+    float NoV = saturate(dot(n, v));
+    float Fr = FresnelDielectric(NoV, uSurface2.x);
+    float alpha = saturate((uSurface.y + uSurface.z * Fr) * fade);
+
+    float3 lightAmb = uSkyColor.rgb * 0.55 + uLightColor.rgb * PI * 0.22;
+    float3 r = reflect(-v, n);
+    float3 env = lerp(uGroundColor.rgb, uSkyColor.rgb, saturate(r.y * 0.5 + 0.5));
+    float3 l = -uLightDir.xyz;
+    float3 h = normalize(v + l);
+    float NoH = saturate(dot(n, h));
+    float NoL = saturate(dot(n, l));
+    float a = max(uSurface2.y * uSurface2.y, 0.02);
+    float a2 = a * a;
+    float dd = NoH * NoH * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * dd * dd);
+    float3 specCol = uLightColor.rgb * PI * D * 0.25 * NoL * Fr * ShadowFactor(i.worldPos, n);
+    float3 surfCol = lerp(uScatter.rgb * lightAmb, env * 0.9, Fr) + specCol;
+    behind *= lerp(1.0, uSurfTint.xyz, fade); // 투과 틴트: 물속·수면 너머가 옅은 청록. 휘도 보존 색조 이동이라 채널별로 1 을 조금 넘을 수 있다 (물리 투과 아님). 가장자리 페이드를 따른다
+    return float4(lerp(behind, surfCol, alpha), 1.0);
+}
+
 float4 main(PSIn i) : SV_Target0
 {
+    if (uSurface.x > 0.5) return SurfaceOnlyMain(i);
     const bool top = i.uv.x > 0.5;
     float3 n = normalize(i.normal);
     float3 toEye = uEye.xyz - i.worldPos;

@@ -1481,7 +1481,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
 
     // ── 2.2) 물 부피: 코스틱(곱하기) → HDR 복사 → 물 겉껍질 (굴절·흡수·반사). 불투명·inWater 반투명이 그려진 뒤 (물 밖 반투명·스프라이트·파티클은 2.3 에서 물 위에) ──
     if (waterReady && m_boneBuffer) {
-        struct WaterU { float invModel[16], invViewProj[16], boxHalf[4], plane[4], planeWorld[4], absorb[4], scatter[4], view[4], camRight[4], camUp[4]; };
+        struct WaterU { float invModel[16], invViewProj[16], boxHalf[4], plane[4], planeWorld[4], absorb[4], scatter[4], view[4], camRight[4], camUp[4], surface[4], surface2[4], camFwd[4], surfTint[4]; };
         struct CausticU { float invModel[16], invViewProj[16], boxHalf[4], plane[4], params[4], view[4]; };
         bool anyWater = false;
         for (const ModelDraw& md : models) anyWater = anyWater || (md.water && md.vis);
@@ -1507,7 +1507,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                 for (const ModelDraw& md : models) {
                     if (!md.water || !md.vis) continue;
                     const WaterShading& ws2 = md.mr->waterShading;
-                    if (ws2.causticStrength <= 0.0f) continue;
+                    if (ws2.causticStrength <= 0.0f || ws2.surfaceOnly) continue;
                     CausticU cu{};
                     std::memcpy(cu.invModel, md.model.Inverse().m, sizeof(cu.invModel));
                     std::memcpy(cu.invViewProj, invVP.m, sizeof(cu.invViewProj));
@@ -1555,6 +1555,10 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
                     Set4(wu.view, invW, invH, w2.detail, w2.reflection);
                     Set4(wu.camRight, view.m[0], view.m[4], view.m[8], 0);
                     Set4(wu.camUp, view.m[1], view.m[5], view.m[9], 0);
+                    Set4(wu.surface, w2.surfaceOnly ? 1.0f : 0.0f, w2.surfMixBase, w2.surfMixFresnel, w2.surfEdgeFade);
+                    Set4(wu.surface2, w2.surfIor, w2.surfRoughness, 0, 0);
+                    Set4(wu.surfTint, w2.surfTint[0], w2.surfTint[1], w2.surfTint[2], 0);
+                    Set4(wu.camFwd, -view.m[2], -view.m[6], -view.m[10], camera.orthographic ? 1.0f : 0.0f); // 직교면 시선 방향이 어디서나 같다
                     SDL_PushGPUFragmentUniformData(cmd, 0, &wu, sizeof(wu));
                     SDL_GPUBufferBinding vb{ md.gm->vb, 0 };
                     SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);

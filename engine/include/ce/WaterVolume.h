@@ -26,6 +26,8 @@ struct WaterVolumeParams
     float restLevel = 0.0f;        // 입자가 없을 때 쓸 로컬 수위 y
     float surfaceOffsetScale = 0.55f; // 최상단 입자 중심에 더하는 높이 = 입자 간격 × 이 값
     float rippleGain = 1.0f;       // 잔물결 높이 배수
+    bool  surfaceOnly = false;     // true = 수평 윗면 격자만 만든다 (옆면·바닥·덮개 없음, 렌더 전용 — 입자 물리와 무관). 컨셉 수면
+    float restFlatten = 0.0f;      // > 0 (m) = 정지 평탄화: 이 크기보다 작은 기울기·수위 오프셋·잔차는 걸러 가만히 있을 때 수위 평면이 정확히 수평 (0 = 끔). 큰 출렁임은 높이장 그대로
 };
 
 class WaterRipple;
