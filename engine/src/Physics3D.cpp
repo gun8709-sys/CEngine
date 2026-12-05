@@ -1502,6 +1502,14 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
     Impl& I = *m;
     I.SetupFrame(m_gravity);
     const Quat inv = QConj(I.fr.rot);
+    // 물의 관성계 가속도 a_물 (압력 기울기 ρV·a_물 과 부가 질량에 쓴다) = 수조 점의 강체 가속도(−Fict, 속도 항 제외)를
+    // 병진(aLin)과 회전(α×r + ω×(ω×r))으로 나눠, 병진은 그대로(닫힌 수조의 물은 벽에 밀려 같이 가속한다), 회전은 중력 방향 성분은 그대로·
+    // 그에 수직인 성분만 WaterFollow 배를 쓴다 (SetWaterFollow). 바닥과 수면 사이에 중력으로 눌린 물 기둥은 수직으로는 수조를 따라가고,
+    // 따라가지 않는 것은 단면 안을 도는 수평 순환뿐이다 (수직까지 줄이면 수면 근처 뜨는 몸이 회전의 원심력에 수면 밖으로 밀려났다).
+    // 기본 1 이면 예전과 같이 «물이 수조와 같이 강체 운동» 한다
+    const float follow = m_waterFollow;
+    const float gl = Length(I.gLocal);
+    const Vec3 gd = gl > 1e-6f ? I.gLocal * (1.0f / gl) : Vec3{ 0, 0, 0 };
     for (Slot& s : I.slots)
     {
         if (!s.alive || s.fluidId < 0 || s.b.isStatic || !s.Dyn()) continue;
@@ -1509,6 +1517,10 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         s.b.submergedFraction = o.submergedFraction;
         const Mat3 R = ToMat3(QNorm(s.b.rot));
         const Vec3 comPos = s.b.pos + R * s.com;
+        const Vec3 rigid = I.Fict(comPos, Vec3{ 0, 0, 0 }) * -1.0f; // 수조 점의 가속도 (컨테이너 로컬 축) = aLin + α×r + ω×(ω×r)
+        const Vec3 rotAcc = rigid - I.aLinLoc;
+        const Vec3 rotVert = gd * Dot(rotAcc, gd);
+        const Vec3 aWater = I.aLinLoc + rotVert + (rotAcc - rotVert) * follow;
         const float bs = std::max(s.b.buoyancyScale, 0.0f);
         Vec3 F, tq;
         if (s.b.anchored)
@@ -1521,8 +1533,8 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         {
             F = QRot(inv, o.drag + o.buoyancy * bs);
             tq = QRot(inv, o.dragTorque + o.buoyancyTorque * bs);
-            // 컨테이너가 가속하면 물도 같이 "가짜 중력"을 받는다: 잠긴 부피만큼의 물에 걸리는 관성력만큼 부력이 바뀐다 (+ρ·V_wet·(−Fict))
-            F += I.Fict(comPos, Vec3{ 0, 0, 0 }) * (-o.fluidDensity * o.submergedVolume * bs);
+            // 물이 가속하면 잠긴 부피만큼의 물을 가속하는 압력 기울기가 몸도 같이 민다 (Froude–Krylov: +ρ·V_wet·a_물). 정수압 부분(−ρVg)은 부력에 있다
+            F += aWater * (o.fluidDensity * o.submergedVolume * bs);
         }
         const Vec3 r = -(R * s.com); // COM → 원점
         const Vec3 tc = tq + Cross(r, F);
@@ -1541,10 +1553,11 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         const Vec3 dw = fal * dt;
         if (!s.b.anchored && o.addedMass > 0 && s.b.mass > 1e-9f)
         {
-            // 부가 질량: 잠긴 몸은 주변 물을 같이 끌어 가속도가 m/(m+ma) 배가 된다 → (중력+관성력+유체력) 가속도의 κ 배를 뺀다
+            // 부가 질량: 잠긴 몸은 주변 물을 같이 끌어 «물에 대한» 가속도가 m/(m+ma) 배가 된다 → (중력+유체력) 가속도와 물 가속도(관성계)의 차이의 κ 배를 뺀다
+            // (관성력은 몸과 물에 똑같이 보이므로 차이에서 빠진다)
             const float ma = o.addedMass * bs;
             const float kappa = ma / (s.b.mass + ma);
-            const Vec3 net = I.gLocal + I.Fict(comPos, s.b.linVel) + fa;
+            const Vec3 net = I.gLocal + fa - aWater;
             dv -= net * (kappa * dt);
         }
         s.b.linVel += dv;

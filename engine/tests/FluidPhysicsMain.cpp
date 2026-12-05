@@ -164,6 +164,44 @@ void ReviewCouplingTests()
         Check(std::fabs(a.y - c.y) < 0.02f && std::fabs(a.x - c.x) < 0.02f, "연동: 위로 2 m/s^2 가속하는 컨테이너에서 물과 같은 밀도의 몸이 가속 없는 대조와 같은 곳에 머문다 (관성력 부력 보정)",
               F("가속 y %.4f / 대조 y %.4f (차 %.4f m)", static_cast<double>(a.y), static_cast<double>(c.y), static_cast<double>(a.y - c.y)));
     }
+    // 수평 병진 가속: 옆으로 2 m/s^2 가속하는 컨테이너에서 물과 같은 밀도의 몸은 병진 관성력 부력 보정(ρV·aLin)으로 컨테이너를 따라간다.
+    // 수직과 달리 수평 가속은 수면을 기울여 물 자체가 뒤로 출렁이므로(몸 없는 물 추적점도 약 14 cm) 대조와 같은 곳에 머물지는 않는다 —
+    // 물을 무시한 몸이 밀릴 0.5·a·t² = 25 cm 의 절반 안이면 통과 (실측 약 7.6 cm, 병진 보정을 빼면 약 19 cm 로 실패).
+    // SetWaterFollow(물이 수조 «회전» 을 따르는 비율)를 0.15 로 줄여도 병진 가속은 물이 100% 따르므로 결과가 같아야 한다
+    {
+        // withBody = false: 몸 없이 같은 자리에서 출발한 물 추적점(근처 입자 평균 속도로 옮긴다)의 컨테이너 상대 x 이동 = «몸이 없을 때 그 자리 물» 의 이동
+        auto run = [&](bool accel, float follow, bool withBody) {
+            Sim s(3000);
+            s.phys.SetWaterFollow(follow);
+            const Vec3 start{ 0, -0.02f, 0 };
+            const int id = withBody ? s.AddBox(1000.0f, start) : -1;
+            for (int i = 0; i < 90; ++i) s.Step(dt);
+            const float x0 = withBody ? s.phys.Get(id).pos.x : start.x;
+            Vec3 tracer = start;
+            float vx = 0;
+            Vec3 pc{ 0, 0, 0 };
+            for (int i = 0; i < 30; ++i) {
+                if (accel) { vx += 2.0f * dt; pc.x += vx * dt; }
+                s.fluid.SetContainerPose({ pc, Quat{} });
+                s.phys.SetFrame(pc, Quat{}, { vx, 0, 0 }, { 0, 0, 0 });
+                s.Step(dt);
+                if (!withBody) tracer += (s.fluid.Velocity(pc + tracer) - Vec3{ vx, 0, 0 }) * dt;
+            }
+            return (withBody ? s.phys.Get(id).pos.x : tracer.x) - x0;
+        };
+        const float water = run(true, 1.0f, false) - run(false, 1.0f, false);
+        const float ctrl = run(false, 1.0f, true);
+        float prevX = 0;
+        for (float follow : { 1.0f, 0.15f }) {
+            const float body = run(true, follow, true) - ctrl;
+            const bool same = follow >= 1.0f || std::fabs(body - prevX) < 1e-4f;
+            prevX = body;
+            Check(std::fabs(body) < 0.125f && same,
+                  follow < 1.0f ? "연동: 옆으로 2 m/s^2 가속 — 물 회전 추종 0.15 여도 병진은 100% 따라 몸이 컨테이너를 따라가고 추종 1 과 결과가 같다"
+                                : "연동: 옆으로 2 m/s^2 가속하는 컨테이너에서 물과 같은 밀도의 몸이 컨테이너를 따라간다 (병진 관성력 부력 보정)",
+                  F("몸 x 이동 %.4f m (한계 ±0.125 = 물을 무시한 0.5·a·t² 0.25 m 의 절반, 병진 보정을 빼면 약 -0.19 m) / 참고: 몸 없는 물 추적점 %.4f m", static_cast<double>(body), static_cast<double>(water)));
+        }
+    }
 }
 } // namespace
 

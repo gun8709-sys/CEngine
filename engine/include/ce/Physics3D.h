@@ -12,7 +12,8 @@
 //   부력: StepWithFluid 가 Fluid 에 몸을 등록·갱신하고 Step 후 부력·항력(FluidBodyOutput)을 몸에 가한다.
 //     정책: 정적 몸(isStatic)도 Fluid 에 등록돼 물을 밀어내지만 힘은 받지 않는다. 앵커 몸은 중력을 받지 않으므로(스프링이 지탱)
 //     중력과 짝인 부력은 주지 않고 항력(선·각)만 받는다. 일반 몸은 부력 + 이차 항력 + 부가 질량(0.5ρV) 을 받고,
-//     컨테이너가 가속하면 잠긴 부피의 물에 걸리는 관성력만큼 부력이 바뀐다. 물속에서 잠든 몸은 유체 가속도가 잠들 때와 달라질 때만 깨어난다.
+//     압력 기울기(ρV·a_물)와 부가 질량의 물 가속도 a_물 = 수조 점의 강체 가속도 중 병진(SetFrame 선속도 변화) 성분과 회전 성분(α×r, ω×(ω×r))의 중력 방향 성분은 전부, 회전 성분의 수평 성분은 WaterFollow 배
+//     (SetWaterFollow, 기본 1 = 물이 수조와 같이 강체 운동). 물속에서 잠든 몸은 유체 가속도가 잠들 때와 달라질 때만 깨어난다.
 //   고속 몸: 투기 접촉 거리는 몸마다 max(4mm, (|v|+|ω|·크기)·h) 라 얇은 정적 메시·상자도 한 하위 스텝에 뚫지 못한다.
 //   컨테이너 프레임: 월드 전체가 움직이는 컨테이너 안이면 SetFrame 으로 컨테이너 자세·속도·각속도를 주어 가짜 힘(관성력)을 몸에 가한다
 //   (몸·정적 충돌체는 컨테이너 로컬 좌표로 푼다 — 뒤집어도 정적 충돌체와 같이 움직임).
@@ -65,6 +66,10 @@ public:
     void SetGravity(const Vec3& g) { m_gravity = g; } // 컨테이너 로컬 기준이 아니라 "월드" 가속도 (기본 0,-9.81,0)
     // 컨테이너(월드에서 움직이는 상자) 프레임. 안 부르면 단위 프레임. 몸·정적 충돌체의 pos/rot 는 항상 컨테이너 로컬 좌표다.
     void SetFrame(const Vec3& pos, const Quat& rot, const Vec3& linVel, const Vec3& angVel);
+    // 물이 수조의 «회전» 을 따라가는 비율 [0,1] (ApplyFluid 의 압력 기울기·부가 질량에 쓰는 물 가속도). 1(기본) = 물이 수조와 같이 강체 회전.
+    // 병진 가속과 회전 가속의 중력 방향 성분은 늘 100% 따른다 (닫힌 수조의 물은 벽에 밀려 같이 가속하고, 바닥·수면 사이 물 기둥은 수직으로 따라간다). 정사각에 가까운 단면을 도는 수조 안의 물은 대부분 회전하지 않으므로(이상 유체) 1 보다 작게 둔다
+    void  SetWaterFollow(float follow) { m_waterFollow = !(follow > 0.0f) ? 0.0f : (follow > 1.0f ? 1.0f : follow); }
+    float WaterFollow() const { return m_waterFollow; }
 
     int  AddBody(const Body3D& b);          // id 반환
     void RemoveBody(int id);
@@ -99,6 +104,7 @@ private:
     struct Impl;
     Impl* m = nullptr;
     Vec3 m_gravity{ 0, -9.81f, 0 };
+    float m_waterFollow = 1.0f;
     std::vector<ContactInfo> m_contacts;
 };
 
