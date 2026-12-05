@@ -60,7 +60,8 @@ public:
     // 이 렌더러와 맞는 깊이 텍스처 생성 (호출자가 해제)
     SDL_GPUTexture* CreateDepthTexture(uint32_t width, uint32_t height) const;
 
-    // color(출력)·depth 는 width x height. 보조선·파티클 업로드와 그림자 패스까지 같은 커맨드 버퍼에 기록
+    // color(출력)·depth 는 width x height. depth 는 반드시 CreateDepthTexture 로 만든 것 (물 패스가 깊이를 샘플하므로 샘플러 용도가 필요).
+    // 보조선·파티클 업로드와 그림자 패스까지 같은 커맨드 버퍼에 기록
     void Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL_GPUTexture* depth, uint32_t width, uint32_t height,
                 const World& world, const Camera& camera, const RenderOptions& options = {});
 
@@ -135,7 +136,7 @@ private:
     SDL_GPUGraphicsPipeline* m_waterPipeline = nullptr;   // 물 부피 겉껍질 (HDR, 깊이 버퍼 없이 셰이더에서 깊이 비교, 블렌드 없음)
     SDL_GPUGraphicsPipeline* m_causticPipeline = nullptr; // 물 속 코스틱 (화면 전체, 곱하기 합성)
     SDL_GPUTexture*          m_sceneCopy = nullptr;       // 물 그리기 직전 HDR 복사본 (굴절·뒤 장면)
-    std::vector<SDL_GPUTexture*> m_sampleDepths;          // CreateDepthTexture 로 만든 (샘플 가능한) 깊이 텍스처
+    bool                     m_depthSampleable = false;   // CreateDepthTexture 의 깊이 텍스처가 샘플러 용도를 가졌나 (장치·형식 전역 속성 — 텍스처 포인터를 기억하지 않는다)
     SDL_GPUGraphicsPipeline* m_meshInst = nullptr;      // 기본 도형 인스턴싱 (HDR)
     SDL_GPUGraphicsPipeline* m_shadowInst = nullptr;    // 기본 도형 인스턴싱 그림자
     // 2D 스프라이트 (HDR, 조명 없음). 텍스처·합성·필터가 같은 연속 구간을 한 번에 그린다
