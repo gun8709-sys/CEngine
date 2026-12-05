@@ -127,7 +127,7 @@ void UnpackPoint(const void* p, int& x, int& y)
 #endif
 } // namespace
 
-bool GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin, CancelCallback onCancel)
+bool GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin, CancelCallback onCancel, bool fireOnPress)
 {
     if (m_thread.joinable()) {
         CE_LOGE(Input, "GlobalInput: Start() 이후에는 바인딩을 추가할 수 없습니다");
@@ -138,7 +138,7 @@ bool GlobalInput::BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback 
         CE_LOGE(Input, "GlobalInput: 버튼이 없거나, 조합 키 없이 버튼 하나만 지정했습니다 (mods=%u buttons=%u)", mods, buttons);
         return false;
     }
-    m_bindings.push_back({ mods, buttons, std::move(callback), std::move(onBegin), std::move(onCancel) });
+    m_bindings.push_back({ mods, buttons, std::move(callback), std::move(onBegin), std::move(onCancel), fireOnPress });
     return true;
 }
 
@@ -149,6 +149,30 @@ void GlobalInput::ClearBindings()
         return;
     }
     m_bindings.clear();
+}
+
+void GlobalInput::FireGesture(int x, int y, uint64_t nowNs)
+{
+#ifdef _WIN32
+    AddPathPoint(x, y, nowNs, true); // 끝 지점을 마지막 점으로
+    m_fired = true;                  // 이후 움직임은 궤적에 더하지 않는다
+    {
+        std::lock_guard<std::mutex> lock(m_doneMutex);
+        m_doneQueue.push_back({ std::move(m_path), m_activeTick, nowNs });
+    }
+    m_path = {};
+    SDL_Event ev{};
+    ev.type = m_eventType;
+    ev.user.code = m_active;
+    ev.user.data1 = PackPoint(m_startX, m_startY);
+    ev.user.data2 = PackPoint(x, y);
+    if (!SDL_PushEvent(&ev)) { // 이벤트를 못 넣었으면 대기열에도 남기지 않는다 (끝 이벤트와 1:1)
+        std::lock_guard<std::mutex> lock(m_doneMutex);
+        m_doneQueue.pop_back();
+    }
+#else
+    (void)x; (void)y; (void)nowNs;
+#endif
 }
 
 void GlobalInput::BeginGesture(size_t i, int x, int y, uint32_t swallowed)
@@ -341,8 +365,9 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
             for (size_t i = 0; i < m_bindings.size(); ++i) {
                 const Binding& b = m_bindings[i];
                 if ((b.buttons & bit) && (b.buttons & m_pending) && (m_down & b.buttons) == b.buttons && ModsHeld(b.mods)) {
-                    // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작
+                    // 조합 완성: 보류분과 이 입력 모두 삼킨 채 시작 (클릭 방식이면 이 순간 바로 끝낸다 — 누른 순간의 위치·시각)
                     BeginGesture(i, m_pendingX, m_pendingY, m_pending | bit);
+                    if (b.fireOnPress) FireGesture(m_pendingX, m_pendingY, m_activeTick);
                     return true;
                 }
             }
@@ -354,8 +379,14 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
         }
         for (size_t i = 0; i < m_bindings.size(); ++i) {
             const Binding& b = m_bindings[i];
+            // 클릭 방식 + 버튼 하나짜리 조합: 누르는 순간 삼키고 바로 끝낸다 (뗌도 삼킨다). 그 조합의 평소 클릭은 전달되지 않는다
+            if (b.fireOnPress && b.buttons == bit && ModsHeld(b.mods)) {
+                BeginGesture(i, x, y, bit);
+                FireGesture(x, y, m_activeTick);
+                return true;
+            }
             // 버튼 하나짜리 조합 + 조합 키 → 보류. 움직이면(kPendingMovePx) 제스처로 확정, 그 전에 떼면 보통 클릭으로 돌려준다
-            // (낚시 휘두르기는 어차피 크게 움직이므로 손실이 없고, Ctrl+클릭 같은 평소 동작은 살아 있다). 시간 제한은 두지 않는다 (조준하며 멈춰 있을 수 있음)
+            // (휘두르기는 어차피 크게 움직이므로 손실이 없고, Ctrl+클릭 같은 평소 동작은 살아 있다). 시간 제한은 두지 않는다 (조준하며 멈춰 있을 수 있음)
             if (b.buttons == bit && ModsHeld(b.mods)) {
                 m_pending = bit;
                 m_pendingSingle = static_cast<int>(i);
@@ -400,25 +431,7 @@ bool GlobalInput::OnMouse(uint32_t message, uint32_t mouseData, int x, int y)
         return passUp();
     }
     const Binding& b = m_bindings[static_cast<size_t>(m_active)];
-    if (!m_fired && (b.buttons & bit)) {
-        const uint64_t releaseNs = SDL_GetTicksNS(); // 뗀 순간 (훅에서 직접 — 메인 루프 지연과 무관)
-        AddPathPoint(x, y, releaseNs, true); // 뗀 지점을 마지막 점으로
-        m_fired = true;                      // 이후 움직임은 궤적에 더하지 않는다
-        {
-            std::lock_guard<std::mutex> lock(m_doneMutex);
-            m_doneQueue.push_back({ std::move(m_path), m_activeTick, releaseNs });
-        }
-        m_path = {};
-        SDL_Event ev{};
-        ev.type = m_eventType;
-        ev.user.code = m_active;
-        ev.user.data1 = PackPoint(m_startX, m_startY);
-        ev.user.data2 = PackPoint(x, y);
-        if (!SDL_PushEvent(&ev)) { // 이벤트를 못 넣었으면 대기열에도 남기지 않는다 (끝 이벤트와 1:1)
-            std::lock_guard<std::mutex> lock(m_doneMutex);
-            m_doneQueue.pop_back();
-        }
-    }
+    if (!m_fired && (b.buttons & bit)) FireGesture(x, y, SDL_GetTicksNS()); // 뗀 순간 (훅에서 직접 — 메인 루프 지연과 무관)
     const bool swallow = (m_swallowed & bit) != 0;
     m_swallowed &= ~bit;
     if ((m_down & b.buttons) == 0) m_active = -1;

@@ -19,6 +19,8 @@ namespace ce::game {
 // 이를 위해 조합 키를 누른 채 첫 버튼을 누르면 그 입력을 잠깐 보류하고, 두 번째 버튼이 오지 않은 채
 // kPendingMs 가 지나거나 커서가 kPendingMovePx 넘게 움직이거나 버튼을 떼면 보류한 입력을 그대로 다시 보낸다
 // (Ctrl+클릭·Ctrl+끌기 같은 원래 동작은 유지된다). 버튼이 하나인 조합(예: Ctrl+우)은 누름을 보류했다가 커서가 kPendingMovePx 넘게 움직이면 시작하고, 그 전에 떼면 보통 클릭으로 돌려준다.
+// 클릭 방식(fireOnPress)으로 등록한 조합은 조합이 완성되는 순간(누름) 바로 끝 콜백을 부른다 — 위치·시각 = 누른 순간, 뗌은 삼키기만 한다.
+// 이때 버튼 하나짜리 조합은 보류 없이 누름을 바로 삼키므로 그 조합의 평소 클릭(Ctrl+클릭 등)은 다른 프로그램에 가지 않는다.
 // 조합 키에 Alt·Win 이 있으면 제스처 시작 때 빈 키(0xE8)를 한 번 넣어 그 키를 뗄 때 메뉴·시작 메뉴가 열리지 않게 한다.
 class GlobalInput
 {
@@ -50,8 +52,9 @@ public:
 
     // Start() 전에 등록한다. mods = kMod* 조합, buttons = kMouse* 조합.
     // 버튼이 하나뿐이면 조합 키가 눌린 채 그 버튼을 누르고 움직이면 시작한다 (mods 가 0 이면 모든 클릭을 가로채므로 등록을 거부).
-    // onBegin 이 있으면 조합이 시작될 때(버튼을 누르고 있는 동안) 한 번 불린다
-    bool BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin = nullptr, CancelCallback onCancel = nullptr);
+    // onBegin 이 있으면 조합이 시작될 때(버튼을 누르고 있는 동안) 한 번 불린다. fireOnPress = 클릭 방식 (위 설명)
+    bool BindMouseChord(uint32_t mods, uint32_t buttons, ChordCallback callback, BeginCallback onBegin = nullptr, CancelCallback onCancel = nullptr,
+                        bool fireOnPress = false);
     void ClearBindings(); // Stop() 뒤에만 (단축키 다시 걸기)
 
     bool Start();
@@ -69,6 +72,7 @@ private:
         ChordCallback callback;
         BeginCallback onBegin;
         CancelCallback onCancel;
+        bool          fireOnPress = false;
     };
 
 public: // 훅 스레드(cpp 내부)에서 호출
@@ -82,6 +86,7 @@ private:
     static constexpr int kCancelFlag = 0x20000; // 이 비트가 있으면 "조합 취소" 알림
     void            EmitCancel();            // 시작한 채 끝나지 못한 제스처를 취소로 알린다 (훅 스레드)
     void            BeginGesture(size_t index, int x, int y, uint32_t swallowed); // 조합 완성: 제스처 시작 (훅 스레드)
+    void            FireGesture(int x, int y, uint64_t nowNs); // 제스처 끝: 궤적을 넘기고 끝 이벤트 (훅 스레드)
     void            Reconcile(uint32_t bit); // 놓친 뗌으로 꼬인 상태를 실제 버튼 상태·경과 시간으로 바로잡는다 (누름 직전)
     static uint32_t PhysicalButtons();       // GetAsyncKeyState 로 읽은 논리 버튼(kMouse*) 상태
 
