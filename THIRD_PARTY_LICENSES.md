@@ -21,6 +21,7 @@ GPL·LGPL·비상업 전용 라이선스, 상용 SDK 소스는 쓰지 않는다.
 | zstd | 1.5.7 | 콘텐츠 묶음 파일 압축 | BSD-3-Clause 또는 GPLv2 (선택, BSD-3 로 사용) — Copyright (c) Meta Platforms, Inc. and affiliates | 정적 링크 |
 | ONNX Runtime | 1.32.0 (NuGet Microsoft.ML.OnnxRuntime, SHA256 a9150bc2…) | 몸 추적 추론 (C API, 실행 시 불러옴) | MIT — Copyright (c) Microsoft Corporation. 함께 배포되는 하위 구성요소 고지는 ThirdPartyNotices (패키지에 `ONNXRUNTIME_ThirdPartyNotices.txt` 로 동봉) | BodyTracker 를 쓰는 게임에만 (Windows dll·Android .so·iOS 정적) |
 | MoveNet SinglePose Lightning (모델) | v4, ONNX 변환본 (huggingface.co/Xenova/movenet-singlepose-lightning, SHA256 1ad4f8d6…) | 몸 추적 모델 `resources/models/movenet_singlepose_lightning.onnx` | Apache-2.0 — Google (원본 TF Hub/Kaggle google/movenet). 모델 카드: https://storage.googleapis.com/movenet/MoveNet.SinglePose%20Model%20Card.pdf | BodyTracker 를 쓰는 게임에만 |
+| AgX 톤매핑 수치 | three.js AgXToneMapping (Filament 이식) 의 inset·outset 행렬, Blender 5.2 OCIO «AgX» 뷰 변환 출력 | 3D 톤매핑 (`shaders/tonemap.frag.hlsl`): 행렬 상수는 three.js MIT / Filament Apache-2.0. 기본 곡선 8차 다항식 계수는 Blender(GPL) 프로그램의 «출력 값»(회색 램프 501 표본)에 이 엔진이 직접 맞춘 것 (`tools/render/agx_fit.py`) — Blender 코드·LUT 파일은 포함하지 않음. 출력 표본 맞춤의 라이선스 해석은 팀장 확인 대상 (CustomEngine_25) | 셰이더 (상수) |
 
 새 의존성을 추가할 때는 이 표에 먼저 기록한다.
 

@@ -461,8 +461,9 @@ CE_IMPLEMENT_CLASS(WorldSettings, "월드 설정")
     type.Property(&WorldSettings::bloomIntensity, "bloomIntensity", "블룸 세기").Range(0.0f, 5.0f).Speed(0.01f).Category("포스트 프로세스");
     type.Property(&WorldSettings::bloomThreshold, "bloomThreshold", "블룸 임계값").Range(0.0f, 20.0f).Speed(0.01f).Category("포스트 프로세스");
     type.EnumProperty(&WorldSettings::tonemapper, "tonemapper", "톤매핑",
-                      { { 0, "ACES", "ACES (3D)" }, { 1, "None", "없음 (2D·원본 색)" } })
+                      { { 0, "ACES", "ACES (3D)" }, { 1, "None", "없음 (2D·원본 색)" }, { 2, "AgX", "AgX (Blender 근사)" } })
         .Category("포스트 프로세스");
+    type.Property(&WorldSettings::agxLookContrast, "agxLookContrast", "AgX 룩 대비").Range(0.5f, 2.0f).Speed(0.01f).Tooltip("1 = AgX 기본, 1.2 = Blender Medium High Contrast").Category("포스트 프로세스");
     type.Property(&WorldSettings::solidBackground, "solidBackground", "단색 배경").Tooltip("하늘 대신 단색으로 채운다 (2D)").Category("배경");
     type.Property(&WorldSettings::backgroundColor, "backgroundColor", "배경색").Category("배경");
     type.Property(&WorldSettings::backgroundGradient, "backgroundGradient", "배경 그라데이션").Tooltip("단색 배경을 위→아래 세로 그라데이션으로").Category("배경");

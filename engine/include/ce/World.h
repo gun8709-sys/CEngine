@@ -31,7 +31,7 @@ enum class WorldFlags : uint32_t
 CE_ENUM_FLAGS(WorldFlags)
 
 // 월드 설정 (UE World Settings + 라이팅·포스트 프로세스 기본값). 리플렉션 → Details·직렬화·MCP 자동
-enum class Tonemapper : int { ACES = 0, None = 1 };
+enum class Tonemapper : int { ACES = 0, None = 1, AgX = 2 }; // AgX = Blender 4.x 기본 뷰 변환과 같은 곡선 (시안 렌더 색감 일치용)
 
 class WorldSettings : public Object
 {
@@ -56,6 +56,7 @@ public:
     float bloomIntensity = 0.3f;
     float bloomThreshold = 1.0f; // 이 밝기(선형 HDR)를 넘는 부분만 번진다
     Tonemapper tonemapper = Tonemapper::ACES; // ACES(영화풍, 3D 기본) / 없음(색 그대로, 2D·UI 아트)
+    float agxLookContrast = 1.0f;     // AgX 룩 대비 (1 = «AgX Base», Blender «AgX - Medium High Contrast» = 1.2). tonemapper 가 AgX 일 때만 쓴다
     // 배경 (2D): 하늘 대신 단색으로 채운다
     bool  solidBackground = false;
     Color backgroundColor{ 0.12f, 0.13f, 0.17f, 1 };

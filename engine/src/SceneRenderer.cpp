@@ -1627,7 +1627,7 @@ void SceneRenderer::Render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, SDL
         SDL_BindGPUGraphicsPipeline(pass, m_tonemapPipeline);
         SDL_GPUTextureSamplerBinding post2[2] = { { m_hdr, m_linearClamp }, { bloomOn ? m_bloom[0] : m_white, m_linearClamp } };
         SDL_BindGPUFragmentSamplers(pass, 0, post2, 2);
-        const float post[4] = { ws.exposure, bloomOn ? ws.bloomIntensity : 0.0f, ws.tonemapper == Tonemapper::None ? 1.0f : 0.0f, 0 };
+        const float post[4] = { ws.exposure, bloomOn ? ws.bloomIntensity : 0.0f, ws.tonemapper == Tonemapper::None ? 1.0f : (ws.tonemapper == Tonemapper::AgX ? 2.0f : 0.0f), ws.agxLookContrast };
         SDL_PushGPUFragmentUniformData(cmd, 0, post, sizeof(post));
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         ++m_stats.drawCalls;
