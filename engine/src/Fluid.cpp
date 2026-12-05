@@ -578,15 +578,22 @@ struct Fluid::Impl
                     hi[a] = std::max(lo[a], static_cast<int>(std::ceil(c3[a] * 1.1f)));
                 }
                 double bestCost = 1e30;
+                // 후보 (ax,ay,az) 마다 막히지 않는 칸 수를 세는 일이 채움 시간의 대부분이다 (지형 메시가 있으면 후보 수백 개 x 칸 수천 개) — 후보별로 병렬 계산하고,
+                // 가장 가까운 후보는 원래 순서(az > ay > ax, 같으면 먼저 것)대로 고른다. 결과는 직렬 실행과 같다
+                struct Cand { int ax, ay, az; long kept; };
+                std::vector<Cand> cands;
                 for (int az = lo[2]; az <= hi[2]; ++az)
                     for (int ay = lo[1]; ay <= hi[1]; ++ay)
-                        for (int ax = lo[0]; ax <= hi[0]; ++ax) {
-                            const float sx = full.x / static_cast<float>(ax), sy = fh / static_cast<float>(ay), sz = full.z / static_cast<float>(az);
-                            const float aniso = std::max({ sx, sy, sz }) / std::min({ sx, sy, sz });
-                            const long kept = countKept(ax, ay, az);
-                            const double cost = std::fabs(static_cast<double>(kept) - tgt) / tgt + 0.25 * (aniso - 1.0);
-                            if (cost < bestCost) { bestCost = cost; nx = ax; ny = ay; nz = az; }
-                        }
+                        for (int ax = lo[0]; ax <= hi[0]; ++ax) cands.push_back({ ax, ay, az, 0 });
+                Jobs::ParallelFor(static_cast<uint32_t>(cands.size()), 1, [&](uint32_t b0, uint32_t b1) {
+                    for (uint32_t ci = b0; ci < b1; ++ci) cands[ci].kept = countKept(cands[ci].ax, cands[ci].ay, cands[ci].az);
+                });
+                for (const Cand& c : cands) {
+                    const float sx = full.x / static_cast<float>(c.ax), sy = fh / static_cast<float>(c.ay), sz = full.z / static_cast<float>(c.az);
+                    const float aniso = std::max({ sx, sy, sz }) / std::min({ sx, sy, sz });
+                    const double cost = std::fabs(static_cast<double>(c.kept) - tgt) / tgt + 0.25 * (aniso - 1.0);
+                    if (cost < bestCost) { bestCost = cost; nx = c.ax; ny = c.ay; nz = c.az; }
+                }
             }
         }
         const float dx = full.x / static_cast<float>(nx), dy = fh > 0 ? fh / static_cast<float>(ny) : s0, dz = full.z / static_cast<float>(nz);

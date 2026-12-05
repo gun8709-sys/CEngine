@@ -148,6 +148,9 @@ void SceneRenderer::PrepareUI(SDL_GPUCommandBuffer* cmd, const World& world, uin
                     mode = 2;
                     tint = Color{ 1, 1, 1, 1 }; // 동영상은 패널 색으로 물들이지 않는다
                 }
+            } else if (img->runtimeTexture) { // 코드가 만든 텍스처 (썸네일 등): 영역 전체에 늘여 그린다. 알베도(sRGB) 취급
+                tex = GetTexture(img->runtimeTexture, m_white);
+                if (tex != m_white && img->runtimeTexture->srgb) mode = 2;
             } else if (img->texture.IsSet()) {
                 tex = GetTexture(img->texture, m_white);
                 ta = AssetManager::Get<TextureAsset>(img->texture);

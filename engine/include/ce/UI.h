@@ -24,7 +24,7 @@
 namespace ce {
 
 class World;
-
+class TextureAsset;
 // 화면 UI 루트. 여러 개면 sortOrder 가 큰 것이 위에 그려진다
 class UICanvas : public Component
 {
@@ -60,6 +60,7 @@ class UIImage : public Component
 public:
     Color    color{ 1, 1, 1, 1 };
     AssetRef texture;              // 비우면 단색
+    std::shared_ptr<TextureAsset> runtimeTexture; // 코드가 만든 텍스처 (저장·직렬화 안 함). texture 보다 우선, 있으면 이 그림을 영역에 늘여 그린다 (예: 미리보기 썸네일)
     float    cornerRadius = 0.0f;  // 캔버스 단위
     std::string sprite;            // 텍스처 슬라이스 이름 (비우면 텍스처 전체)
     bool     sliced = false;       // 9-슬라이스: 슬라이스 테두리는 그대로, 가운데만 늘인다 (패널·버튼 틀)
