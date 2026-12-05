@@ -6,27 +6,53 @@
 
 namespace ce {
 
-bool GpuContext::Init(SDL_Window* window, bool debug)
+SDL_GPUDevice* GpuContext::CreateRawDevice(bool debug)
 {
-    m_window = window;
     // 환경변수 CE_GPU_DEBUG=1 이면 Release 에서도 D3D12/Vulkan 디버그 레이어를 켠다 (탭 전환 크래시 같은 자원 수명 오류 재현용)
     if (const char* env = SDL_getenv("CE_GPU_DEBUG"); env && env[0] == '1') debug = true;
     const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL;
-    m_device = SDL_CreateGPUDevice(formats, debug, nullptr);
-    if (!m_device) {
-        CE_LOGE(Render, "SDL_CreateGPUDevice 실패: %s", SDL_GetError());
+    SDL_GPUDevice* dev = SDL_CreateGPUDevice(formats, debug, nullptr);
+    if (!dev) CE_LOGE(Render, "SDL_CreateGPUDevice 실패: %s", SDL_GetError());
+    return dev;
+}
+
+bool GpuContext::CreateDevice(bool debug)
+{
+    if (m_device) return true;
+    m_device = CreateRawDevice(debug);
+    return m_device != nullptr;
+}
+
+bool GpuContext::ClaimWindow(SDL_Window* window)
+{
+    if (!m_device || !window) return false;
+    if (!SDL_ClaimWindowForGPUDevice(m_device, window)) {
+        CE_LOGE(Render, "SDL_ClaimWindowForGPUDevice 실패: %s", SDL_GetError());
         return false;
     }
+    SDL_SetGPUSwapchainParameters(m_device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+    m_window = window;
+    return true;
+}
+
+void GpuContext::ReleaseWindow()
+{
+    if (m_device && m_window) {
+        SDL_WaitForGPUIdle(m_device);
+        SDL_ReleaseWindowFromGPUDevice(m_device, m_window);
+    }
+    m_window = nullptr;
+}
+
+bool GpuContext::Init(SDL_Window* window, bool debug)
+{
+    if (!CreateDevice(debug)) return false;
     // window 가 없으면 스왑체인 없이 오프스크린 전용으로 쓴다 (PIP 창 등)
-    if (window) {
-        if (!SDL_ClaimWindowForGPUDevice(m_device, window)) {
-            CE_LOGE(Render, "SDL_ClaimWindowForGPUDevice 실패: %s", SDL_GetError());
-            SDL_DestroyGPUDevice(m_device); // 클레임 안 된 창으로 Shutdown 이 Release 하지 않게 정리
-            m_device = nullptr;
-            m_window = nullptr;
-            return false;
-        }
-        SDL_SetGPUSwapchainParameters(m_device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+    if (window && !ClaimWindow(window)) {
+        SDL_DestroyGPUDevice(m_device); // 클레임 안 된 창으로 Shutdown 이 Release 하지 않게 정리
+        m_device = nullptr;
+        m_window = nullptr;
+        return false;
     }
     CE_LOGI(Render, "GPU 백엔드: %s", BackendName());
     return true;

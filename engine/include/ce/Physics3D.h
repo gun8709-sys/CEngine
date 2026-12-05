@@ -24,6 +24,7 @@ struct Body3D
     // 입력 (설정)
     std::vector<Shape3D> shapes;
     float density = 500.0f;       // kg/m^3 → 질량 = density × 형상 부피 합, 관성은 형상에서 계산
+    float buoyancyScale = 1.0f;   // 부력·부력 토크·부가 질량·관성력 부력에 곱하는 배율 (기본 1). 형상이 실제 부피보다 큰 «대체 상자» 일 때 질량(density)은 따로 정하고 부력 부피만 줄이는 데 쓴다
     float friction = 0.5f;
     float restitution = 0.1f;
     float linearDamping = 0.05f;

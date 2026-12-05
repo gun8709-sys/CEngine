@@ -1509,6 +1509,7 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         s.b.submergedFraction = o.submergedFraction;
         const Mat3 R = ToMat3(QNorm(s.b.rot));
         const Vec3 comPos = s.b.pos + R * s.com;
+        const float bs = std::max(s.b.buoyancyScale, 0.0f);
         Vec3 F, tq;
         if (s.b.anchored)
         {
@@ -1518,10 +1519,10 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         }
         else
         {
-            F = QRot(inv, o.force);
-            tq = QRot(inv, o.torque);
+            F = QRot(inv, o.drag + o.buoyancy * bs);
+            tq = QRot(inv, o.dragTorque + o.buoyancyTorque * bs);
             // 컨테이너가 가속하면 물도 같이 "가짜 중력"을 받는다: 잠긴 부피만큼의 물에 걸리는 관성력만큼 부력이 바뀐다 (+ρ·V_wet·(−Fict))
-            F += I.Fict(comPos, Vec3{ 0, 0, 0 }) * (-o.fluidDensity * o.submergedVolume);
+            F += I.Fict(comPos, Vec3{ 0, 0, 0 }) * (-o.fluidDensity * o.submergedVolume * bs);
         }
         const Vec3 r = -(R * s.com); // COM → 원점
         const Vec3 tc = tq + Cross(r, F);
@@ -1541,7 +1542,8 @@ void Physics3D::ApplyFluid(Fluid& fluid, float dt)
         if (!s.b.anchored && o.addedMass > 0 && s.b.mass > 1e-9f)
         {
             // 부가 질량: 잠긴 몸은 주변 물을 같이 끌어 가속도가 m/(m+ma) 배가 된다 → (중력+관성력+유체력) 가속도의 κ 배를 뺀다
-            const float kappa = o.addedMass / (s.b.mass + o.addedMass);
+            const float ma = o.addedMass * bs;
+            const float kappa = ma / (s.b.mass + ma);
             const Vec3 net = I.gLocal + I.Fict(comPos, s.b.linVel) + fa;
             dv -= net * (kappa * dt);
         }
