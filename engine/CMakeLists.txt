@@ -45,6 +45,7 @@ add_library(ce_engine STATIC
     src/Fluid.cpp
     src/FluidSurface.cpp
     src/Physics3D.cpp
+    src/SoftBody3D.cpp
     src/JsonUtil.h
     include/ce/Log.h
     include/ce/CrashReporter.h
@@ -93,7 +94,8 @@ add_library(ce_engine STATIC
     include/ce/Shapes3D.h
     include/ce/Fluid.h
     include/ce/FluidSurface.h
-    include/ce/Physics3D.h)
+    include/ce/Physics3D.h
+    include/ce/SoftBody3D.h)
 target_include_directories(ce_engine PUBLIC include PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(ce_engine PUBLIC SDL3::SDL3 PRIVATE nlohmann_json::nlohmann_json box2d monocypher ce_zstd)
 # 엔진 루트 (Steam DLL·패키징 스크립트·라이선스 등 엔진 파일 위치). 콘텐츠는 실행 시 프로젝트(.ceproject)에서 정한다
@@ -129,4 +131,14 @@ if(NOT ANDROID AND NOT IOS)
         target_compile_options(engine_fluid_test PRIVATE /W4 /utf-8)
     endif()
     set_target_properties(engine_fluid_test PROPERTIES FOLDER "Engine/Tests")
+endif()
+
+# 연체(XPBD·형상 맞춤) 헤드리스 시험
+if(NOT ANDROID AND NOT IOS)
+    add_executable(engine_softbody_test tests/SoftBodyTest.cpp)
+    target_link_libraries(engine_softbody_test PRIVATE ce_engine)
+    if(MSVC)
+        target_compile_options(engine_softbody_test PRIVATE /W4 /utf-8)
+    endif()
+    set_target_properties(engine_softbody_test PROPERTIES FOLDER "Engine/Tests")
 endif()
